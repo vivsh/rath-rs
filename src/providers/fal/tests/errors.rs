@@ -1,6 +1,7 @@
 use super::super::*;
 use super::http::{json as reply, serve};
 use crate::core::ErrorKind;
+use crate::video::VideoPollError;
 use serde_json::json;
 
 /// Uses explicit credentials and isolated queue endpoints for failed-job checks.
@@ -51,6 +52,43 @@ async fn failed_video_result_keeps_public_shape() {
     assert_eq!(message, "generation failed");
     assert_eq!(raw_metadata.unwrap()["private"], "PRIVATE-PROSE");
     assert_eq!(requests.try_iter().count(), 2);
+}
+
+/// A failed HTTP check and a declared queue failure retain different typed causes.
+#[tokio::test]
+async fn single_video_poll_distinguishes_check_failure_from_job_failure() {
+    let (base, calls) = serve(vec![
+        (
+            503,
+            "application/json",
+            json!({"detail":"busy"}).to_string(),
+        ),
+        reply(
+            json!({"status":"COMPLETED","error":"private detail SECRET-KEY",
+            "error_type":"startup_timeout","request_id":"job"}),
+        ),
+    ]);
+    let client = client(base);
+    let Err(VideoPollError::Check(check)) = client.poll_video("job").await else {
+        panic!("expected failed status check");
+    };
+    assert_eq!(check.http_status(), Some(503));
+    assert_eq!(check.operation(), Some("video status"));
+    let Err(VideoPollError::JobFailed(failure)) = client.poll_video("job").await else {
+        panic!("expected provider-declared terminal failure");
+    };
+    assert_eq!(failure.http_status(), Some(200));
+    assert_eq!(failure.provider_code(), Some("startup_timeout"));
+    assert_eq!(failure.request_id(), Some("job"));
+    assert!(failure.message().contains("private detail"));
+    assert!(!failure.message().contains("SECRET-KEY"));
+    let calls: Vec<_> = calls.try_iter().collect();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls
+            .iter()
+            .all(|call| call.starts_with("GET /fal-ai/video-model/requests/job/status "))
+    );
 }
 
 /// Invalid image shapes retain provider JSON and never become an empty successful image list.

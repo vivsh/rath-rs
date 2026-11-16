@@ -1,11 +1,11 @@
 //! Fal video jobs; transport configuration is immutable and lifecycle state is caller-owned.
 use super::{FalClient, build_endpoint, video_input, video_media, video_webhook};
-use crate::core::error::{http, provider_failure};
+use crate::core::error::{http, provider_failure, provider_failure_message};
 use crate::core::{ErrorKind, ModelUrl, Provider, RathError};
 use crate::video::VideoBackend;
 use crate::video::{
-    VideoClient, VideoData, VideoEvent, VideoJob, VideoJobStatus, VideoOptions, VideoRequest,
-    VideoResponse,
+    VideoClient, VideoData, VideoEvent, VideoJob, VideoJobStatus, VideoOptions, VideoPollError,
+    VideoRequest, VideoResponse,
 };
 use serde_json::Value;
 use std::time::Duration;
@@ -56,7 +56,7 @@ impl FalClient {
         http::mapped_response(response, Provider::Fal, operation, &[&self.api_key], decode).await
     }
 
-    /// Preserves get_video's Failed status, but enriches wait_video failures before dropping headers.
+    /// Enriches terminal errors before dropping HTTP evidence on the detailed path.
     async fn fetch_video(
         &self,
         job_id: &str,
@@ -72,14 +72,8 @@ impl FalClient {
                 ) {
                     return Err(RathError::invalid("invalid video job status", &raw));
                 }
-                if fail_on_job_error && let Some(message) = failed_status_message(&raw) {
-                    return Err(crate::core::error::provider_failure_message(
-                        Provider::Fal,
-                        "video status",
-                        &raw,
-                        &[&self.api_key],
-                        &message,
-                    ));
+                if fail_on_job_error && let Some(error) = failed_status_error(&raw, &self.api_key) {
+                    return Err(error);
                 }
                 validate_queue_urls(self, &raw)?;
                 Ok(raw)
@@ -115,6 +109,17 @@ impl VideoBackend for FalClient {
 
     async fn get_video(&self, job_id: &str) -> Result<VideoJobStatus, RathError> {
         self.fetch_video(job_id, false).await
+    }
+
+    async fn poll_video(&self, job_id: &str) -> Result<VideoJobStatus, VideoPollError> {
+        self.fetch_video(job_id, true).await.map_err(|error| {
+            // This Fal path creates Provider errors only for explicit failed-job envelopes.
+            if error.kind() == ErrorKind::Provider {
+                VideoPollError::JobFailed(error)
+            } else {
+                VideoPollError::Check(error)
+            }
+        })
     }
 
     async fn wait_video(&self, job_id: &str) -> Result<VideoResponse, RathError> {
@@ -273,20 +278,26 @@ async fn fetch_completed(
         .await
 }
 
-/// Identifies the existing Failed states without changing queue polling or retry decisions.
-fn failed_status_message(raw: &Value) -> Option<String> {
-    match raw
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("UNKNOWN")
-    {
-        "IN_QUEUE" | "IN_PROGRESS" => None,
-        "COMPLETED" => raw
-            .get("error")
-            .filter(|value| !value.is_null())
-            .map(|_| "video job failed; response details available".into()),
-        _ => None,
+/// Captures a declared queue failure, including Fal's top-level machine-readable error type.
+fn failed_status_error(raw: &Value, api_key: &str) -> Option<RathError> {
+    if raw.get("status").and_then(Value::as_str) != Some("COMPLETED") {
+        return None;
     }
+    raw.get("error").filter(|value| !value.is_null())?;
+    let secrets = &[api_key];
+    let mut error = provider_failure_message(
+        Provider::Fal,
+        "video status",
+        raw,
+        secrets,
+        "video job failed; response details available",
+    );
+    if error.provider_code().is_none()
+        && let Some(code) = raw.get("error_type").and_then(Value::as_str)
+    {
+        error = error.with_provider_code(code, secrets);
+    }
+    Some(error)
 }
 
 /// Validates required video output fields and preserves the full result on failure.

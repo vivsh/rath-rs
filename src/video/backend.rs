@@ -2,6 +2,17 @@ use super::*;
 use crate::{ErrorKind, RathError};
 use std::{future::Future, pin::Pin};
 
+/// Failure of a single video poll, preserving the diagnostic at either boundary.
+#[derive(Debug, thiserror::Error)]
+pub enum VideoPollError {
+    /// The status or result could not be read and verified.
+    #[error("video poll failed")]
+    Check(#[source] RathError),
+    /// The provider explicitly reported that the job failed.
+    #[error("video provider reported job failure")]
+    JobFailed(#[source] RathError),
+}
+
 /// Adapter contract with borrowing, Send futures.
 pub trait VideoBackend: Send + Sync {
     /// Submits once or returns an error. A lost response does not prove no job was created.
@@ -14,6 +25,32 @@ pub trait VideoBackend: Send + Sync {
         &self,
         job_id: &str,
     ) -> impl std::future::Future<Output = Result<VideoJobStatus, RathError>> + Send;
+    /// Checks status once and fetches the result if needed, without waiting or retrying.
+    /// The default converts an explicit failed status using the evidence in that status.
+    fn poll_video(
+        &self,
+        job_id: &str,
+    ) -> impl Future<Output = Result<VideoJobStatus, VideoPollError>> + Send {
+        async move {
+            match self
+                .get_video(job_id)
+                .await
+                .map_err(VideoPollError::Check)?
+            {
+                VideoJobStatus::Failed {
+                    message,
+                    raw_metadata,
+                } => {
+                    let mut error = RathError::new(ErrorKind::Provider, message);
+                    if let Some(raw) = raw_metadata {
+                        error = error.with_response(&raw);
+                    }
+                    Err(VideoPollError::JobFailed(error))
+                }
+                status => Ok(status),
+            }
+        }
+    }
     /// Polls without an overall deadline. Dropping the future does not cancel remote work.
     fn wait_video(
         &self,
@@ -56,6 +93,10 @@ trait ErasedVideoBackend: Send + Sync {
         &'a self,
         job_id: &'a str,
     ) -> ErasedFuture<'a, Result<VideoJobStatus, RathError>>;
+    fn poll_video<'a>(
+        &'a self,
+        job_id: &'a str,
+    ) -> ErasedFuture<'a, Result<VideoJobStatus, VideoPollError>>;
     fn wait_video<'a>(
         &'a self,
         job_id: &'a str,
@@ -82,6 +123,12 @@ impl<B: VideoBackend> ErasedVideoBackend for B {
         job_id: &'a str,
     ) -> ErasedFuture<'a, Result<VideoJobStatus, RathError>> {
         Box::pin(VideoBackend::get_video(self, job_id))
+    }
+    fn poll_video<'a>(
+        &'a self,
+        job_id: &'a str,
+    ) -> ErasedFuture<'a, Result<VideoJobStatus, VideoPollError>> {
+        Box::pin(VideoBackend::poll_video(self, job_id))
     }
     fn wait_video<'a>(
         &'a self,
@@ -122,6 +169,11 @@ impl VideoClient {
     pub async fn get_video(&self, job_id: &str) -> Result<VideoJobStatus, RathError> {
         self.inner.get_video(job_id).await
     }
+    /// Checks the saved job once and preserves the provider's terminal failure separately.
+    /// Use the same provider, model and account as at submission.
+    pub async fn poll_video(&self, job_id: &str) -> Result<VideoJobStatus, VideoPollError> {
+        self.inner.poll_video(job_id).await
+    }
     /// Forwards `wait_video` to the owned backend.
     pub async fn wait_video(&self, job_id: &str) -> Result<VideoResponse, RathError> {
         self.inner.wait_video(job_id).await
@@ -145,6 +197,9 @@ impl VideoBackend for VideoClient {
     }
     async fn get_video(&self, job_id: &str) -> Result<VideoJobStatus, RathError> {
         VideoClient::get_video(self, job_id).await
+    }
+    async fn poll_video(&self, job_id: &str) -> Result<VideoJobStatus, VideoPollError> {
+        VideoClient::poll_video(self, job_id).await
     }
     async fn wait_video(&self, job_id: &str) -> Result<VideoResponse, RathError> {
         VideoClient::wait_video(self, job_id).await
