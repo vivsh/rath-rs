@@ -34,7 +34,7 @@ async fn builtin_speech_wire_matches_legacy() {
             value.provider_config = Some(json!({"speed":1.0}));
             value
         };
-        let response = client.synthesize_speech(&request).await.unwrap();
+        let response = client.finish_speech(&request).await.unwrap();
         assert_eq!(response.data, b"synthetic-audio");
         let wire = requests.try_recv().unwrap();
         assert!(wire.starts_with("POST /audio/speech "));
@@ -67,7 +67,7 @@ async fn builtin_speech_errors_match_legacy() {
             TtsOptions::default().create(&raw).await.unwrap()
         };
         let error = client
-            .synthesize_speech(&{
+            .finish_speech(&{
                 let mut value = TtsRequest::default();
                 value.input = "hello".into();
                 value
@@ -95,9 +95,16 @@ async fn transcription_native_fields_are_unique() {
         .unwrap();
     let request = SttRequest::new("audio/wav".into(), vec![1, 2])
         .with_provider_config(serde_json::json!({"language":"hi"}));
-    assert_eq!(client.transcribe_audio(&request).await.unwrap().text, "ok");
+    assert_eq!(
+        client.finish_transcription(&request).await.unwrap().text,
+        "ok"
+    );
     let wire = wire.recv().unwrap();
     assert_eq!(wire.matches("name=\"language\"").count(), 1);
     assert_eq!(wire.matches("name=\"model\"").count(), 1);
     assert!(wire.contains("\r\n\r\nhi\r\n"));
 }
+
+use crate::media_jobs::SpeechFixture as _;
+
+use crate::media_jobs::TranscriptionFixture as _;

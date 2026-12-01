@@ -10,9 +10,7 @@ mod video_webhook;
 mod voice;
 pub(crate) use video::new_client as new_video_client;
 #[cfg(test)]
-use video::{
-    build_status_endpoint, extract_videos, video_job_from_submit, video_status_from_pending,
-};
+use video::{extract_videos, video_status_from_pending};
 
 pub(crate) use audio::{new_stt_client, new_tts_client};
 pub(crate) use voice::{
@@ -20,7 +18,6 @@ pub(crate) use voice::{
 };
 
 use serde_json::{Map, Value};
-use std::time::Duration;
 
 use crate::core::RathError;
 use crate::core::{ModelUrl, Provider};
@@ -50,7 +47,6 @@ struct FalClient {
     queue_base_url: String,
     model: String,
     provider_config: Option<Value>,
-    poll_interval: Duration,
 }
 
 impl FalClient {
@@ -81,7 +77,6 @@ impl FalClient {
             queue_base_url,
             model: url.model.clone(),
             provider_config,
-            poll_interval: Duration::from_secs(5),
         })
     }
 

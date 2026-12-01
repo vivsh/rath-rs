@@ -200,3 +200,11 @@ pub(crate) fn enrich(
     error.inner.retry_after = retry_after.as_ref().map(header_text);
     error.with_raw_body(body).sanitized(secrets)
 }
+
+/// Returns the provider's unparsed retry hint with the same redaction as HTTP errors.
+pub(crate) fn retry_hint(response: &Response, secrets: &[&str]) -> Option<String> {
+    response
+        .headers()
+        .get("retry-after")
+        .map(|v| super::redact::text(&header_text(v), secrets))
+}

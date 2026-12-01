@@ -13,14 +13,6 @@ fn builds_fal_endpoint() {
         build_endpoint("https://queue.fal.run", "fal-ai/wan/text-to-video"),
         "https://queue.fal.run/fal-ai/wan/text-to-video"
     );
-    assert_eq!(
-        build_status_endpoint(
-            "https://queue.fal.run",
-            "fal-ai/wan/text-to-video",
-            "abc123"
-        ),
-        "https://queue.fal.run/fal-ai/wan/requests/abc123/status"
-    );
     assert_eq!(queue_base_url("https://fal.run"), "https://queue.fal.run");
 }
 
@@ -64,24 +56,6 @@ fn extracts_video_url() {
     let videos = extract_videos(&raw);
     assert_eq!(videos.len(), 1);
     assert!(matches!(&videos[0], VideoData::Url { url } if url == "https://example.com/out.mp4"));
-}
-
-/// Preserves the video job metadata contract.
-#[test]
-fn maps_queue_submit_to_video_job() {
-    let raw = json!({
-        "request_id": "abc123",
-        "status_url": "https://queue.fal.run/fal-ai/wan/requests/abc123/status",
-        "response_url": "https://queue.fal.run/fal-ai/wan/requests/abc123/response",
-        "cancel_url": "https://queue.fal.run/fal-ai/wan/requests/abc123/cancel"
-    });
-    let job = video_job_from_submit("fal-ai/wan", raw).unwrap();
-    assert_eq!(job.id, "abc123");
-    assert_eq!(job.provider, Provider::Fal);
-    assert_eq!(job.provider_model.as_deref(), Some("fal-ai/wan"));
-    assert!(job.status_url.as_deref().unwrap().ends_with("/status"));
-    assert!(job.response_url.as_deref().unwrap().ends_with("/response"));
-    assert!(job.cancel_url.as_deref().unwrap().ends_with("/cancel"));
 }
 
 /// Preserves queued and running video status mapping.

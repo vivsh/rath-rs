@@ -1,32 +1,52 @@
 use super::*;
+use crate::{JobReceipt, JobStatus, Submission};
 use std::{future::Future, pin::Pin};
-
-/// Adapter contract with borrowing, Send futures.
+/// Model-bound provider operations with borrowing, Send futures.
 pub trait VoiceCloneBackend: Send + Sync {
-    /// Returns a ready voice or an error, without local storage or automatic retries.
-    /// ID-based providers may create remote resources, even if local waiting is interrupted.
-    fn clone_voice(
+    /// Submits once. Returns the typed output or acknowledged receipt according to provider delivery.
+    fn submit(
         &self,
         request: &VoiceCloneRequest,
-    ) -> impl std::future::Future<Output = Result<Voice, RathError>> + Send;
-}
-
-type ErasedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-trait ErasedVoiceCloneBackend: Send + Sync {
-    fn clone_voice<'a>(
-        &'a self,
-        request: &'a VoiceCloneRequest,
-    ) -> ErasedFuture<'a, Result<Voice, RathError>>;
-}
-impl<B: VoiceCloneBackend> ErasedVoiceCloneBackend for B {
-    fn clone_voice<'a>(
-        &'a self,
-        request: &'a VoiceCloneRequest,
-    ) -> ErasedFuture<'a, Result<Voice, RathError>> {
-        Box::pin(VoiceCloneBackend::clone_voice(self, request))
+    ) -> impl Future<Output = Result<Submission<Voice>, RathError>> + Send;
+    /// Checks the receipt once. A failed check leaves the receipt available for another attempt.
+    fn poll(
+        &self,
+        _receipt: &JobReceipt,
+    ) -> impl Future<Output = Result<JobStatus<Voice>, RathError>> + Send {
+        async {
+            Err(RathError::new(
+                crate::ErrorKind::UnsupportedCapability,
+                "direct provider has no queued jobs",
+            ))
+        }
     }
 }
-/// Owned model-bound capability handle; share explicitly using `Arc`.
+type ErasedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+trait ErasedVoiceCloneBackend: Send + Sync {
+    fn submit<'a>(
+        &'a self,
+        request: &'a VoiceCloneRequest,
+    ) -> ErasedFuture<'a, Result<Submission<Voice>, RathError>>;
+    fn poll<'a>(
+        &'a self,
+        receipt: &'a JobReceipt,
+    ) -> ErasedFuture<'a, Result<JobStatus<Voice>, RathError>>;
+}
+impl<B: VoiceCloneBackend> ErasedVoiceCloneBackend for B {
+    fn submit<'a>(
+        &'a self,
+        request: &'a VoiceCloneRequest,
+    ) -> ErasedFuture<'a, Result<Submission<Voice>, RathError>> {
+        Box::pin(VoiceCloneBackend::submit(self, request))
+    }
+    fn poll<'a>(
+        &'a self,
+        receipt: &'a JobReceipt,
+    ) -> ErasedFuture<'a, Result<JobStatus<Voice>, RathError>> {
+        Box::pin(VoiceCloneBackend::poll(self, receipt))
+    }
+}
+/// Owned model-bound capability handle.
 pub struct VoiceCloneClient {
     inner: Box<dyn ErasedVoiceCloneBackend>,
 }
@@ -37,13 +57,23 @@ impl VoiceCloneClient {
             inner: Box::new(backend),
         }
     }
-    /// Forwards `clone_voice` to the owned backend.
-    pub async fn clone_voice(&self, request: &VoiceCloneRequest) -> Result<Voice, RathError> {
-        self.inner.clone_voice(request).await
+    /// Submits once. Returns the typed output or acknowledged receipt according to provider delivery.
+    pub async fn submit(
+        &self,
+        request: &VoiceCloneRequest,
+    ) -> Result<Submission<Voice>, RathError> {
+        self.inner.submit(request).await
+    }
+    /// Checks the receipt once. A failed check leaves the receipt available for another attempt.
+    pub async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<Voice>, RathError> {
+        self.inner.poll(receipt).await
     }
 }
 impl VoiceCloneBackend for VoiceCloneClient {
-    async fn clone_voice(&self, request: &VoiceCloneRequest) -> Result<Voice, RathError> {
-        VoiceCloneClient::clone_voice(self, request).await
+    async fn submit(&self, request: &VoiceCloneRequest) -> Result<Submission<Voice>, RathError> {
+        VoiceCloneClient::submit(self, request).await
+    }
+    async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<Voice>, RathError> {
+        VoiceCloneClient::poll(self, receipt).await
     }
 }

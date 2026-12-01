@@ -1,7 +1,7 @@
 use super::*;
 use crate::{ErrorKind, images::ImageData};
 use serde_json::{Value, json};
-use std::time::Duration;
+
 #[path = "video_http.rs"]
 mod http_fixture;
 use http_fixture::serve;
@@ -22,7 +22,7 @@ fn client(base: &str, options: VideoOptions) -> VideoClient {
 }
 
 fn options() -> VideoOptions {
-    VideoOptions::default().with_poll_interval(Duration::from_millis(1))
+    VideoOptions::default()
 }
 
 fn success(id: &str) -> Value {
@@ -54,7 +54,7 @@ async fn generates_through_real_factory_and_long_running_operation() {
         (200, success(ID)),
     ]);
     let response = client(&base, options())
-        .generate_video(&text())
+        .finish_video(&text())
         .await
         .unwrap();
     assert_eq!(response.videos.len(), 1);
@@ -88,10 +88,10 @@ async fn routes_models_and_retains_operation_receipts() {
         let raw = json!({"name":id, "metadata":{"private":"caller-owned"}});
         let (base, requests) = serve(vec![(200, raw.clone())]);
         let client = crate::providers::create_video_client(&url(&base, model), options()).unwrap();
-        let job = client.submit_video(&text()).await.unwrap();
+        let job = client.submit(&text()).await.unwrap();
         assert_eq!(job.id, id);
         assert_eq!(job.provider, Provider::Gemini);
-        assert_eq!(job.provider_model.as_deref(), Some(model));
+        assert_eq!(job.provider_model, model);
         assert_eq!(
             job.status_url.as_deref(),
             Some(format!("{base}/{id}").as_str())
@@ -118,7 +118,7 @@ async fn maps_inline_frames_and_excludes_local_verification_settings() {
     )
     .with_provider_config(json!({"parameters":{"resolution":"1080p", "durationSeconds":8}}));
     let original = request.clone();
-    client(&base, options).submit_video(&request).await.unwrap();
+    client(&base, options).submit(&request).await.unwrap();
     assert_eq!(
         serde_json::to_value(&request).unwrap(),
         serde_json::to_value(original).unwrap()
@@ -174,13 +174,6 @@ fn rejects_invalid_generation_controls_locally() {
             .is_err()
         );
     }
-    assert!(
-        new_video_client(
-            &url("https://example.test", MODEL),
-            VideoOptions::default().with_poll_interval(Duration::ZERO)
-        )
-        .is_err()
-    );
     assert!(new_video_client(&url("https://example.test", "gemini-3.8-flash"), options()).is_err());
 }
 
@@ -207,11 +200,11 @@ async fn unsupported_inputs_never_send_requests() {
     ];
     for request in requests_to_reject {
         assert_eq!(
-            client.submit_video(&request).await.unwrap_err().kind(),
+            client.submit(&request).await.unwrap_err().kind(),
             ErrorKind::UnsupportedCapability
         );
     }
-    assert!(client.submit_video(&VideoRequest::default()).await.is_err());
+    assert!(client.submit(&VideoRequest::default()).await.is_err());
     assert_eq!(requests.try_iter().count(), 0);
 }
 
@@ -229,7 +222,16 @@ async fn rejects_operation_routing_injection_without_http() {
         "models/veo-3.1-fast-generate-preview/operations/job%2Fother",
     ] {
         assert_eq!(
-            client.get_video(id).await.unwrap_err().kind(),
+            client
+                .poll(&JobReceipt::new(
+                    id.into(),
+                    Provider::Gemini,
+                    MODEL.into(),
+                    JobOperation::Video
+                ))
+                .await
+                .unwrap_err()
+                .kind(),
             ErrorKind::Validation
         );
     }
@@ -243,15 +245,23 @@ async fn maps_remote_failures_and_filtered_output() {
         json!({"name":ID,"done":true,"error":{"code":13,"message":format!("{KEY} rejected")}}),
         json!({"name":ID,"done":true,"response":{"generateVideoResponse":{"raiMediaFilteredCount":1,"raiMediaFilteredReasons":["blocked"]}}}),
     ] {
-        let (base, requests) = serve(vec![(200, raw.clone()), (200, raw)]);
+        let (base, requests) = serve(vec![(200, raw)]);
         let client = client(&base, options());
-        let status = client.get_video(ID).await.unwrap();
-        assert!(matches!(status, VideoJobStatus::Failed { .. }));
-        assert!(!serde_json::to_string(&status).unwrap().contains(KEY));
-        let error = client.wait_video(ID).await.unwrap_err();
+        let JobStatus::Failed(error) = client
+            .poll(&JobReceipt::new(
+                ID.into(),
+                Provider::Gemini,
+                MODEL.into(),
+                JobOperation::Video,
+            ))
+            .await
+            .unwrap()
+        else {
+            panic!("expected terminal failure")
+        };
         assert_eq!(error.kind(), ErrorKind::Provider);
         assert!(!format!("{error:?}").contains(KEY));
-        assert_eq!(requests.try_iter().count(), 2);
+        assert_eq!(requests.try_iter().count(), 1);
     }
 }
 
@@ -270,7 +280,15 @@ async fn rejects_malformed_and_contradictory_operations() {
     ];
     for raw in cases {
         let (base, requests) = serve(vec![(200, raw)]);
-        let error = client(&base, options()).get_video(ID).await.unwrap_err();
+        let error = client(&base, options())
+            .poll(&JobReceipt::new(
+                ID.into(),
+                Provider::Gemini,
+                MODEL.into(),
+                JobOperation::Video,
+            ))
+            .await
+            .unwrap_err();
         assert_eq!(error.http_status(), Some(200));
         assert_eq!(requests.try_iter().count(), 1);
     }
@@ -284,10 +302,7 @@ async fn normalizes_transport_failures_without_retrying() {
             status,
             json!({"error":{"message":format!("{KEY} rejected")}}),
         )]);
-        let error = client(&base, options())
-            .submit_video(&text())
-            .await
-            .unwrap_err();
+        let error = client(&base, options()).submit(&text()).await.unwrap_err();
         assert_eq!(error.http_status(), Some(status));
         assert!(!format!("{error:?}").contains(KEY));
         assert_eq!(requests.try_iter().count(), 1);
@@ -305,3 +320,5 @@ async fn webhook_parser_is_optional() {
     assert_eq!(error.kind(), ErrorKind::UnsupportedCapability);
     assert_eq!(requests.try_iter().count(), 0);
 }
+
+use crate::video::tests_support::VideoFixture as _;

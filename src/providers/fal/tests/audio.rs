@@ -33,7 +33,7 @@ async fn qwen_design_and_speech_complete_paths() {
         ),
     ] {
         let (base, requests) = serve(vec![
-            reply(json!({"status_url":"BASE/status", "response_url":"BASE/result"})),
+            reply(super::http::ack("fal-ai/qwen-3-tts")),
             reply(json!({"status":"COMPLETED"})),
             reply(json!({"audio":{"url":"BASE/audio"}})),
             (200, "audio/mpeg", "speech".into()),
@@ -65,15 +65,31 @@ async fn qwen_audio(url: &ModelUrl, config: &serde_json::Value) -> Vec<u8> {
         let client =
             crate::providers::create_voice_design_client(url, VoiceDesignOptions::default())
                 .unwrap();
-        let result = client
-            .design_voice(&VoiceDesignRequest {
+        let crate::Submission::Queued(job) = client
+            .submit(&VoiceDesignRequest {
                 text: "Hello".into(),
                 description: "A warm voice".into(),
                 provider_config: Some(config.clone()),
                 ..Default::default()
             })
             .await
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("expected design job")
+        };
+        let saved = serde_json::to_vec(&job).unwrap();
+        assert!(!format!("{job:?}").contains("Hello"));
+        drop(client);
+        let client =
+            crate::providers::create_voice_design_client(url, VoiceDesignOptions::default())
+                .unwrap();
+        let crate::JobStatus::Succeeded(result) = client
+            .poll(&serde_json::from_slice(&saved).unwrap())
+            .await
+            .unwrap()
+        else {
+            panic!("expected preview")
+        };
         assert_eq!(
             result.previews[0].sample.transcript.as_deref(),
             Some("Hello")
@@ -83,7 +99,7 @@ async fn qwen_audio(url: &ModelUrl, config: &serde_json::Value) -> Vec<u8> {
     } else {
         let client = crate::providers::create_tts_client(url, TtsOptions::default()).unwrap();
         client
-            .synthesize_speech(&TtsRequest {
+            .finish_speech(&TtsRequest {
                 input: "Hello".into(),
                 voice: Some(Voice {
                     scope: "fal/qwen3-tts-1.7b".into(),
@@ -105,7 +121,7 @@ async fn qwen_audio(url: &ModelUrl, config: &serde_json::Value) -> Vec<u8> {
 #[tokio::test]
 async fn qwen_clone_complete_path() {
     let (base, requests) = serve(vec![
-        reply(json!({"status_url":"BASE/status", "response_url":"BASE/result"})),
+        reply(super::http::ack("fal-ai/qwen-3-tts")),
         reply(json!({"status":"COMPLETED"})),
         reply(json!({"speaker_embedding":{"url":"BASE/embedding"}})),
         (200, "application/octet-stream", "embedding".into()),
@@ -115,12 +131,28 @@ async fn qwen_clone_complete_path() {
     url.api_key = Some("test-secret".into());
     let client =
         crate::providers::create_voice_clone_client(&url, VoiceCloneOptions::default()).unwrap();
-    let voice = client
-        .clone_voice(&clone_request(vec![1, 2, 3], "audio/mpeg", "Hello"))
+    let crate::Submission::Queued(job) = client
+        .submit(&clone_request(vec![1, 2, 3], "audio/mpeg", "Hello"))
         .await
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("expected clone job")
+    };
+    let saved = serde_json::to_vec(&job).unwrap();
+    drop(client);
+    let client =
+        crate::providers::create_voice_clone_client(&url, VoiceCloneOptions::default()).unwrap();
+    let crate::JobStatus::Succeeded(voice) = client
+        .poll(&serde_json::from_slice(&saved).unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!("expected identity")
+    };
     assert_eq!(voice.scope, "fal/qwen3-tts-1.7b");
-    assert!(matches!(voice.data, VoiceData::Embedding {data, ..} if data == b"embedding"));
+    assert!(
+        matches!(voice.data, VoiceData::Embedding {data, reference_text, ..} if data == b"embedding" && reference_text.as_deref() == Some("Hello"))
+    );
     let wires: Vec<_> = requests.try_iter().collect();
     assert_eq!(wires.len(), 4);
     let (_, body) = wires[0].split_once("\r\n\r\n").unwrap();
@@ -156,7 +188,7 @@ async fn qwen_clone_validates_inputs_and_capability() {
             (vec![1], "audio/mpeg", " "),
         ] {
             let error = client
-                .clone_voice(&clone_request(data, mime, text))
+                .finish_clone(&clone_request(data, mime, text))
                 .await
                 .unwrap_err();
             assert!(matches!(
@@ -171,7 +203,7 @@ async fn qwen_clone_validates_inputs_and_capability() {
 #[tokio::test]
 async fn qwen_clone_rejects_missing_embedding() {
     let (base, _requests) = serve(vec![
-        reply(json!({"status_url":"BASE/status", "response_url":"BASE/result"})),
+        reply(super::http::ack("fal-ai/qwen-3-tts")),
         reply(json!({"status":"COMPLETED"})),
         reply(json!({"speaker_embedding":{}})),
     ]);
@@ -181,7 +213,7 @@ async fn qwen_clone_rejects_missing_embedding() {
     let client =
         crate::providers::create_voice_clone_client(&url, VoiceCloneOptions::default()).unwrap();
     let error = client
-        .clone_voice(&clone_request(vec![1], "audio/mpeg", "Hello"))
+        .finish_clone(&clone_request(vec![1], "audio/mpeg", "Hello"))
         .await
         .unwrap_err();
     assert_eq!(error.kind(), crate::core::ErrorKind::InvalidResponse);
@@ -192,7 +224,7 @@ async fn qwen_clone_rejects_missing_embedding() {
 #[tokio::test]
 async fn eleven_v3_complete_path() {
     let (base, requests) = serve(vec![
-        reply(json!({"status_url":"BASE/status", "response_url":"BASE/result"})),
+        reply(super::http::ack("fal-ai/elevenlabs")),
         reply(json!({"status":"COMPLETED"})),
         reply(json!({"audio":{"url":"BASE/audio"}})),
         (200, "audio/mpeg", "test-audio".into()),
@@ -202,7 +234,7 @@ async fn eleven_v3_complete_path() {
     url.api_key = Some("test-secret".into());
     let client = crate::providers::create_tts_client(&url, TtsOptions::default()).unwrap();
     let result = client
-        .synthesize_speech(&TtsRequest {
+        .finish_speech(&TtsRequest {
             input: "[whispers] Hello 世界".into(),
             voice: Some(Voice::id("fal/elevenlabs", "Rachel")),
             provider_config: Some(json!({"stability":0.5})),
@@ -233,7 +265,7 @@ async fn eleven_v3_complete_path() {
 #[tokio::test]
 async fn kokoro_complete_path() {
     let (base, requests) = serve(vec![
-        reply(json!({"status_url":"BASE/status", "response_url":"BASE/result"})),
+        reply(super::http::ack("fal-ai/kokoro")),
         reply(json!({"status":"COMPLETED"})),
         reply(json!({"audio":{"url":"BASE/audio"}})),
         (200, "audio/wav", "RIFF-test-audio".into()),
@@ -243,7 +275,7 @@ async fn kokoro_complete_path() {
     url.api_key = Some("test-secret".into());
     let client = crate::providers::create_tts_client(&url, TtsOptions::default()).unwrap();
     let result = client
-        .synthesize_speech(&TtsRequest {
+        .finish_speech(&TtsRequest {
             input: "Hello 世界".into(),
             voice: Some(Voice::id("fal/kokoro/american-english", "af_heart")),
             ..Default::default()
@@ -262,3 +294,7 @@ async fn kokoro_complete_path() {
     }
     assert!(!wires[3].to_lowercase().contains("authorization"));
 }
+
+use crate::media_jobs::SpeechFixture as _;
+
+use crate::media_jobs::CloneFixture as _;

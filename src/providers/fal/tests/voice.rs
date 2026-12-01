@@ -63,7 +63,7 @@ async fn unsupported_voice_controls_fail_locally() {
         },
     ] {
         let error = client
-            .synthesize_speech(&TtsRequest {
+            .finish_speech(&TtsRequest {
                 input: "Hello".into(),
                 ..request
             })
@@ -146,8 +146,12 @@ async fn cloning_validates_all_typed_fields() {
         },
     ] {
         assert_eq!(
-            client.clone_voice(&request).await.unwrap_err().kind(),
+            client.finish_clone(&request).await.unwrap_err().kind(),
             ErrorKind::Validation
         );
     }
 }
+
+use crate::media_jobs::SpeechFixture as _;
+
+use crate::media_jobs::CloneFixture as _;

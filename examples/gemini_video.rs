@@ -1,9 +1,7 @@
 //! Veo generation and optional registered-webhook parsing through existing Rath video contracts.
 //! Running this example only constructs a client; generation requires an explicit function call.
-use rath::RathError;
-use rath::video::{
-    VideoClient, VideoEvent, VideoInput, VideoJob, VideoOptions, VideoRequest, VideoResponse,
-};
+use rath::video::{VideoClient, VideoEvent, VideoInput, VideoOptions, VideoRequest, VideoResponse};
+use rath::{JobReceipt, JobStatus, RathError};
 use serde_json::json;
 
 /// Constructs the model-bound adapter without submitting paid work or registering a webhook.
@@ -26,15 +24,18 @@ pub async fn configured_client() -> Result<VideoClient, RathError> {
 }
 
 /// Submits one paid generation; callers persist the receipt before waiting or accepting callbacks.
-pub async fn submit(client: &VideoClient, prompt: String) -> Result<VideoJob, RathError> {
+pub async fn submit(client: &VideoClient, prompt: String) -> Result<JobReceipt, RathError> {
     client
-        .submit_video(&VideoRequest::new(prompt, VideoInput::TextToVideo))
+        .submit(&VideoRequest::new(prompt, VideoInput::TextToVideo))
         .await
 }
 
-/// Waits for a saved operation; returned Google URLs need authenticated, caller-owned downloads.
-pub async fn wait(client: &VideoClient, saved_job_id: &str) -> Result<VideoResponse, RathError> {
-    client.wait_video(saved_job_id).await
+/// Checks a saved operation; returned Google URLs need authenticated, caller-owned downloads.
+pub async fn poll(
+    client: &VideoClient,
+    receipt: &JobReceipt,
+) -> Result<JobStatus<VideoResponse>, RathError> {
+    client.poll(receipt).await
 }
 
 /// Verifies registered callbacks; the application durably authorizes/deduplicates before acknowledging.

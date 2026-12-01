@@ -1,18 +1,15 @@
 use super::*;
-use crate::ErrorKind;
-use crate::video::{VideoBackend, VideoJob, VideoJobStatus, VideoRequest, VideoResponse};
+use crate::video::{VideoBackend, VideoRequest, VideoResponse};
+use crate::{ErrorKind, JobOperation, JobReceipt, JobStatus};
 
 /// A downstream client implementing only the original required methods.
 struct OriginalClient;
 
 impl VideoBackend for OriginalClient {
-    async fn submit_video(&self, _: &VideoRequest) -> Result<VideoJob, RathError> {
+    async fn submit(&self, _: &VideoRequest) -> Result<JobReceipt, RathError> {
         Err(RathError::new(ErrorKind::UnsupportedCapability, "test"))
     }
-    async fn get_video(&self, _: &str) -> Result<VideoJobStatus, RathError> {
-        Err(RathError::new(ErrorKind::UnsupportedCapability, "test"))
-    }
-    async fn wait_video(&self, _: &str) -> Result<VideoResponse, RathError> {
+    async fn poll(&self, _: &JobReceipt) -> Result<JobStatus<VideoResponse>, RathError> {
         Err(RathError::new(ErrorKind::UnsupportedCapability, "test"))
     }
 }
@@ -34,10 +31,6 @@ fn defaults_remain_text_to_video() {
         VideoRequest::default().input,
         super::super::VideoInput::TextToVideo
     ));
-    assert_eq!(
-        VideoOptions::default().poll_interval,
-        Duration::from_secs(5)
-    );
 }
 
 /// A fake backend observes the typed lip-sync request and returns an ordinary video job.
@@ -48,7 +41,7 @@ async fn lip_sync_uses_existing_backend() {
     use crate::video::{LipSyncMode, LipSyncModel, VideoClient, VideoData, VideoInput};
     struct Fake;
     impl VideoBackend for Fake {
-        async fn submit_video(&self, request: &VideoRequest) -> Result<VideoJob, RathError> {
+        async fn submit(&self, request: &VideoRequest) -> Result<JobReceipt, RathError> {
             assert!(matches!(
                 &request.input,
                 VideoInput::LipSync {
@@ -56,13 +49,15 @@ async fn lip_sync_uses_existing_backend() {
                     ..
                 }
             ));
-            Ok(VideoJob::new("job".into(), Provider::Fal))
+            Ok(JobReceipt::new(
+                "job".into(),
+                Provider::Fal,
+                "fake".into(),
+                JobOperation::Video,
+            ))
         }
-        async fn get_video(&self, _: &str) -> Result<VideoJobStatus, RathError> {
-            Ok(VideoJobStatus::Running { raw_metadata: None })
-        }
-        async fn wait_video(&self, _: &str) -> Result<VideoResponse, RathError> {
-            Err(RathError::new(ErrorKind::UnsupportedCapability, "test"))
+        async fn poll(&self, _: &JobReceipt) -> Result<JobStatus<VideoResponse>, RathError> {
+            Ok(JobStatus::Running { retry_after: None })
         }
     }
     let client = VideoClient::from_backend(Fake);
@@ -79,9 +74,9 @@ async fn lip_sync_uses_existing_backend() {
             sync_mode: LipSyncMode::Remap,
         },
     );
-    let job = client.submit_video(&request).await.unwrap();
+    let job = client.submit(&request).await.unwrap();
     assert!(matches!(
-        client.get_video(&job.id).await.unwrap(),
-        VideoJobStatus::Running { .. }
+        client.poll(&job).await.unwrap(),
+        JobStatus::Running { .. }
     ));
 }

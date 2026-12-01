@@ -1,5 +1,5 @@
 use crate::audio::generation::AudioData;
-use crate::core::Provider;
+
 use crate::images::ImageData;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -116,26 +116,6 @@ pub struct VideoResponse {
     pub raw_metadata: Option<Value>,
 }
 
-/// Caller-owned submission receipt, not a mutable registry entry.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct VideoJob {
-    /// Stable queue identifier.
-    pub id: String,
-    /// Provider owning the remote job.
-    pub provider: Provider,
-    /// Native submission endpoint.
-    pub provider_model: Option<String>,
-    /// Provider-supplied status location.
-    pub status_url: Option<String>,
-    /// Provider-supplied result location.
-    pub response_url: Option<String>,
-    /// Cancellation location; no cancellation API is implied.
-    pub cancel_url: Option<String>,
-    /// Native receipt, potentially containing private data.
-    pub raw_metadata: Option<Value>,
-}
-
 /// Remote state snapshot; the caller owns transitions and reconciliation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -173,7 +153,7 @@ pub enum VideoJobStatus {
 pub struct VideoEvent {
     /// Stable ID to match against the caller's provider/model/account record.
     pub job_id: String,
-    /// Same status representation as polling.
+    /// Serializable provider callback payload.
     pub status: VideoJobStatus,
 }
 
@@ -206,46 +186,6 @@ impl VideoResponse {
             videos,
             raw_metadata: None,
         }
-    }
-    /// Sets `raw_metadata` for this value.
-    pub fn with_raw_metadata(mut self, value: Value) -> Self {
-        self.raw_metadata = Some(value);
-        self
-    }
-}
-
-impl VideoJob {
-    /// Constructs required values; optional controls start unset.
-    pub fn new(id: String, provider: Provider) -> Self {
-        Self {
-            id,
-            provider,
-            provider_model: None,
-            status_url: None,
-            response_url: None,
-            cancel_url: None,
-            raw_metadata: None,
-        }
-    }
-    /// Sets `provider_model` for this value.
-    pub fn with_provider_model(mut self, value: String) -> Self {
-        self.provider_model = Some(value);
-        self
-    }
-    /// Sets `status_url` for this value.
-    pub fn with_status_url(mut self, value: String) -> Self {
-        self.status_url = Some(value);
-        self
-    }
-    /// Sets `response_url` for this value.
-    pub fn with_response_url(mut self, value: String) -> Self {
-        self.response_url = Some(value);
-        self
-    }
-    /// Sets `cancel_url` for this value.
-    pub fn with_cancel_url(mut self, value: String) -> Self {
-        self.cancel_url = Some(value);
-        self
     }
     /// Sets `raw_metadata` for this value.
     pub fn with_raw_metadata(mut self, value: Value) -> Self {

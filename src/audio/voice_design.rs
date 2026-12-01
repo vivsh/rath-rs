@@ -1,6 +1,6 @@
 //! Stateless voice-preview generation and explicit provider-side registration.
 use super::voice::{Voice, VoiceSample};
-use crate::core::{ErrorKind, RathError};
+use crate::core::RathError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

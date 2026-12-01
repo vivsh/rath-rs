@@ -1,4 +1,5 @@
-use rath::audio::generation::{AudioJob, AudioJobStatus};
+use rath::{JobOperation, JobReceipt, JobStatus, audio::generation::AudioResponse};
+
 use rath::audio::music::{MusicBackend, MusicClient, MusicOptions, MusicRequest};
 use rath::audio::sound::{SoundBackend, SoundClient, SoundOptions, SoundRequest};
 use rath::registry::{ProviderFactory, ProviderRegistry};
@@ -6,25 +7,29 @@ use rath::{ModelUrl, Provider, RathError};
 
 struct Fake;
 impl SoundBackend for Fake {
-    async fn submit_sound(&self, _: &SoundRequest) -> Result<AudioJob, RathError> {
-        Ok(
-            AudioJob::new("sound".into(), Provider::External("audio-test".into()))
-                .with_provider_model("sound-model".into()),
-        )
+    async fn submit(&self, _: &SoundRequest) -> Result<JobReceipt, RathError> {
+        Ok(JobReceipt::new(
+            "sound".into(),
+            Provider::External("audio-test".into()),
+            "sound-model".into(),
+            JobOperation::Sound,
+        ))
     }
-    async fn get_sound(&self, _: &AudioJob) -> Result<AudioJobStatus, RathError> {
-        Ok(AudioJobStatus::Running { raw_metadata: None })
+    async fn poll(&self, _: &JobReceipt) -> Result<JobStatus<AudioResponse>, RathError> {
+        Ok(JobStatus::Running { retry_after: None })
     }
 }
 impl MusicBackend for Fake {
-    async fn submit_music(&self, _: &MusicRequest) -> Result<AudioJob, RathError> {
-        Ok(
-            AudioJob::new("music".into(), Provider::External("audio-test".into()))
-                .with_provider_model("music-model".into()),
-        )
+    async fn submit(&self, _: &MusicRequest) -> Result<JobReceipt, RathError> {
+        Ok(JobReceipt::new(
+            "music".into(),
+            Provider::External("audio-test".into()),
+            "music-model".into(),
+            JobOperation::Music,
+        ))
     }
-    async fn get_music(&self, _: &AudioJob) -> Result<AudioJobStatus, RathError> {
-        Ok(AudioJobStatus::Running { raw_metadata: None })
+    async fn poll(&self, _: &JobReceipt) -> Result<JobStatus<AudioResponse>, RathError> {
+        Ok(JobStatus::Running { retry_after: None })
     }
 }
 impl ProviderFactory for Fake {
@@ -52,21 +57,21 @@ async fn external_audio_factory() {
         .unwrap();
     drop(registry);
     let s = sound
-        .submit_sound(&SoundRequest::new("rain".into()))
+        .submit(&SoundRequest::new("rain".into()))
         .await
         .unwrap();
     let m = music
-        .submit_music(&MusicRequest::new("jazz".into()))
+        .submit(&MusicRequest::new("jazz".into()))
         .await
         .unwrap();
     assert_eq!(s.id, "sound");
     assert_eq!(m.id, "music");
     assert!(matches!(
-        sound.get_sound(&s).await.unwrap(),
-        AudioJobStatus::Running { .. }
+        sound.poll(&s).await.unwrap(),
+        JobStatus::Running { .. }
     ));
     assert!(matches!(
-        music.get_music(&m).await.unwrap(),
-        AudioJobStatus::Running { .. }
+        music.poll(&m).await.unwrap(),
+        JobStatus::Running { .. }
     ));
 }

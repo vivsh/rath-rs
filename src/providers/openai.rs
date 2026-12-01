@@ -217,7 +217,10 @@ impl EmbeddingBackend for OpenAiClient {
 
 impl TtsBackend for OpenAiClient {
     /// Sends speech synthesis input and returns audio bytes or a provider error.
-    async fn synthesize_speech(&self, request: &TtsRequest) -> Result<TtsResponse, RathError> {
+    async fn submit(
+        &self,
+        request: &TtsRequest,
+    ) -> Result<crate::Submission<TtsResponse>, RathError> {
         let payload = speech_payload(self, request)?;
         let response = http::send(
             self.http
@@ -242,11 +245,11 @@ impl TtsBackend for OpenAiClient {
             &[&self.api_key],
         )
         .await?;
-        Ok(TtsResponse {
+        Ok(crate::Submission::Complete(TtsResponse {
             mime_type,
             data,
             raw_metadata: None,
-        })
+        }))
     }
 }
 
@@ -290,7 +293,10 @@ fn speech_payload(
 
 impl SttBackend for OpenAiClient {
     /// Uploads audio for transcription and normalizes the returned text and metadata.
-    async fn transcribe_audio(&self, request: &SttRequest) -> Result<SttResponse, RathError> {
+    async fn submit(
+        &self,
+        request: &SttRequest,
+    ) -> Result<crate::Submission<SttResponse>, RathError> {
         crate::registry::prepare::native(self.provider_config.as_ref())?;
         crate::registry::prepare::native(request.provider_config.as_ref())?;
         let mut native = json_object_from(&self.provider_config);
@@ -328,6 +334,7 @@ impl SttBackend for OpenAiClient {
             },
         )
         .await
+        .map(crate::Submission::Complete)
     }
 }
 

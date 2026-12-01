@@ -34,18 +34,30 @@ pub async fn generate_media(mime: String, audio: Vec<u8>) -> Result<(), RathErro
     let stt = SttOptions::default()
         .create("gemini:///gemini-3.8-flash")
         .await?;
-    let transcript = stt.transcribe_audio(&SttRequest::new(mime, audio)).await?;
+    let rath::Submission::Complete(transcript) = stt.submit(&SttRequest::new(mime, audio)).await?
+    else {
+        return Err(RathError::new(
+            rath::ErrorKind::InvalidResponse,
+            "expected direct Gemini transcription",
+        ));
+    };
     let tts = TtsOptions::default()
         .create("gemini:///gemini-3.8-flash-tts")
         .await?;
-    let speech = tts
-        .synthesize_speech(
+    let rath::Submission::Complete(speech) = tts
+        .submit(
             &TtsRequest::new(transcript.text)
                 .with_voice(Voice::id("gemini", "Kore"))
                 .with_language("en-IN".into())
                 .with_instructions("Speak warmly".into()),
         )
-        .await?;
+        .await?
+    else {
+        return Err(RathError::new(
+            rath::ErrorKind::InvalidResponse,
+            "expected direct Gemini speech",
+        ));
+    };
     let images = ImageOptions::default()
         .create("gemini:///gemini-3.1-flash-image")
         .await?;

@@ -165,7 +165,7 @@ fn percent(value: &str) -> String {
 }
 
 /// Preserves binary bytes while redacting complete secret fields across invalid UTF-8 spans.
-pub(super) fn bytes(input: &[u8], secrets: &[&str]) -> Vec<u8> {
+pub(crate) fn bytes(input: &[u8], secrets: &[&str]) -> Vec<u8> {
     if let Ok(text_input) = std::str::from_utf8(input) {
         return text(text_input, secrets).into_bytes();
     }

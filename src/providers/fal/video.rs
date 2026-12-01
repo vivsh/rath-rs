@@ -1,12 +1,13 @@
 //! Fal video jobs; transport configuration is immutable and lifecycle state is caller-owned.
+use super::queue;
 use super::{FalClient, build_endpoint, video_input, video_media, video_webhook};
-use crate::core::error::{http, provider_failure, provider_failure_message};
-use crate::core::{ErrorKind, ModelUrl, Provider, RathError};
+use crate::core::error::{http, provider_failure};
+use crate::core::{ModelUrl, Provider, RathError};
 use crate::video::VideoBackend;
 use crate::video::{
-    VideoClient, VideoData, VideoEvent, VideoJob, VideoJobStatus, VideoOptions, VideoPollError,
-    VideoRequest, VideoResponse,
+    VideoClient, VideoData, VideoEvent, VideoJobStatus, VideoOptions, VideoRequest, VideoResponse,
 };
+use crate::{JobOperation, JobReceipt, JobStatus};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -21,6 +22,7 @@ pub(crate) fn new_client(url: &ModelUrl, options: VideoOptions) -> Result<VideoC
     }
     client.http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
         .timeout(Duration::from_secs(60))
         .build()
         .map_err(|error| {
@@ -31,71 +33,25 @@ pub(crate) fn new_client(url: &ModelUrl, options: VideoOptions) -> Result<VideoC
                 &[&client.api_key],
             )
         })?;
-    client.poll_interval = options.poll_interval;
+
     Ok(VideoClient::from_backend(client))
 }
 
-impl FalClient {
-    /// Validates GET responses before their original bytes and headers leave the HTTP boundary.
-    async fn get<T>(
-        &self,
-        endpoint: &str,
-        operation: &'static str,
-        decode: impl FnOnce(Value) -> Result<T, RathError>,
-    ) -> Result<T, RathError> {
-        validate_queue_url(self, endpoint)?;
-        let response = http::send(
-            self.http
-                .get(endpoint)
-                .header("Authorization", format!("Key {}", self.api_key)),
-            Provider::Fal,
-            operation,
-            &[&self.api_key],
-        )
-        .await?;
-        http::mapped_response(response, Provider::Fal, operation, &[&self.api_key], decode).await
-    }
-
-    /// Enriches terminal errors before dropping HTTP evidence on the detailed path.
-    async fn fetch_video(
-        &self,
-        job_id: &str,
-        fail_on_job_error: bool,
-    ) -> Result<VideoJobStatus, RathError> {
-        validate_job_id(job_id)?;
-        let endpoint = build_status_endpoint(&self.queue_base_url, &self.model, job_id);
-        let raw = self
-            .get(&endpoint, "video status", |raw| {
-                if !matches!(
-                    raw.get("status").and_then(Value::as_str),
-                    Some("IN_QUEUE" | "IN_PROGRESS" | "COMPLETED")
-                ) {
-                    return Err(RathError::invalid("invalid video job status", &raw));
-                }
-                if fail_on_job_error && let Some(error) = failed_status_error(&raw, &self.api_key) {
-                    return Err(error);
-                }
-                validate_queue_urls(self, &raw)?;
-                Ok(raw)
-            })
-            .await?;
-        video_status_from_status(job_id, raw, self, fail_on_job_error).await
-    }
-}
-
 impl VideoBackend for FalClient {
-    async fn submit_video(&self, request: &VideoRequest) -> Result<VideoJob, RathError> {
+    async fn submit(&self, request: &VideoRequest) -> Result<JobReceipt, RathError> {
         let payload = video_input::payload(&self.model, &self.provider_config, request)?;
-        let endpoint = submission_url(self, request)?;
-        self.post(
-            endpoint.as_str(),
-            Value::Object(payload),
-            "video submit",
-            |raw| {
-                validate_queue_urls(self, &raw)?;
-                video_job_from_submit(&self.model, raw)
-            },
+        queue::submit(
+            self,
+            JobOperation::Video,
+            payload,
+            Some(submission_url(self, request)?),
         )
+        .await
+    }
+    async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<VideoResponse>, RathError> {
+        queue::poll(self, job, &JobOperation::Video, |raw| {
+            decode_video(raw, self)
+        })
         .await
     }
 
@@ -106,64 +62,6 @@ impl VideoBackend for FalClient {
     ) -> Result<VideoEvent, RathError> {
         video_webhook::parse(self, headers, body).await
     }
-
-    async fn get_video(&self, job_id: &str) -> Result<VideoJobStatus, RathError> {
-        self.fetch_video(job_id, false).await
-    }
-
-    async fn poll_video(&self, job_id: &str) -> Result<VideoJobStatus, VideoPollError> {
-        self.fetch_video(job_id, true).await.map_err(|error| {
-            // This Fal path creates Provider errors only for explicit failed-job envelopes.
-            if error.kind() == ErrorKind::Provider {
-                VideoPollError::JobFailed(error)
-            } else {
-                VideoPollError::Check(error)
-            }
-        })
-    }
-
-    async fn wait_video(&self, job_id: &str) -> Result<VideoResponse, RathError> {
-        loop {
-            match self.fetch_video(job_id, true).await? {
-                VideoJobStatus::Queued { .. } | VideoJobStatus::Running { .. } => {
-                    tokio::time::sleep(self.poll_interval).await;
-                }
-                VideoJobStatus::Succeeded { response } => return Ok(response),
-                VideoJobStatus::Failed {
-                    message,
-                    raw_metadata,
-                } => {
-                    let response =
-                        raw_metadata.unwrap_or_else(|| serde_json::json!({"error": &message}));
-                    return Err(crate::core::error::provider_failure_message(
-                        Provider::Fal,
-                        "video wait",
-                        &response,
-                        &[&self.api_key],
-                        &message,
-                    ));
-                }
-            }
-        }
-    }
-}
-
-pub(super) fn build_status_endpoint(queue_base_url: &str, model: &str, request_id: &str) -> String {
-    format!(
-        "{}/{}/requests/{}/status",
-        queue_base_url.trim_end_matches('/'),
-        queue_model(model),
-        request_id
-    )
-}
-
-fn build_response_endpoint(queue_base_url: &str, model: &str, request_id: &str) -> String {
-    format!(
-        "{}/{}/requests/{}",
-        queue_base_url.trim_end_matches('/'),
-        queue_model(model),
-        request_id
-    )
 }
 
 /// Fal queue reads use owner/app, excluding the submitted endpoint suffix.
@@ -192,119 +90,8 @@ pub(super) fn extract_videos(raw: &Value) -> Vec<VideoData> {
     videos
 }
 
-/// Returns an owned receipt after checking the provider's stable request identifier.
-pub(super) fn video_job_from_submit(model: &str, raw: Value) -> Result<VideoJob, RathError> {
-    let id = raw
-        .get("request_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| RathError::invalid("Fal queue submit response missing request_id", &raw))?
-        .to_string();
-    validate_job_id(&id).map_err(|_| RathError::invalid("invalid request_id", &raw))?;
-    Ok(VideoJob {
-        id,
-        provider: Provider::Fal,
-        provider_model: Some(model.to_string()),
-        status_url: raw
-            .get("status_url")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        response_url: raw
-            .get("response_url")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        cancel_url: raw
-            .get("cancel_url")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        raw_metadata: Some(raw),
-    })
-}
-
-/// Maps queue lifecycle status while preserving provider failures and required result fields.
-async fn video_status_from_status(
-    job_id: &str,
-    raw: Value,
-    client: &FalClient,
-    fail_on_job_error: bool,
-) -> Result<VideoJobStatus, RathError> {
-    let status = raw["status"].as_str().unwrap_or("UNKNOWN");
-    match status {
-        "IN_QUEUE" => Ok(VideoJobStatus::Queued {
-            queue_position: raw.get("queue_position").and_then(Value::as_u64),
-            raw_metadata: Some(raw),
-        }),
-        "IN_PROGRESS" => Ok(VideoJobStatus::Running {
-            raw_metadata: Some(raw),
-        }),
-        "COMPLETED" => {
-            if let Some(failure) = video_failure(&raw, client) {
-                return Ok(failure);
-            }
-            fetch_completed(client, job_id, raw, fail_on_job_error).await
-        }
-        _ => Err(RathError::invalid("invalid video job status", &raw)
-            .with_context(Provider::Fal, "video status")
-            .sanitized(&[&client.api_key])),
-    }
-}
-
-/// Retrieves the terminal result once, keeping provider errors distinct from invalid output.
-async fn fetch_completed(
-    client: &FalClient,
-    job_id: &str,
-    raw: Value,
-    fail_on_job_error: bool,
-) -> Result<VideoJobStatus, RathError> {
-    let endpoint = raw
-        .get("response_url")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| build_response_endpoint(&client.queue_base_url, &client.model, job_id));
-    client
-        .get(&endpoint, "video result", |response_raw| {
-            if let Some(failure) = video_failure(&response_raw, client) {
-                if fail_on_job_error {
-                    return Err(provider_failure(
-                        Provider::Fal,
-                        "video result",
-                        &response_raw,
-                        &[&client.api_key],
-                    ));
-                }
-                return Ok(failure);
-            }
-            completed_video(response_raw, client)
-        })
-        .await
-}
-
-/// Captures a declared queue failure, including Fal's top-level machine-readable error type.
-fn failed_status_error(raw: &Value, api_key: &str) -> Option<RathError> {
-    if raw.get("status").and_then(Value::as_str) != Some("COMPLETED") {
-        return None;
-    }
-    raw.get("error").filter(|value| !value.is_null())?;
-    let secrets = &[api_key];
-    let mut error = provider_failure_message(
-        Provider::Fal,
-        "video status",
-        raw,
-        secrets,
-        "video job failed; response details available",
-    );
-    if error.provider_code().is_none()
-        && let Some(code) = raw.get("error_type").and_then(Value::as_str)
-    {
-        error = error.with_provider_code(code, secrets);
-    }
-    Some(error)
-}
-
 /// Validates required video output fields and preserves the full result on failure.
-pub(super) fn completed_video(
-    response_raw: Value,
-    client: &FalClient,
-) -> Result<VideoJobStatus, RathError> {
+fn decode_video(response_raw: Value, client: &FalClient) -> Result<VideoResponse, RathError> {
     let videos = extract_videos(&response_raw);
     if videos.is_empty() {
         return Err(
@@ -320,11 +107,16 @@ pub(super) fn completed_video(
                 .sanitized(&[&client.api_key])
         })?;
     }
+    Ok(VideoResponse {
+        videos,
+        raw_metadata: Some(response_raw),
+    })
+}
+
+/// Decodes a successful authenticated webhook into its serializable event payload.
+pub(super) fn completed_video(raw: Value, client: &FalClient) -> Result<VideoJobStatus, RathError> {
     Ok(VideoJobStatus::Succeeded {
-        response: VideoResponse {
-            videos,
-            raw_metadata: Some(response_raw),
-        },
+        response: decode_video(raw, client)?,
     })
 }
 
@@ -394,44 +186,6 @@ fn submission_url(client: &FalClient, request: &VideoRequest) -> Result<reqwest:
             .append_pair("fal_webhook", callback.as_str());
     }
     Ok(url)
-}
-
-/// Rejects path/query injection in IDs before constructing authenticated URLs.
-fn validate_job_id(id: &str) -> Result<(), RathError> {
-    if id.is_empty()
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-    {
-        return Err(video_input::invalid("invalid video job ID"));
-    }
-    Ok(())
-}
-
-/// Checks every supplied queue URL before returning a receipt or polling status.
-fn validate_queue_urls(client: &FalClient, raw: &Value) -> Result<(), RathError> {
-    for field in ["status_url", "response_url", "cancel_url"] {
-        if let Some(value) = raw.get(field) {
-            let endpoint = value
-                .as_str()
-                .ok_or_else(|| RathError::invalid(format!("invalid {field}"), raw))?;
-            validate_queue_url(client, endpoint).map_err(|error| error.with_response(raw))?;
-        }
-    }
-    Ok(())
-}
-
-/// Never attaches credentials to a provider-returned URL outside the queue origin.
-fn validate_queue_url(client: &FalClient, endpoint: &str) -> Result<(), RathError> {
-    let url = video_media::url(endpoint)?;
-    let base = video_media::url(&client.queue_base_url)?;
-    if url.origin() != base.origin() {
-        return Err(RathError::new(
-            ErrorKind::InvalidResponse,
-            "video queue URL origin mismatch",
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

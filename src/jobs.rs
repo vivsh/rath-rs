@@ -1,0 +1,174 @@
+//! Receipts and outcomes for caller-owned provider jobs.
+
+use crate::{ErrorKind, Provider, RathError};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::fmt;
+
+/// Capability that issued a receipt. Voice decoders retain only required source text.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum JobOperation {
+    /// Speech synthesis.
+    Speech,
+    /// Speech transcription.
+    Transcription,
+    /// Voice preview and the transcript supplied at submission, when needed.
+    VoiceDesign {
+        /// Exact preview words.
+        transcript: Option<String>,
+    },
+    /// Voice identity and the reference words required for conditioning, when needed.
+    VoiceClone {
+        /// Exact reference words.
+        transcript: Option<String>,
+    },
+    /// Music generation.
+    Music,
+    /// Sound effects generation.
+    Sound,
+    /// Video generation.
+    Video,
+}
+
+/// Serializable job correlation. Restore only from a trusted private store.
+#[derive(Clone, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct JobReceipt {
+    /// Remote job ID.
+    pub id: String,
+    /// Issuing provider.
+    pub provider: Provider,
+    /// Exact model used for submission.
+    pub provider_model: String,
+    /// Issuing capability and operation-specific decoding context.
+    pub operation: JobOperation,
+    /// Optional provider status endpoint.
+    pub status_url: Option<String>,
+    /// Optional provider result endpoint.
+    pub response_url: Option<String>,
+    /// Optional provider cancellation endpoint.
+    pub cancel_url: Option<String>,
+    /// Private, credential-sanitized provider metadata.
+    pub raw_metadata: Option<Value>,
+}
+
+impl JobReceipt {
+    /// Constructs an owned receipt for a specific provider, model and capability.
+    pub fn new(
+        id: String,
+        provider: Provider,
+        provider_model: String,
+        operation: JobOperation,
+    ) -> Self {
+        Self {
+            id,
+            provider,
+            provider_model,
+            operation,
+            status_url: None,
+            response_url: None,
+            cancel_url: None,
+            raw_metadata: None,
+        }
+    }
+
+    /// Verifies the receipt belongs to this provider, model and operation before network I/O.
+    pub(crate) fn validate(
+        &self,
+        provider: Provider,
+        model: &str,
+        op: &JobOperation,
+    ) -> Result<(), RathError> {
+        if self.provider != provider
+            || self.provider_model != model
+            || std::mem::discriminant(&self.operation) != std::mem::discriminant(op)
+        {
+            return Err(RathError::new(
+                ErrorKind::Validation,
+                "job provider, model or operation mismatch",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for JobReceipt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JobReceipt")
+            .field("provider", &self.provider)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Immediate typed output or an acknowledged job the caller can save.
+#[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "the caller takes ownership of the receipt on submission"
+)]
+pub enum Submission<T> {
+    /// Direct provider operation completed.
+    Complete(T),
+    /// Queued provider accepted the request.
+    Queued(JobReceipt),
+}
+
+/// One verified provider observation. Errors reading the job are returned separately.
+#[derive(Debug)]
+pub enum JobStatus<T> {
+    /// Accepted and waiting to execute.
+    Queued {
+        /// Queue position when supplied.
+        queue_position: Option<u64>,
+        /// Native Retry-After hint.
+        retry_after: Option<String>,
+    },
+    /// Provider is executing the job.
+    Running {
+        /// Native Retry-After hint.
+        retry_after: Option<String>,
+    },
+    /// Complete typed output.
+    Succeeded(T),
+    /// Provider confirmed terminal failure of this job.
+    Failed(RathError),
+}
+
+impl<T> JobStatus<T> {
+    /// Completes a typed result download while forwarding pending states and provider failures.
+    pub(crate) async fn finish<U, F: Future<Output = Result<U, RathError>>>(
+        self,
+        decode: impl FnOnce(T) -> F,
+    ) -> Result<JobStatus<U>, RathError> {
+        Ok(match self {
+            Self::Succeeded(value) => JobStatus::Succeeded(decode(value).await?),
+            Self::Queued {
+                queue_position,
+                retry_after,
+            } => JobStatus::Queued {
+                queue_position,
+                retry_after,
+            },
+            Self::Running { retry_after } => JobStatus::Running { retry_after },
+            Self::Failed(error) => JobStatus::Failed(error),
+        })
+    }
+}
+
+/// Classifies ambiguous post-dispatch failures while retaining transport and HTTP evidence.
+pub(crate) fn submit_error(error: RathError) -> RathError {
+    if matches!(
+        error.kind(),
+        ErrorKind::Transport
+            | ErrorKind::Timeout
+            | ErrorKind::InvalidResponse
+            | ErrorKind::Deserialize
+            | ErrorKind::Validation
+    ) || error.http_status().is_some_and(|s| s >= 500 || s == 408)
+    {
+        error.classified(ErrorKind::AcceptanceUnknown)
+    } else {
+        error
+    }
+}

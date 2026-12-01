@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use serde_json::json;
 
 use super::super::*;
@@ -10,9 +8,7 @@ fn client(base: String, model: &str) -> FalClient {
     let mut url = ModelUrl::parse(&format!("fal:///{model}")).unwrap();
     url.api_key = Some("secret-key".into());
     url.base_url = Some(base);
-    let mut client = audio_client(&url, None).unwrap();
-    client.poll_interval = Duration::from_millis(1);
-    client
+    audio_client(&url, None).unwrap()
 }
 
 /// Exercises pending states, model-bound endpoints and empty-transcript success for both STT models.
@@ -20,7 +16,9 @@ fn client(base: String, model: &str) -> FalClient {
 async fn transcribes_both_models_and_keeps_metadata() {
     for model in [WIZPER, SCRIBE] {
         let (base, requests) = serve(vec![
-            reply(json!({"status_url":"BASE/status", "response_url":"BASE/result"})),
+            reply(super::super::super::tests::http::ack(
+                super::super::super::video::queue_model(model),
+            )),
             reply(json!({"status":"IN_QUEUE"})),
             reply(json!({"status":"IN_PROGRESS"})),
             reply(json!({"status":"COMPLETED"})),
@@ -28,7 +26,7 @@ async fn transcribes_both_models_and_keeps_metadata() {
         ]);
         let client = client(base, model);
         let response = client
-            .transcribe_audio(&SttRequest {
+            .finish_transcription(&SttRequest {
                 mime_type: "audio/wav".into(),
                 data: vec![0, 255],
                 provider_config: Some(json!({"language_code":"hi"})),
@@ -50,14 +48,14 @@ async fn transcribes_both_models_and_keeps_metadata() {
 #[tokio::test]
 async fn elevenlabs_override_downloads_audio() {
     let (base, requests) = serve(vec![
-        reply(json!({"status_url":"BASE/status", "response_url":"BASE/result"})),
+        reply(super::super::super::tests::http::ack("fal-ai/elevenlabs")),
         reply(json!({"status":"COMPLETED"})),
         reply(json!({"audio":{"url":"BASE/audio", "content_type":"audio/mpeg"}})),
         (200, "application/octet-stream", "MP3".into()),
     ]);
     let client = client(base, ELEVENLABS);
     let result = client
-        .synthesize_speech(&TtsRequest {
+        .finish_speech(&TtsRequest {
             input: "Hello".into(),
             ..Default::default()
         })
@@ -76,12 +74,12 @@ async fn elevenlabs_override_downloads_audio() {
 #[tokio::test]
 async fn missing_transcript_is_redacted_error() {
     let (base, _requests) = serve(vec![
-        reply(json!({"status_url":"BASE/status", "response_url":"BASE/result"})),
+        reply(super::super::super::tests::http::ack("fal-ai/wizper")),
         reply(json!({"status":"COMPLETED"})),
         reply(json!({"private":"DISTINCTIVE_SECRET"})),
     ]);
     let error = client(base, WIZPER)
-        .transcribe_audio(&SttRequest {
+        .finish_transcription(&SttRequest {
             mime_type: "audio/wav".into(),
             data: vec![1],
 
@@ -91,42 +89,6 @@ async fn missing_transcript_is_redacted_error() {
         .unwrap_err();
     assert!(error.to_string().contains("transcript decoding"));
     assert!(!format!("{error:?} {error}").contains("DISTINCTIVE_SECRET"));
-}
-
-/// A paused clock verifies the five-minute operation deadline without a long real wait.
-#[tokio::test]
-async fn audio_deadline_stops_polling_without_resubmitting() {
-    let (base, requests) = serve(vec![
-        reply(json!({"status_url":"BASE/status", "response_url":"BASE/result"})),
-        reply(json!({"status":"IN_QUEUE"})),
-    ]);
-    let mut client = client(base, WIZPER);
-    client.poll_interval = Duration::from_secs(600);
-    let task = tokio::spawn(async move {
-        client
-            .transcribe_audio(&SttRequest {
-                mime_type: "audio/wav".into(),
-                data: vec![1],
-
-                provider_config: None,
-            })
-            .await
-    });
-    let mut wires = Vec::new();
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while wires.len() < 2 {
-            wires.extend(requests.try_iter());
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-    })
-    .await
-    .unwrap();
-    tokio::time::pause();
-    tokio::time::advance(queue::AUDIO_TIMEOUT + Duration::from_secs(1)).await;
-    let error = task.await.unwrap().unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::Timeout);
-    assert!(error.source().is_some());
-    assert_eq!(wires.iter().filter(|r| r.starts_with("POST")).count(), 1);
 }
 
 /// Rejects off-origin or credential-bearing queue URLs before making any authenticated follow-up.
@@ -140,7 +102,8 @@ async fn queue_urls_cannot_redirect_credentials() {
         let (base, requests) = serve(vec![reply(json!({
             "status_url":url, "response_url":"BASE/result"
         }))]);
-        let error = queue::run(&client(base, WIZPER), WIZPER, json!({}), Ok)
+        let error = client(base, WIZPER)
+            .finish_transcription(&SttRequest::new("audio/wav".into(), vec![1]))
             .await
             .unwrap_err();
         assert!(!format!("{error} {error:?}").contains("SECRET"));
@@ -157,7 +120,8 @@ async fn submission_failures_are_preserved_and_not_retried() {
             "application/json",
             "DISTINCTIVE_SECRET".into(),
         )]);
-        let error = queue::run(&client(base, WIZPER), WIZPER, json!({}), Ok)
+        let error = client(base, WIZPER)
+            .finish_transcription(&SttRequest::new("audio/wav".into(), vec![1]))
             .await
             .unwrap_err();
         assert!(
@@ -178,10 +142,11 @@ async fn failed_queue_status_does_not_fetch_result() {
     ] {
         let has_error = status.get("error").is_some();
         let (base, requests) = serve(vec![
-            reply(json!({"status_url":"BASE/status", "response_url":"BASE/result"})),
+            reply(super::super::super::tests::http::ack("fal-ai/wizper")),
             reply(status),
         ]);
-        let error = queue::run(&client(base, WIZPER), WIZPER, json!({}), Ok)
+        let error = client(base, WIZPER)
+            .finish_transcription(&SttRequest::new("audio/wav".into(), vec![1]))
             .await
             .unwrap_err();
         assert_eq!(error.to_string().contains("DISTINCTIVE_SECRET"), has_error);
@@ -194,11 +159,12 @@ async fn failed_queue_status_does_not_fetch_result() {
 async fn completed_result_preserves_original_error() {
     let detail = json!({"code":"invalid_voice", "message":"Synthetic voice is unavailable"});
     let (base, requests) = serve(vec![
-        reply(json!({"status_url":"BASE/status", "response_url":"BASE/result"})),
+        reply(super::super::super::tests::http::ack("fal-ai/elevenlabs")),
         reply(json!({"status":"COMPLETED"})),
         reply(json!({"error":detail})),
     ]);
-    let error = queue::run(&client(base, ELEVENLABS), ELEVENLABS, json!({}), Ok)
+    let error = client(base, ELEVENLABS)
+        .finish_speech(&TtsRequest::new("hi".into()))
         .await
         .unwrap_err();
     let rendered = error.to_string();
@@ -268,4 +234,6 @@ fn factory_validation() {
     );
 }
 
-use crate::audio::{stt::SttBackend, tts::TtsBackend};
+use crate::media_jobs::SpeechFixture as _;
+
+use crate::media_jobs::TranscriptionFixture as _;

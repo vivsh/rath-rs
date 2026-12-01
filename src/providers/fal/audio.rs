@@ -10,6 +10,7 @@ use crate::audio::stt::{SttClient, SttOptions, SttRequest, SttResponse};
 use crate::audio::tts::{TtsClient, TtsOptions, TtsRequest, TtsResponse};
 use crate::core::error::http;
 use crate::core::{ErrorKind, ModelUrl, Provider, RathError};
+use crate::{JobOperation, JobReceipt, JobStatus, Submission};
 
 const KOKORO: &str = "fal-ai/kokoro/american-english";
 const ELEVENLABS: &str = "fal-ai/elevenlabs/tts/turbo-v2.5";
@@ -39,9 +40,19 @@ pub(crate) fn new_stt_client(url: &ModelUrl, options: SttOptions) -> Result<SttC
 pub(super) fn audio_client(url: &ModelUrl, config: Option<Value>) -> Result<FalClient, RathError> {
     validate_config(&config)?;
     let mut client = FalClient::new(url, config, "audio")?;
-    queue::parse_url(&client.queue_base_url, "queue configuration")?;
+    if queue::parse_url(&client.queue_base_url, "queue configuration")?
+        .query()
+        .is_some()
+    {
+        return Err(RathError::new(
+            ErrorKind::Validation,
+            "queue base URL cannot contain a query",
+        ));
+    }
     client.http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .timeout(std::time::Duration::from_secs(300))
         .build()
         .map_err(|error| {
             http::transport(
@@ -55,16 +66,19 @@ pub(super) fn audio_client(url: &ModelUrl, config: Option<Value>) -> Result<FalC
 }
 
 impl TtsBackend for FalClient {
-    /// Synthesizes and downloads audio within a five-minute overall deadline.
-    async fn synthesize_speech(&self, request: &TtsRequest) -> Result<TtsResponse, RathError> {
-        let model = &self.model;
-        let payload = tts_payload(model, &self.provider_config, request)?;
-        tokio::time::timeout(queue::AUDIO_TIMEOUT, async {
-            let raw = queue::run(self, model, Value::Object(payload), |raw| {
-                audio_url(&raw)?;
-                Ok(raw)
-            })
-            .await?;
+    async fn submit(&self, request: &TtsRequest) -> Result<Submission<TtsResponse>, RathError> {
+        let payload = tts_payload(&self.model, &self.provider_config, request)?;
+        queue::submit(self, JobOperation::Speech, payload, None)
+            .await
+            .map(Submission::Queued)
+    }
+    async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<TtsResponse>, RathError> {
+        queue::poll(self, job, &JobOperation::Speech, |raw| {
+            audio_url(&raw)?;
+            Ok(raw)
+        })
+        .await?
+        .finish(|raw| async move {
             let (mime_type, data) = download(self, &raw).await?;
             Ok(TtsResponse {
                 mime_type,
@@ -73,45 +87,28 @@ impl TtsBackend for FalClient {
             })
         })
         .await
-        .map_err(|error| {
-            RathError::new(
-                ErrorKind::Timeout,
-                "audio deadline elapsed; remote job may still run",
-            )
-            .with_context(Provider::Fal, "audio wait")
-            .with_source(RathError::from_native_error(ErrorKind::Timeout, &error))
-        })?
     }
 }
 
 impl SttBackend for FalClient {
-    /// Sends audio as a data URI and waits up to five minutes for transcription.
-    async fn transcribe_audio(&self, request: &SttRequest) -> Result<SttResponse, RathError> {
-        let model = &self.model;
-        let payload = stt_payload(model, &self.provider_config, request)?;
-        tokio::time::timeout(
-            queue::AUDIO_TIMEOUT,
-            queue::run(self, model, Value::Object(payload), |raw| {
-                let text = raw
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| RathError::invalid("missing text (transcript decoding)", &raw))?
-                    .to_string();
-                Ok(SttResponse {
-                    text,
-                    raw_metadata: Some(raw),
-                })
-            }),
-        )
+    async fn submit(&self, request: &SttRequest) -> Result<Submission<SttResponse>, RathError> {
+        let payload = stt_payload(&self.model, &self.provider_config, request)?;
+        queue::submit(self, JobOperation::Transcription, payload, None)
+            .await
+            .map(Submission::Queued)
+    }
+    async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<SttResponse>, RathError> {
+        queue::poll(self, job, &JobOperation::Transcription, |raw| {
+            let text = raw["text"]
+                .as_str()
+                .ok_or_else(|| RathError::invalid("missing text (transcript decoding)", &raw))?
+                .to_owned();
+            Ok(SttResponse {
+                text,
+                raw_metadata: Some(raw),
+            })
+        })
         .await
-        .map_err(|error| {
-            RathError::new(
-                ErrorKind::Timeout,
-                "audio deadline elapsed; remote job may still run",
-            )
-            .with_context(Provider::Fal, "audio wait")
-            .with_source(RathError::from_native_error(ErrorKind::Timeout, &error))
-        })?
     }
 }
 
@@ -209,7 +206,7 @@ fn validate_config(config: &Option<Value>) -> Result<(), RathError> {
 }
 
 /// Identifies missing output fields without losing the provider response.
-fn audio_url(raw: &Value) -> Result<&str, RathError> {
+pub(super) fn audio_url(raw: &Value) -> Result<&str, RathError> {
     let audio = raw
         .get("audio")
         .ok_or_else(|| RathError::invalid("missing audio", raw))?;

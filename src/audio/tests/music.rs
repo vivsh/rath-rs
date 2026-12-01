@@ -1,13 +1,19 @@
 use super::*;
 use crate::Provider;
+use crate::{JobOperation, JobReceipt, JobStatus, audio::generation::AudioResponse};
 
 struct Fake;
 impl MusicBackend for Fake {
-    async fn submit_music(&self, _: &MusicRequest) -> Result<AudioJob, RathError> {
-        Ok(AudioJob::new("fake".into(), Provider::Fal))
+    async fn submit(&self, _: &MusicRequest) -> Result<JobReceipt, RathError> {
+        Ok(JobReceipt::new(
+            "fake".into(),
+            Provider::Fal,
+            "fixture".into(),
+            JobOperation::Music,
+        ))
     }
-    async fn get_music(&self, _: &AudioJob) -> Result<AudioJobStatus, RathError> {
-        Ok(AudioJobStatus::Running { raw_metadata: None })
+    async fn poll(&self, _: &JobReceipt) -> Result<JobStatus<AudioResponse>, RathError> {
+        Ok(JobStatus::Running { retry_after: None })
     }
 }
 
@@ -16,11 +22,11 @@ impl MusicBackend for Fake {
 async fn injected_music_backend() {
     let client = MusicClient::from_backend(Fake);
     let receipt = client
-        .submit_music(&MusicRequest::new("rain".into()))
+        .submit(&MusicRequest::new("rain".into()))
         .await
         .unwrap();
     assert!(matches!(
-        client.get_music(&receipt).await.unwrap(),
-        AudioJobStatus::Running { .. }
+        client.poll(&receipt).await.unwrap(),
+        JobStatus::Running { .. }
     ));
 }

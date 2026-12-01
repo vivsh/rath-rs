@@ -32,7 +32,7 @@ async fn normalizes_speech_failures_without_retrying() {
             json!({"error":{"code":status, "message":"gemini-audio-test-key rejected"}}),
         );
         let error = client(&base, "gemini-3.8-flash-tts", TtsOptions::default())
-            .synthesize_speech(&TtsRequest::new("Hello".into()))
+            .finish_speech(&TtsRequest::new("Hello".into()))
             .await
             .unwrap_err();
         assert_eq!(
@@ -55,7 +55,7 @@ async fn normalizes_speech_failures_without_retrying() {
     raw["candidates"][0]["finishReason"] = json!("MAX_TOKENS");
     let (base, requests) = serve(200, raw);
     let error = client(&base, "gemini-3.8-flash-tts", TtsOptions::default())
-        .synthesize_speech(&TtsRequest::new("Hello".into()))
+        .finish_speech(&TtsRequest::new("Hello".into()))
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::OutputLimitReached);
@@ -76,7 +76,7 @@ async fn routes_speech_models_and_wraps_little_endian_pcm() {
         let raw = reply(json!([blob("audio/L16;codec=pcm;rate=24000", &samples)]));
         let (base, requests) = serve(200, raw.clone());
         let response = client(&base, model, TtsOptions::default())
-            .synthesize_speech(
+            .finish_speech(
                 &TtsRequest::new("नमस्ते".into())
                     .with_voice(Voice::id("gemini", "Puck"))
                     .with_language("hi-IN".into())
@@ -158,7 +158,7 @@ async fn merges_configuration_with_typed_precedence() {
         .with_provider_config(json!({"generationConfig":{"temperature":0.8, "seed":7, "speechConfig":{"languageCode":"hi-IN"}}}));
     let original = request.clone();
     let response = client(&base, "gemini-2.5-flash-preview-tts", options)
-        .synthesize_speech(&request)
+        .finish_speech(&request)
         .await
         .unwrap();
     assert_eq!(response.data, [1, 0]);
@@ -192,14 +192,14 @@ async fn combines_pcm_parts_and_preserves_existing_wav() {
         ])),
     );
     let response = client(&base, "gemini-2.5-flash-preview-tts", TtsOptions::default())
-        .synthesize_speech(&TtsRequest::new("Hello".into()))
+        .finish_speech(&TtsRequest::new("Hello".into()))
         .await
         .unwrap();
     assert_eq!(&response.data[44..], &[1, 0, 2, 0]);
     let wav = response.data;
     let (base, _requests) = serve(200, reply(json!([blob("audio/wav", &wav)])));
     let response = client(&base, "gemini-3.8-flash-tts", TtsOptions::default())
-        .synthesize_speech(&TtsRequest::new("Hello".into()))
+        .finish_speech(&TtsRequest::new("Hello".into()))
         .await
         .unwrap();
     assert_eq!(response.mime_type, "audio/wav");
@@ -233,7 +233,7 @@ async fn validates_supported_controls_without_network() {
             .with_provider_config(json!({"headers":{"authorization":"secret"}})),
     ] {
         assert_eq!(
-            client.synthesize_speech(&request).await.unwrap_err().kind(),
+            client.finish_speech(&request).await.unwrap_err().kind(),
             ErrorKind::Validation
         );
     }
@@ -277,7 +277,7 @@ async fn rejects_malformed_speech_output() {
         let raw = reply(parts);
         let (base, requests) = serve(200, raw.clone());
         let error = client(&base, "gemini-2.5-flash-preview-tts", TtsOptions::default())
-            .synthesize_speech(&TtsRequest::new("Hello".into()))
+            .finish_speech(&TtsRequest::new("Hello".into()))
             .await
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidResponse);
@@ -290,3 +290,5 @@ async fn rejects_malformed_speech_output() {
         assert_eq!(requests.try_iter().count(), 1);
     }
 }
+
+use crate::media_jobs::SpeechFixture as _;

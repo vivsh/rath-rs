@@ -129,7 +129,10 @@ impl ElevenLabsClient {
 }
 
 impl VoiceCloneBackend for ElevenLabsClient {
-    async fn clone_voice(&self, request: &VoiceCloneRequest) -> Result<Voice, RathError> {
+    async fn submit(
+        &self,
+        request: &VoiceCloneRequest,
+    ) -> Result<crate::Submission<Voice>, RathError> {
         let form = clone_form(self, request)?;
         http::mapped(self.post("voices/add").multipart(form), Provider::ElevenLabs,
             "voice cloning; remote resource may be created", &[&self.api_key], |raw| {
@@ -140,6 +143,7 @@ impl VoiceCloneBackend for ElevenLabsClient {
                     None => Err(RathError::invalid("missing requires_verification", &raw)),
                 }
             }).await
+        .map(crate::Submission::Complete)
     }
 }
 
@@ -184,11 +188,13 @@ fn clone_form(client: &ElevenLabsClient, request: &VoiceCloneRequest) -> Result<
 }
 
 impl VoiceDesignBackend for ElevenLabsClient {
-    async fn design_voice(
+    async fn submit(
         &self,
         request: &VoiceDesignRequest,
-    ) -> Result<VoiceDesignResponse, RathError> {
-        design::generate(self, request).await
+    ) -> Result<crate::Submission<VoiceDesignResponse>, RathError> {
+        design::generate(self, request)
+            .await
+            .map(crate::Submission::Complete)
     }
 
     async fn register_voice(
@@ -202,7 +208,10 @@ impl VoiceDesignBackend for ElevenLabsClient {
 }
 
 impl TtsBackend for ElevenLabsClient {
-    async fn synthesize_speech(&self, request: &TtsRequest) -> Result<TtsResponse, RathError> {
+    async fn submit(
+        &self,
+        request: &TtsRequest,
+    ) -> Result<crate::Submission<TtsResponse>, RathError> {
         let voice = request
             .voice
             .as_ref()
@@ -225,7 +234,9 @@ impl TtsBackend for ElevenLabsClient {
             &[&self.api_key],
         )
         .await?;
-        read_audio(self, response).await
+        read_audio(self, response)
+            .await
+            .map(crate::Submission::Complete)
     }
 }
 

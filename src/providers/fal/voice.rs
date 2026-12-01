@@ -16,6 +16,7 @@ use crate::audio::{
     },
 };
 use crate::core::{ErrorKind, Provider, RathError, error::http};
+use crate::{JobOperation, JobReceipt, JobStatus, Submission};
 use serde_json::{Map, Value};
 
 pub(super) const DESIGN: &str = "fal-ai/qwen-3-tts/voice-design/1.7b";
@@ -59,10 +60,10 @@ pub(crate) fn new_clone(
 }
 
 impl VoiceDesignBackend for FalClient {
-    async fn design_voice(
+    async fn submit(
         &self,
         request: &VoiceDesignRequest,
-    ) -> Result<VoiceDesignResponse, RathError> {
+    ) -> Result<Submission<VoiceDesignResponse>, RathError> {
         validate_config(request.provider_config.as_ref())?;
         if request.description.trim().is_empty() || request.text.trim().is_empty() {
             return Err(invalid(
@@ -76,21 +77,33 @@ impl VoiceDesignBackend for FalClient {
         if let Some(language) = &request.language {
             payload.insert("language".into(), json!(qwen_language(language)?));
         }
-        tokio::time::timeout(queue::AUDIO_TIMEOUT, async {
-            let raw = queue::run(self, DESIGN, payload.into(), |raw| {
-                if !raw["audio"]["url"].as_str().is_some_and(|s| !s.is_empty()) {
-                    return Err(RathError::invalid("missing audio.url", &raw));
-                }
-                Ok(raw)
-            })
-            .await?;
+        let operation = JobOperation::VoiceDesign {
+            transcript: Some(request.text.clone()),
+        };
+        queue::submit(self, operation, payload, None)
+            .await
+            .map(Submission::Queued)
+    }
+    async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<VoiceDesignResponse>, RathError> {
+        let JobOperation::VoiceDesign {
+            transcript: Some(text),
+        } = &job.operation
+        else {
+            return Err(invalid("missing design transcript"));
+        };
+        queue::poll(self, job, &job.operation, |raw| {
+            super::audio::audio_url(&raw)?;
+            Ok(raw)
+        })
+        .await?
+        .finish(|raw| async move {
             let (mime_type, data) = super::audio::download(self, &raw).await?;
             Ok(VoiceDesignResponse {
                 previews: vec![VoicePreview {
                     sample: VoiceSample {
                         mime_type,
                         data,
-                        transcript: Some(request.text.clone()),
+                        transcript: Some(text.clone()),
                     },
                     scope: SCOPE.into(),
                     registration_token: None,
@@ -99,17 +112,11 @@ impl VoiceDesignBackend for FalClient {
             })
         })
         .await
-        .map_err(|error| {
-            RathError::from_native_error(ErrorKind::Timeout, &error).with_context(
-                Provider::Fal,
-                "voice design deadline; remote job may still run",
-            )
-        })?
     }
 }
 
 impl VoiceCloneBackend for FalClient {
-    async fn clone_voice(&self, request: &VoiceCloneRequest) -> Result<Voice, RathError> {
+    async fn submit(&self, request: &VoiceCloneRequest) -> Result<Submission<Voice>, RathError> {
         validate_samples(&request.samples)?;
         validate_config(request.provider_config.as_ref())?;
         if request.samples.len() != 1 || request.name.is_some() {
@@ -122,22 +129,54 @@ impl VoiceCloneBackend for FalClient {
             .transcript
             .as_deref()
             .ok_or_else(|| invalid("Qwen cloning requires a transcript"))?;
-        let data = clone(
+        validate(self, &sample.data, &sample.mime_type, transcript)?;
+        let mut payload = merged_config(&self.provider_config, &request.provider_config);
+        payload.insert(
+            "audio_url".into(),
+            json!(format!(
+                "data:{};base64,{}",
+                sample.mime_type,
+                STANDARD.encode(&sample.data)
+            )),
+        );
+        payload.insert("reference_text".into(), json!(transcript));
+        queue::submit(
             self,
-            &sample.data,
-            &sample.mime_type,
-            transcript,
-            &request.provider_config,
-        )
-        .await?;
-        Ok(Voice {
-            scope: SCOPE.into(),
-            data: VoiceData::Embedding {
-                format: FORMAT.into(),
-                data,
-                reference_text: Some(transcript.into()),
+            JobOperation::VoiceClone {
+                transcript: Some(transcript.into()),
             },
+            payload,
+            None,
+        )
+        .await
+        .map(Submission::Queued)
+    }
+    async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<Voice>, RathError> {
+        let JobOperation::VoiceClone {
+            transcript: Some(text),
+        } = &job.operation
+        else {
+            return Err(invalid("missing clone transcript"));
+        };
+        queue::poll(self, job, &job.operation, |raw| {
+            let url = raw["speaker_embedding"]["url"]
+                .as_str()
+                .ok_or_else(|| RathError::invalid("missing speaker_embedding.url", &raw))?;
+            queue::parse_url(url, "speaker embedding URL")
         })
+        .await?
+        .finish(|url| async move {
+            let data = download(self, url).await?;
+            Ok(Voice {
+                scope: SCOPE.into(),
+                data: VoiceData::Embedding {
+                    format: FORMAT.into(),
+                    data,
+                    reference_text: Some(text.clone()),
+                },
+            })
+        })
+        .await
     }
 }
 
@@ -241,40 +280,6 @@ fn qwen_language(tag: &str) -> Result<&'static str, RathError> {
         "ru" => Ok("Russian"),
         _ => Err(invalid("unsupported Qwen language tag")),
     }
-}
-
-/// Extracts and downloads one opaque embedding without retaining remote job state.
-pub(super) async fn clone(
-    client: &FalClient,
-    data: &[u8],
-    mime_type: &str,
-    reference_text: &str,
-    config: &Option<Value>,
-) -> Result<Vec<u8>, RathError> {
-    validate(client, data, mime_type, reference_text)?;
-    tokio::time::timeout(queue::AUDIO_TIMEOUT, async {
-        let mut payload = merged_config(&client.provider_config, config);
-        payload.insert(
-            "audio_url".into(),
-            json!(format!("data:{mime_type};base64,{}", STANDARD.encode(data))),
-        );
-        payload.insert("reference_text".into(), json!(reference_text));
-        let url = queue::run(client, CLONE, payload.into(), |raw| {
-            let url = raw["speaker_embedding"]["url"]
-                .as_str()
-                .ok_or_else(|| RathError::invalid("missing speaker_embedding.url", &raw))?;
-            queue::parse_url(url, "speaker embedding URL")
-        })
-        .await?;
-        download(client, url).await
-    })
-    .await
-    .map_err(|error| {
-        RathError::from_native_error(ErrorKind::Timeout, &error).with_context(
-            Provider::Fal,
-            "voice cloning deadline; remote job may still run",
-        )
-    })?
 }
 
 /// Rejects unsupported endpoints and malformed inputs before submitting a paid job.

@@ -64,22 +64,25 @@ impl ImageBackend for Client {
 }
 
 impl SttBackend for Client {
-    async fn transcribe_audio(&self, request: &SttRequest) -> Result<SttResponse, RathError> {
-        Ok({
+    async fn submit(
+        &self,
+        request: &SttRequest,
+    ) -> Result<rath::Submission<SttResponse>, RathError> {
+        Ok(rath::Submission::Complete({
             let mut value = SttResponse::new("hello".into());
             value.raw_metadata = Some(json!({"model":self.url.model(),
             "config":self.config,"bytes":request.data.len()}));
             value
-        })
+        }))
     }
 }
 
 impl VoiceDesignBackend for Client {
-    async fn design_voice(
+    async fn submit(
         &self,
         request: &VoiceDesignRequest,
-    ) -> Result<VoiceDesignResponse, RathError> {
-        Ok({
+    ) -> Result<rath::Submission<VoiceDesignResponse>, RathError> {
+        Ok(rath::Submission::Complete({
             let mut value = VoiceDesignResponse::new(vec![{
                 let mut value =
                     VoicePreview::new(sample(&request.text), self.url.provider().as_str().into());
@@ -88,20 +91,23 @@ impl VoiceDesignBackend for Client {
             }]);
             value.raw_metadata = Some(json!({"model":self.url.model(),"config":self.config}));
             value
-        })
+        }))
     }
 }
 
 impl VoiceCloneBackend for Client {
-    async fn clone_voice(&self, request: &VoiceCloneRequest) -> Result<Voice, RathError> {
-        Ok({
+    async fn submit(
+        &self,
+        request: &VoiceCloneRequest,
+    ) -> Result<rath::Submission<Voice>, RathError> {
+        Ok(rath::Submission::Complete({
             Voice::new(
                 self.url.provider().as_str().into(),
                 VoiceData::ReferenceAudio {
                     samples: request.samples.clone(),
                 },
             )
-        })
+        }))
     }
 }
 
@@ -151,7 +157,7 @@ async fn image_and_stt_extensions_preserve_options() {
     );
     assert_eq!(result.images.len(), 1);
     let result = stt
-        .transcribe_audio(&{
+        .finish_transcription(&{
             let mut value = SttRequest::new("audio/wav".into(), vec![1, 2, 3]);
             value.provider_config = None;
             value
@@ -184,7 +190,7 @@ async fn voice_extensions_keep_preview_and_identity_contracts() {
         .await
         .unwrap();
     let result = design
-        .design_voice(&{
+        .finish_design(&{
             let mut value = VoiceDesignRequest::default();
             value.text = "hello".into();
             value
@@ -202,7 +208,7 @@ async fn voice_extensions_keep_preview_and_identity_contracts() {
         .unwrap_err();
     assert_eq!(error.kind(), rath::ErrorKind::UnsupportedCapability);
     let voice = clone
-        .clone_voice(&{
+        .finish_clone(&{
             let mut value = VoiceCloneRequest::default();
             value.samples = vec![result.previews[0].sample.clone()];
             value
@@ -212,3 +218,9 @@ async fn voice_extensions_keep_preview_and_identity_contracts() {
     voice.validate("acme").unwrap();
     assert!(matches!(voice.data, VoiceData::ReferenceAudio { samples } if samples.len()==1));
 }
+
+use crate::media_jobs::TranscriptionFixture as _;
+
+use crate::media_jobs::DesignFixture as _;
+
+use crate::media_jobs::CloneFixture as _;

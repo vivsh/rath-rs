@@ -9,6 +9,7 @@ pub(crate) use normalize::{
     credential_cause, provider_failure, provider_failure_message, sdk_http,
 };
 mod redact;
+pub(crate) use redact::bytes as sanitized_bytes;
 
 use super::Provider;
 pub use body::ErrorBody;
@@ -23,6 +24,8 @@ pub enum ErrorKind {
     InvalidUrl,
     /// A provider or deployment does not support the requested operation.
     UnsupportedCapability,
+    /// A submission may have been accepted without a usable acknowledgement.
+    AcceptanceUnknown,
     /// A request or response transfer failed.
     Transport,
     /// An operation exceeded its deadline.

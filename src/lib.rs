@@ -46,3 +46,12 @@ pub mod registry;
 pub mod video;
 
 pub use core::{ErrorBody, ErrorKind, ModelUrl, Provider, RathError, TokenUsage};
+
+pub mod jobs;
+pub use jobs::{JobOperation, JobReceipt, JobStatus, Submission};
+
+#[cfg(test)]
+use crate as rath;
+#[cfg(test)]
+#[path = "tests/media_jobs.rs"]
+mod media_jobs;

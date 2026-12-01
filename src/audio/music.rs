@@ -1,5 +1,5 @@
 //! Model-bound music generation.
-use super::generation::{AudioJob, AudioJobStatus};
+
 use crate::RathError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

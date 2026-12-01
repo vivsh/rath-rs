@@ -1,37 +1,50 @@
 use super::*;
+use crate::{JobReceipt, JobStatus, Submission};
 use std::{future::Future, pin::Pin};
-
-/// Adapter contract with borrowing, Send futures.
+/// Model-bound provider operations with borrowing, Send futures.
 pub trait VoiceDesignBackend: Send + Sync {
-    /// Generates previews without implicitly registering, cloning, or persisting them.
-    fn design_voice(
+    /// Submits once. Returns the typed output or acknowledged receipt according to provider delivery.
+    fn submit(
         &self,
         request: &VoiceDesignRequest,
-    ) -> impl std::future::Future<Output = Result<VoiceDesignResponse, RathError>> + Send;
-
-    /// Explicitly creates a provider-owned voice from a preview, when supported.
-    /// No local state is retained; remote resources survive cancellation or local data deletion.
+    ) -> impl Future<Output = Result<Submission<VoiceDesignResponse>, RathError>> + Send;
+    /// Checks the receipt once. A failed check leaves the receipt available for another attempt.
+    fn poll(
+        &self,
+        _receipt: &JobReceipt,
+    ) -> impl Future<Output = Result<JobStatus<VoiceDesignResponse>, RathError>> + Send {
+        async {
+            Err(RathError::new(
+                crate::ErrorKind::UnsupportedCapability,
+                "direct provider has no queued jobs",
+            ))
+        }
+    }
+    /// Explicitly registers a preview with providers that support registration.
     fn register_voice(
         &self,
         _preview: &VoicePreview,
         _name: &str,
         _provider_config: Option<&Value>,
-    ) -> impl std::future::Future<Output = Result<Voice, RathError>> + Send {
-        async move {
+    ) -> impl Future<Output = Result<Voice, RathError>> + Send {
+        async {
             Err(RathError::new(
-                ErrorKind::UnsupportedCapability,
+                crate::ErrorKind::UnsupportedCapability,
                 "native voice registration is unsupported",
             ))
         }
     }
 }
-
 type ErasedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 trait ErasedVoiceDesignBackend: Send + Sync {
-    fn design_voice<'a>(
+    fn submit<'a>(
         &'a self,
         request: &'a VoiceDesignRequest,
-    ) -> ErasedFuture<'a, Result<VoiceDesignResponse, RathError>>;
+    ) -> ErasedFuture<'a, Result<Submission<VoiceDesignResponse>, RathError>>;
+    fn poll<'a>(
+        &'a self,
+        receipt: &'a JobReceipt,
+    ) -> ErasedFuture<'a, Result<JobStatus<VoiceDesignResponse>, RathError>>;
     fn register_voice<'a>(
         &'a self,
         preview: &'a VoicePreview,
@@ -40,11 +53,17 @@ trait ErasedVoiceDesignBackend: Send + Sync {
     ) -> ErasedFuture<'a, Result<Voice, RathError>>;
 }
 impl<B: VoiceDesignBackend> ErasedVoiceDesignBackend for B {
-    fn design_voice<'a>(
+    fn submit<'a>(
         &'a self,
         request: &'a VoiceDesignRequest,
-    ) -> ErasedFuture<'a, Result<VoiceDesignResponse, RathError>> {
-        Box::pin(VoiceDesignBackend::design_voice(self, request))
+    ) -> ErasedFuture<'a, Result<Submission<VoiceDesignResponse>, RathError>> {
+        Box::pin(VoiceDesignBackend::submit(self, request))
+    }
+    fn poll<'a>(
+        &'a self,
+        receipt: &'a JobReceipt,
+    ) -> ErasedFuture<'a, Result<JobStatus<VoiceDesignResponse>, RathError>> {
+        Box::pin(VoiceDesignBackend::poll(self, receipt))
     }
     fn register_voice<'a>(
         &'a self,
@@ -60,7 +79,7 @@ impl<B: VoiceDesignBackend> ErasedVoiceDesignBackend for B {
         ))
     }
 }
-/// Owned model-bound capability handle; share explicitly using `Arc`.
+/// Owned model-bound capability handle.
 pub struct VoiceDesignClient {
     inner: Box<dyn ErasedVoiceDesignBackend>,
 }
@@ -71,14 +90,21 @@ impl VoiceDesignClient {
             inner: Box::new(backend),
         }
     }
-    /// Forwards `design_voice` to the owned backend.
-    pub async fn design_voice(
+    /// Submits once. Returns the typed output or acknowledged receipt according to provider delivery.
+    pub async fn submit(
         &self,
         request: &VoiceDesignRequest,
-    ) -> Result<VoiceDesignResponse, RathError> {
-        self.inner.design_voice(request).await
+    ) -> Result<Submission<VoiceDesignResponse>, RathError> {
+        self.inner.submit(request).await
     }
-    /// Forwards `register_voice` to the owned backend.
+    /// Checks the receipt once. A failed check leaves the receipt available for another attempt.
+    pub async fn poll(
+        &self,
+        receipt: &JobReceipt,
+    ) -> Result<JobStatus<VoiceDesignResponse>, RathError> {
+        self.inner.poll(receipt).await
+    }
+    /// Explicitly registers a preview with providers that support registration.
     pub async fn register_voice(
         &self,
         preview: &VoicePreview,
@@ -91,11 +117,17 @@ impl VoiceDesignClient {
     }
 }
 impl VoiceDesignBackend for VoiceDesignClient {
-    async fn design_voice(
+    async fn submit(
         &self,
         request: &VoiceDesignRequest,
-    ) -> Result<VoiceDesignResponse, RathError> {
-        VoiceDesignClient::design_voice(self, request).await
+    ) -> Result<Submission<VoiceDesignResponse>, RathError> {
+        VoiceDesignClient::submit(self, request).await
+    }
+    async fn poll(
+        &self,
+        receipt: &JobReceipt,
+    ) -> Result<JobStatus<VoiceDesignResponse>, RathError> {
+        VoiceDesignClient::poll(self, receipt).await
     }
     async fn register_voice(
         &self,

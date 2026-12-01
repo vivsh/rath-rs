@@ -1,7 +1,15 @@
 use super::super::*;
 use super::http::{json as reply, serve};
 use crate::core::ErrorKind;
-use crate::video::VideoPollError;
+use crate::{JobOperation, JobReceipt, JobStatus};
+fn job(id: &str) -> JobReceipt {
+    JobReceipt::new(
+        id.into(),
+        Provider::Fal,
+        "fal-ai/video-model".into(),
+        JobOperation::Video,
+    )
+}
 use serde_json::json;
 
 /// Uses explicit credentials and isolated queue endpoints for failed-job checks.
@@ -12,14 +20,16 @@ fn client(base: String) -> FalClient {
     FalClient::new(&url, None, "video").unwrap()
 }
 
-/// Failed queue metadata and useful messages survive wait_video.
+/// A confirmed queue failure retains its provider message and metadata.
 #[tokio::test]
 async fn video_wait_preserves_failure_and_never_fetches_failed_result() {
     for body in [
         json!({"status":"COMPLETED", "error":{"code":"bad_video", "message":"unsupported duration SECRET-KEY"}, "request_id":"job-42", "private":"PRIVATE-PROSE"}),
     ] {
         let (base, requests) = serve(vec![reply(body.clone())]);
-        let error = client(base).wait_video("job-42").await.unwrap_err();
+        let JobStatus::Failed(error) = client(base).poll(&job("job-42")).await.unwrap() else {
+            panic!("expected terminal failure")
+        };
         assert_eq!(error.kind(), ErrorKind::Provider);
         assert_eq!(error.http_status(), Some(200));
         assert_eq!(error.request_id(), Some("job-42"));
@@ -41,16 +51,13 @@ async fn failed_video_result_keeps_public_shape() {
         reply(json!({"status":"COMPLETED", "response_url":"BASE/result"})),
         reply(json!({"error":"generation failed", "private":"PRIVATE-PROSE"})),
     ]);
-    let result = client(base).get_video("job").await.unwrap();
-    let VideoJobStatus::Failed {
-        message,
-        raw_metadata,
-    } = result
-    else {
-        panic!("expected failed job");
+    let JobStatus::Failed(error) = client(base).poll(&job("job")).await.unwrap() else {
+        panic!("expected terminal failure")
     };
-    assert_eq!(message, "generation failed");
-    assert_eq!(raw_metadata.unwrap()["private"], "PRIVATE-PROSE");
+    assert_eq!(error.message(), "generation failed");
+    assert!(
+        String::from_utf8_lossy(error.response_body().unwrap().bytes()).contains("PRIVATE-PROSE")
+    );
     assert_eq!(requests.try_iter().count(), 2);
 }
 
@@ -69,12 +76,12 @@ async fn single_video_poll_distinguishes_check_failure_from_job_failure() {
         ),
     ]);
     let client = client(base);
-    let Err(VideoPollError::Check(check)) = client.poll_video("job").await else {
+    let Err(check) = client.poll(&job("job")).await else {
         panic!("expected failed status check");
     };
     assert_eq!(check.http_status(), Some(503));
     assert_eq!(check.operation(), Some("video status"));
-    let Err(VideoPollError::JobFailed(failure)) = client.poll_video("job").await else {
+    let Ok(JobStatus::Failed(failure)) = client.poll(&job("job")).await else {
         panic!("expected provider-declared terminal failure");
     };
     assert_eq!(failure.http_status(), Some(200));
@@ -117,14 +124,9 @@ async fn video_unknown_status_is_not_remote_failure() {
         json!({"status":"ALIEN","private":"SECRET-KEY"}),
         json!({"private":"SECRET-KEY"}),
     ] {
-        for wait in [false, true] {
-            let (base, calls) = serve(vec![reply(body.clone())]);
-            let client = client(base);
-            let error = if wait {
-                client.wait_video("job").await.unwrap_err()
-            } else {
-                client.get_video("job").await.unwrap_err()
-            };
+        {
+            let (base, calls) = serve(vec![reply(body)]);
+            let error = client(base).poll(&job("job")).await.unwrap_err();
             assert_eq!(error.kind(), ErrorKind::InvalidResponse);
             assert_eq!(error.http_status(), Some(200));
             assert!(

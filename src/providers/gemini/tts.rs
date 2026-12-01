@@ -24,7 +24,10 @@ pub(crate) fn new_tts_client(url: &ModelUrl, options: TtsOptions) -> Result<TtsC
 }
 
 impl TtsBackend for GeminiTtsBackend {
-    async fn synthesize_speech(&self, request: &TtsRequest) -> Result<TtsResponse, RathError> {
+    async fn submit(
+        &self,
+        request: &TtsRequest,
+    ) -> Result<crate::Submission<TtsResponse>, RathError> {
         let key = self.url.api_key.as_deref().unwrap_or_default();
         let payload = request::payload(&self.url, &self.options, request).map_err(|e| {
             e.with_context(Provider::Gemini, "text-to-speech")
@@ -41,6 +44,7 @@ impl TtsBackend for GeminiTtsBackend {
             |raw| response::decode(raw, request.format.as_deref() == Some("pcm")),
         )
         .await
+        .map(crate::Submission::Complete)
     }
 }
 

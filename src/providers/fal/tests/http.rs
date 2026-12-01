@@ -5,9 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// Serves a bounded script of responses and captures requests, replacing BASE with its URL.
-pub(in crate::providers::fal) fn serve(
-    responses: Vec<(u16, &str, String)>,
-) -> (String, Receiver<String>) {
+pub(crate) fn serve(responses: Vec<(u16, &str, String)>) -> (String, Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -32,6 +30,9 @@ pub(in crate::providers::fal) fn serve(
                     let request = read_request(&mut stream);
                     if tx.send(request).is_err() {
                         return;
+                    }
+                    if status == 0 {
+                        break;
                     }
                     let body = body.replace("BASE", &address);
                     let _ = write!(
@@ -74,6 +75,12 @@ fn read_request(stream: &mut TcpStream) -> String {
 }
 
 /// Produces a JSON response for a scripted queue server.
-pub(in crate::providers::fal) fn json(body: serde_json::Value) -> (u16, &'static str, String) {
+pub(crate) fn json(body: serde_json::Value) -> (u16, &'static str, String) {
     (200, "application/json", body.to_string())
+}
+
+/// Returns the documented pair of status and result paths for a synthetic job.
+#[allow(dead_code)]
+pub(crate) fn ack(app: &str) -> serde_json::Value {
+    serde_json::json!({"request_id":"job","status_url":format!("BASE/{app}/requests/job/status"),"response_url":format!("BASE/{app}/requests/job")})
 }

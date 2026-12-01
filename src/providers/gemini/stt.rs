@@ -23,7 +23,10 @@ pub(crate) fn new_stt_client(url: &ModelUrl, options: SttOptions) -> Result<SttC
 }
 
 impl SttBackend for GeminiSttBackend {
-    async fn transcribe_audio(&self, request: &SttRequest) -> Result<SttResponse, RathError> {
+    async fn submit(
+        &self,
+        request: &SttRequest,
+    ) -> Result<crate::Submission<SttResponse>, RathError> {
         let key = self.url.api_key.as_deref().unwrap_or_default();
         let payload = payload(&self.options, request).map_err(|e| {
             e.with_context(Provider::Gemini, "speech-to-text")
@@ -40,6 +43,7 @@ impl SttBackend for GeminiSttBackend {
             decode,
         )
         .await
+        .map(crate::Submission::Complete)
     }
 }
 

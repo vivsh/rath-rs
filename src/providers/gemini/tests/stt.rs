@@ -20,7 +20,7 @@ async fn transcribes_inline_audio_without_thoughts_or_translation() {
     ]}}], "usageMetadata":{"promptTokenCount":7}});
     let (base, requests) = serve(200, raw.clone());
     let response = client(&base)
-        .transcribe_audio(&SttRequest::new(
+        .finish_transcription(&SttRequest::new(
             "audio/webm;codecs=opus".into(),
             vec![0, 255, 1],
         ))
@@ -91,7 +91,7 @@ async fn rejects_invalid_requests_before_transport() {
         SttRequest::new("audio/wav".into(), vec![1]).with_provider_config(json!([])),
         SttRequest::new("audio/wav".into(), vec![0; 14_000_001]),
     ] {
-        let error = client.transcribe_audio(&request).await.unwrap_err();
+        let error = client.finish_transcription(&request).await.unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Validation);
         assert_eq!(error.operation(), Some("speech-to-text"));
     }
@@ -115,7 +115,7 @@ async fn rejects_malformed_or_partial_transcripts_with_evidence() {
     ] {
         let (base, requests) = serve(200, raw.clone());
         let error = client(&base)
-            .transcribe_audio(&SttRequest::new("audio/wav".into(), vec![1]))
+            .finish_transcription(&SttRequest::new("audio/wav".into(), vec![1]))
             .await
             .unwrap_err();
         assert_eq!(error.provider(), Some(&Provider::Gemini));
@@ -137,7 +137,7 @@ async fn normalizes_provider_and_decode_failures() {
             json!({"error":{"code":429, "status":"RESOURCE_EXHAUSTED", "message":"quota gemini-audio-test-key"}}),
         );
         let error = client(&base)
-            .transcribe_audio(&SttRequest::new("audio/wav".into(), vec![1]))
+            .finish_transcription(&SttRequest::new("audio/wav".into(), vec![1]))
             .await
             .unwrap_err();
         assert_eq!(
@@ -158,9 +158,11 @@ async fn normalizes_provider_and_decode_failures() {
     }
     let (base, _requests) = serve_content(200, "application/json", "{invalid json".into());
     let error = client(&base)
-        .transcribe_audio(&SttRequest::new("audio/wav".into(), vec![1]))
+        .finish_transcription(&SttRequest::new("audio/wav".into(), vec![1]))
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Deserialize);
     assert!(error.source().is_some());
 }
+
+use crate::media_jobs::TranscriptionFixture as _;

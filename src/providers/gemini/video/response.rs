@@ -1,7 +1,7 @@
 //! Stateless Veo receipt/status decoding with operation routing confined to the bound model.
 use super::{super::media, request};
-use crate::video::{VideoData, VideoJob, VideoJobStatus, VideoResponse};
-use crate::{ModelUrl, Provider, RathError};
+use crate::video::{VideoData, VideoJobStatus, VideoResponse};
+use crate::{JobOperation, JobReceipt, ModelUrl, Provider, RathError};
 use serde_json::Value;
 
 /// Validates a provider operation name before constructing an authenticated polling URL.
@@ -11,6 +11,10 @@ pub(super) fn operation_url(url: &ModelUrl, name: &str) -> Result<String, RathEr
         .strip_prefix(&prefix)
         .ok_or_else(|| media::invalid("Veo operation does not match the bound model"))?;
     if id.is_empty()
+        || url
+            .api_key
+            .as_deref()
+            .is_some_and(|key| !key.is_empty() && id.contains(key))
         || !id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
@@ -21,15 +25,24 @@ pub(super) fn operation_url(url: &ModelUrl, name: &str) -> Result<String, RathEr
 }
 
 /// Preserves the operation receipt for caller-owned tracking without retaining it in the backend.
-pub(super) fn job(url: &ModelUrl, raw: Value) -> Result<VideoJob, RathError> {
+pub(super) fn job(url: &ModelUrl, raw: Value) -> Result<JobReceipt, RathError> {
     let id = raw["name"]
         .as_str()
         .ok_or_else(|| RathError::invalid("missing Veo operation name", &raw))?;
     let location = operation_url(url, id)?;
-    Ok(VideoJob::new(id.into(), Provider::Gemini)
-        .with_provider_model(request::model(&url.model)?.into())
-        .with_status_url(location)
-        .with_raw_metadata(raw))
+    let mut job = JobReceipt::new(
+        id.into(),
+        Provider::Gemini,
+        request::model(&url.model)?.into(),
+        JobOperation::Video,
+    );
+    job.status_url = Some(location);
+    job.raw_metadata = serde_json::from_slice(&crate::core::error::sanitized_bytes(
+        raw.to_string().as_bytes(),
+        &[url.api_key.as_deref().unwrap_or_default()],
+    ))
+    .ok();
+    Ok(job)
 }
 
 /// Distinguishes remote execution failures from malformed or incomplete operation responses.

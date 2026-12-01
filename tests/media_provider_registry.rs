@@ -11,3 +11,7 @@ mod media;
 mod tts;
 #[path = "media_provider_registry/video.rs"]
 mod video;
+
+use ::rath;
+#[path = "../src/tests/media_jobs.rs"]
+mod media_jobs;

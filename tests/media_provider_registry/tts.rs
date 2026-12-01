@@ -22,7 +22,10 @@ impl ProviderFactory for SpeechProvider {
 
 impl TtsBackend for SpeechClient {
     /// Performs one synthetic provider request and normalizes errors using only the public API.
-    async fn synthesize_speech(&self, request: &TtsRequest) -> Result<TtsResponse, RathError> {
+    async fn submit(
+        &self,
+        request: &TtsRequest,
+    ) -> Result<rath::Submission<TtsResponse>, RathError> {
         let secrets = self.url.api_key().into_iter().collect::<Vec<_>>();
         let response = self
             .http
@@ -33,11 +36,13 @@ impl TtsBackend for SpeechClient {
             .map_err(|e| RathError::from_error(ErrorKind::Transport, &e, &secrets))?;
         let status = response.status().as_u16();
         let body = response.bytes().await.unwrap().to_vec();
-        decode(status, &body, &secrets).map_err(|error| {
-            error
-                .with_context(self.url.provider().clone(), "speech synthesis")
-                .sanitized(&secrets)
-        })
+        decode(status, &body, &secrets)
+            .map(rath::Submission::Complete)
+            .map_err(|error| {
+                error
+                    .with_context(self.url.provider().clone(), "speech synthesis")
+                    .sanitized(&secrets)
+            })
     }
 }
 
@@ -81,7 +86,7 @@ async fn external_tts_executes_after_registry_is_dropped() {
     assert!(requests.try_recv().is_err());
     drop(registry);
     let response = client
-        .synthesize_speech(&{
+        .finish_speech(&{
             let mut value = TtsRequest::default();
             value.input = "hello".into();
             value
@@ -114,7 +119,7 @@ async fn external_tts_preserves_failures() {
             .await
             .unwrap();
         let error = client
-            .synthesize_speech(&TtsRequest::default())
+            .finish_speech(&TtsRequest::default())
             .await
             .unwrap_err();
         assert_eq!(error.kind(), kind);
@@ -150,3 +155,5 @@ async fn unsupported_constructor_is_informative() {
     assert!(error.to_string().contains("text-to-speech"));
     assert!(error.source().is_some());
 }
+
+use crate::media_jobs::SpeechFixture as _;

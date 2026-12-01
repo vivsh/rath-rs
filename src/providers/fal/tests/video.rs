@@ -8,26 +8,21 @@ use serde_json::json;
 #[tokio::test]
 async fn image_to_video_end_to_end() {
     let (base, requests) = serve(vec![
-        reply(
-            json!({"request_id":"job-1","status_url":"BASE/status","response_url":"BASE/result"}),
-        ),
+        reply(json!({"request_id":"job-1"})),
         reply(json!({"status":"IN_QUEUE","queue_position":2})),
         reply(json!({"status":"IN_PROGRESS"})),
         reply(json!({"status":"COMPLETED","response_url":"BASE/result"})),
         reply(json!({"video":{"url":"https://assets.example/out.mp4"}})),
     ]);
-    let client = VideoOptions {
-        poll_interval: Duration::ZERO,
-        ..Default::default()
-    }
-    .create(&format!(
-        "fal:///{}?base_url={base}&api_key_env=PATH",
-        video_input::KLING_I2V
-    ))
-    .await
-    .unwrap();
+    let client = VideoOptions::default()
+        .create(&format!(
+            "fal:///{}?base_url={base}&api_key_env=PATH",
+            video_input::KLING_I2V
+        ))
+        .await
+        .unwrap();
     let result = client
-        .generate_video(&VideoRequest {
+        .finish_video(&VideoRequest {
             prompt: "Walk forward".into(),
             input: VideoInput::ImageToVideo {
                 start_image: ImageData::Url {
@@ -60,14 +55,7 @@ fn local_client(base: &str, model: &str) -> VideoClient {
     let mut url = ModelUrl::parse(&format!("fal:///{model}")).unwrap();
     url.base_url = Some(base.into());
     url.api_key = Some("FAKE-SECRET".into());
-    new_client(
-        &url,
-        VideoOptions {
-            poll_interval: Duration::ZERO,
-            ..Default::default()
-        },
-    )
-    .unwrap()
+    new_client(&url, VideoOptions::default()).unwrap()
 }
 
 fn native() -> VideoRequest {
@@ -88,7 +76,7 @@ async fn native_endpoint_end_to_end() {
         reply(json!({"video_url":"https://assets.example/native.mp4"})),
     ]);
     let result = local_client(&base, "owner/custom/video")
-        .generate_video(&native())
+        .finish_video(&native())
         .await
         .unwrap();
     assert_eq!(result.videos.len(), 1);
@@ -107,7 +95,7 @@ async fn invalid_submissions_fail_before_network() {
         ..Default::default()
     };
     assert_eq!(
-        client.submit_video(&req).await.unwrap_err().kind(),
+        client.submit(&req).await.unwrap_err().kind(),
         ErrorKind::UnsupportedCapability
     );
     for callback in [
@@ -119,19 +107,19 @@ async fn invalid_submissions_fail_before_network() {
         let mut req = native();
         req.webhook_url = Some(callback.into());
         assert_eq!(
-            client.submit_video(&req).await.unwrap_err().kind(),
+            client.submit(&req).await.unwrap_err().kind(),
             ErrorKind::Validation
         );
     }
     let mut req = native();
     req.provider_config = Some(json!([]));
     assert_eq!(
-        client.submit_video(&req).await.unwrap_err().kind(),
+        client.submit(&req).await.unwrap_err().kind(),
         ErrorKind::Validation
     );
     assert_eq!(
         client
-            .get_video("../evil?token=x")
+            .poll(&job("owner/custom", "../evil?token=x"))
             .await
             .unwrap_err()
             .kind(),
@@ -168,17 +156,17 @@ async fn malicious_queue_urls_are_not_followed() {
             json!({"request_id":"job",field:"http://127.0.0.1:1/private"}),
         )]);
         let err = local_client(&base, "owner/custom")
-            .submit_video(&native())
+            .submit(&native())
             .await
             .unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::InvalidResponse);
+        assert_eq!(err.kind(), ErrorKind::AcceptanceUnknown);
         assert_eq!(calls.try_iter().count(), 1);
     }
     let (base, calls) = serve(vec![reply(
         json!({"status":"COMPLETED","response_url":"http://127.0.0.1:1/private"}),
     )]);
     let err = local_client(&base, "owner/custom")
-        .get_video("job")
+        .poll(&job("owner/custom", "job"))
         .await
         .unwrap_err();
     assert_eq!(err.kind(), ErrorKind::InvalidResponse);
@@ -192,7 +180,7 @@ async fn video_redirects_are_not_followed() {
     let mime = format!("text/plain\r\nLocation: {sink}");
     let (base, calls) = serve(vec![(302, &mime, "redirect".into())]);
     let err = local_client(&base, "owner/custom")
-        .submit_video(&native())
+        .submit(&native())
         .await
         .unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Http);
@@ -211,7 +199,7 @@ async fn failures_never_resubmit() {
         ),
     ]);
     let err = local_client(&base, "owner/custom")
-        .generate_video(&native())
+        .finish_video(&native())
         .await
         .unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Provider);
@@ -242,7 +230,7 @@ async fn invalid_outputs_fail_after_one_submission() {
             reply(output),
         ]);
         let err = local_client(&base, "owner/custom")
-            .generate_video(&native())
+            .finish_video(&native())
             .await
             .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidResponse);
@@ -250,16 +238,16 @@ async fn invalid_outputs_fail_after_one_submission() {
     }
 }
 
-/// Dropping a wait future cancels only local polling and never issues cancellation or submission.
+/// A pending observation returns immediately after exactly one GET.
 #[tokio::test]
-async fn waiting_is_locally_cancellable() {
+async fn pending_check_returns_without_waiting() {
     let (base, calls) = serve(vec![reply(json!({"status":"IN_PROGRESS"}))]);
     let mut url = ModelUrl::parse("fal:///owner/custom").unwrap();
     url.api_key = Some("FAKE-SECRET".into());
     url.base_url = Some(base);
     let client = new_client(&url, VideoOptions::default()).unwrap();
-    let result = tokio::time::timeout(Duration::from_millis(100), client.wait_video("job")).await;
-    assert!(result.is_err());
+    let status = client.poll(&job("owner/custom", "job")).await.unwrap();
+    assert!(matches!(status, JobStatus::Running { .. }));
     let calls: Vec<_> = calls.try_iter().collect();
     assert_eq!(calls.len(), 1);
     assert!(calls[0].starts_with("GET "));
@@ -292,18 +280,18 @@ async fn lip_sync_resumes_after_restart() {
         },
     );
     let job = local_client(&base, video_input::LIP_SYNC)
-        .submit_video(&request)
+        .submit(&request)
         .await
         .unwrap();
-    let receipt: VideoJob = serde_json::from_str(&serde_json::to_string(&job).unwrap()).unwrap();
+    let receipt: JobReceipt = serde_json::from_str(&serde_json::to_string(&job).unwrap()).unwrap();
     let fresh = local_client(&base, video_input::LIP_SYNC);
     assert!(matches!(
-        fresh.get_video(&receipt.id).await.unwrap(),
-        VideoJobStatus::Queued { .. }
+        fresh.poll(&receipt).await.unwrap(),
+        JobStatus::Queued { .. }
     ));
     assert!(matches!(
-        fresh.get_video(&receipt.id).await.unwrap(),
-        VideoJobStatus::Succeeded { .. }
+        fresh.poll(&receipt).await.unwrap(),
+        JobStatus::Succeeded(_)
     ));
     let calls: Vec<_> = calls.try_iter().collect();
     assert_eq!(calls.len(), 4);
@@ -350,10 +338,10 @@ async fn lip_sync_uses_provider_result_url() {
         reply(json!({"video":{"url":"https://assets.example/result.mp4"}})),
     ]);
     let state = local_client(&base, video_input::LIP_SYNC)
-        .get_video("job")
+        .poll(&job(video_input::LIP_SYNC, "job"))
         .await
         .unwrap();
-    assert!(matches!(state, VideoJobStatus::Succeeded { .. }));
+    assert!(matches!(state, JobStatus::Succeeded(_)));
     let calls: Vec<_> = calls.try_iter().collect();
     assert!(calls[0].starts_with("GET /fal-ai/sync-lipsync/requests/job/status "));
     assert!(calls[1].starts_with("GET /provider/result "));
@@ -366,14 +354,14 @@ async fn lip_sync_failures_and_transport() {
         json!({"status":"COMPLETED", "error":"failed FAKE-SECRET"}),
     )]);
     let status = local_client(&base, video_input::LIP_SYNC)
-        .get_video("job")
+        .poll(&job(video_input::LIP_SYNC, "job"))
         .await
         .unwrap();
-    assert!(matches!(status, VideoJobStatus::Failed { .. }));
+    assert!(matches!(status, JobStatus::Failed(_)));
     assert!(!format!("{status:?}").contains("FAKE-SECRET"));
     assert_eq!(calls.try_iter().count(), 1);
     let error = local_client("http://127.0.0.1:1", video_input::LIP_SYNC)
-        .get_video("job")
+        .poll(&job(video_input::LIP_SYNC, "job"))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -391,7 +379,7 @@ async fn lip_sync_invalid_before_http() {
     let mut request = lip_request();
     request.prompt = "unexpected".into();
     assert_eq!(
-        client.submit_video(&request).await.unwrap_err().kind(),
+        client.submit(&request).await.unwrap_err().kind(),
         ErrorKind::Validation
     );
     request.prompt.clear();
@@ -402,12 +390,12 @@ async fn lip_sync_invalid_before_http() {
         };
     }
     assert_eq!(
-        client.submit_video(&request).await.unwrap_err().kind(),
+        client.submit(&request).await.unwrap_err().kind(),
         ErrorKind::Validation
     );
     let wrong = local_client(&base, video_input::KLING_MOTION);
     assert_eq!(
-        wrong.submit_video(&lip_request()).await.unwrap_err().kind(),
+        wrong.submit(&lip_request()).await.unwrap_err().kind(),
         ErrorKind::UnsupportedCapability
     );
     assert_eq!(calls.try_iter().count(), 0);
@@ -423,7 +411,7 @@ async fn lip_sync_rejects_foreign_result() {
         json!({"status":"COMPLETED", "response_url":format!("{sink}/result")}),
     )]);
     let err = local_client(&base, video_input::LIP_SYNC)
-        .get_video("job")
+        .poll(&job(video_input::LIP_SYNC, "job"))
         .await
         .unwrap_err();
     assert_eq!(err.kind(), ErrorKind::InvalidResponse);
@@ -436,10 +424,17 @@ async fn lip_sync_rejects_foreign_result() {
 async fn motion_transfer_queue_route() {
     let (base, calls) = serve(vec![reply(json!({"status":"IN_PROGRESS"}))]);
     let status = local_client(&base, video_input::KLING_MOTION)
-        .get_video("job")
+        .poll(&job(video_input::KLING_MOTION, "job"))
         .await
         .unwrap();
-    assert!(matches!(status, VideoJobStatus::Running { .. }));
+    assert!(matches!(status, JobStatus::Running { .. }));
     let call = calls.recv().unwrap();
     assert!(call.starts_with("GET /fal-ai/kling-video/requests/job/status "));
+}
+
+use crate::video::tests_support::VideoFixture as _;
+
+use crate::ErrorKind;
+fn job(model: &str, id: &str) -> JobReceipt {
+    JobReceipt::new(id.into(), Provider::Fal, model.into(), JobOperation::Video)
 }

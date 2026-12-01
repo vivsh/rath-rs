@@ -1,23 +1,12 @@
 use crate::core::RathError;
 use serde_json::Value;
-use std::time::Duration;
 
 /// Immutable provider configuration; no jobs or callback state are retained.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct VideoOptions {
     /// Object-shaped native defaults, overridden by request settings and explicit inputs.
     pub provider_config: Option<Value>,
-    /// Delay between status requests; defaults to five seconds.
-    pub poll_interval: Duration,
-}
-impl Default for VideoOptions {
-    fn default() -> Self {
-        Self {
-            provider_config: None,
-            poll_interval: Duration::from_secs(5),
-        }
-    }
 }
 impl VideoOptions {
     /// Selects provider and endpoint from a URL without generation.
@@ -33,8 +22,8 @@ impl VideoOptions {
     ///     start_image: ImageData::Url { url: "https://example.com/shot.png".into() },
     ///     end_image: None,
     /// });
-    /// let job = client.submit_video(&request).await?;
-    /// let output = client.wait_video(&job.id).await?;
+    /// let job = client.submit(&request).await?;
+    /// let output = client.poll(&job).await?;
     /// # Ok(()) }
     /// ```
     pub async fn create(self, model_url: &str) -> Result<VideoClient, RathError> {
@@ -54,14 +43,6 @@ impl VideoOptions {
     /// Sets `provider_config` for this value.
     pub fn with_provider_config(mut self, value: Value) -> Self {
         self.provider_config = Some(value);
-        self
-    }
-}
-
-impl VideoOptions {
-    /// Sets the interval between remote status polls.
-    pub fn with_poll_interval(mut self, value: Duration) -> Self {
-        self.poll_interval = value;
         self
     }
 }

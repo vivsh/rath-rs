@@ -33,7 +33,7 @@ async fn clones_reference_audio_to_provider_id() {
         VoiceCloneOptions::default(),
     )
     .unwrap();
-    let voice = client.clone_voice(&request()).await.unwrap();
+    let voice = client.finish_clone(&request()).await.unwrap();
     assert_eq!(voice, Voice::id("elevenlabs", "voice123"));
     let wire = wires.recv().unwrap();
     assert!(wire.starts_with("POST /voices/add "));
@@ -53,7 +53,7 @@ async fn synthesize_id(voice: Voice) {
         crate::providers::create_tts_client(&url(base, "eleven_v3"), TtsOptions::default())
             .unwrap();
     let audio = client
-        .synthesize_speech(&TtsRequest {
+        .finish_speech(&TtsRequest {
             input: "Hello".into(),
             voice: Some(voice),
             provider_config: Some(
@@ -80,7 +80,7 @@ async fn pending_verification_is_not_success() {
         json!({"voice_id":"voice123", "requires_verification":true}),
     );
     let client = new_clone(&url(base, "ivc"), VoiceCloneOptions::default()).unwrap();
-    let error = client.clone_voice(&request()).await.unwrap_err();
+    let error = client.finish_clone(&request()).await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Provider);
     assert!(String::from_utf8_lossy(error.response_body().unwrap().bytes()).contains("voice123"));
     assert_eq!(wires.try_iter().count(), 1);
@@ -102,7 +102,7 @@ async fn designs_then_explicitly_registers() {
     )
     .unwrap();
     let result = client
-        .design_voice(&VoiceDesignRequest {
+        .finish_design(&VoiceDesignRequest {
             description: "A warm and softly spoken adult voice".into(),
             text: text.clone(),
             ..Default::default()
@@ -145,7 +145,7 @@ async fn rejects_incompatible_inputs_without_network() {
         Voice::id("elevenlabs", "../bad"),
     ] {
         let error = tts
-            .synthesize_speech(&TtsRequest {
+            .finish_speech(&TtsRequest {
                 input: "Hello".into(),
                 voice: Some(voice),
                 ..Default::default()
@@ -162,7 +162,7 @@ async fn rejects_incompatible_inputs_without_network() {
     let mut request = request();
     request.name = None;
     assert_eq!(
-        clone.clone_voice(&request).await.unwrap_err().kind(),
+        clone.finish_clone(&request).await.unwrap_err().kind(),
         ErrorKind::Validation
     );
 }
@@ -178,7 +178,7 @@ async fn malformed_preview_preserves_diagnostics() {
     );
     let client = new_design(&url(base, "eleven_ttv_v3"), VoiceDesignOptions::default()).unwrap();
     let error = client
-        .design_voice(&VoiceDesignRequest {
+        .finish_design(&VoiceDesignRequest {
             description: "A warm and softly spoken adult voice".into(),
             text: "Hello. ".repeat(20),
             ..Default::default()
@@ -199,7 +199,7 @@ async fn clone_http_error_is_sanitized_and_not_retried() {
         json!({"detail":{"status":"quota_exceeded","message":"quota for test-secret"}}),
     );
     let client = new_clone(&url(base, "ivc"), VoiceCloneOptions::default()).unwrap();
-    let error = client.clone_voice(&request()).await.unwrap_err();
+    let error = client.finish_clone(&request()).await.unwrap_err();
     assert_eq!(error.http_status(), Some(429));
     assert!(!format!("{error} {error:?}").contains("test-secret"));
     assert!(
@@ -217,7 +217,7 @@ async fn controls_and_preview_registration_are_validated() {
     )
     .unwrap();
     let error = tts
-        .synthesize_speech(&TtsRequest {
+        .finish_speech(&TtsRequest {
             input: "Hello".into(),
             voice: Some(Voice::id("elevenlabs", "voice123")),
             instructions: Some("whisper".into()),
@@ -245,3 +245,9 @@ async fn controls_and_preview_registration_are_validated() {
         ErrorKind::Validation
     );
 }
+
+use crate::media_jobs::SpeechFixture as _;
+
+use crate::media_jobs::DesignFixture as _;
+
+use crate::media_jobs::CloneFixture as _;

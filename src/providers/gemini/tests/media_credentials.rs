@@ -89,7 +89,7 @@ async fn video(suffix: &str, expected: &str) {
         .await
         .unwrap();
     client
-        .submit_video(&VideoRequest::new("A bird".into(), VideoInput::TextToVideo))
+        .submit(&VideoRequest::new("A bird".into(), VideoInput::TextToVideo))
         .await
         .unwrap();
     assert!(
@@ -111,7 +111,7 @@ async fn transcription(suffix: &str, expected: &str) {
         ))
         .await
         .unwrap();
-    stt.transcribe_audio(&SttRequest::new("audio/wav".into(), vec![1]))
+    stt.finish_transcription(&SttRequest::new("audio/wav".into(), vec![1]))
         .await
         .unwrap();
     assert!(
@@ -132,7 +132,7 @@ async fn speech(suffix: &str, expected: &str) {
         ))
         .await
         .unwrap();
-    tts.synthesize_speech(&TtsRequest::new("Hello".into()))
+    tts.finish_speech(&TtsRequest::new("Hello".into()))
         .await
         .unwrap();
     assert!(
@@ -210,3 +210,7 @@ async fn missing(case: &str) {
         assert!(!format!("{error} {error:?}").contains("synthetic-default-credential"));
     }
 }
+
+use crate::media_jobs::SpeechFixture as _;
+
+use crate::media_jobs::TranscriptionFixture as _;

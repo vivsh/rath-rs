@@ -1,32 +1,52 @@
 use super::*;
+use crate::{JobReceipt, JobStatus, Submission};
 use std::{future::Future, pin::Pin};
-
-/// Adapter contract with borrowing, Send futures.
+/// Model-bound provider operations with borrowing, Send futures.
 pub trait SttBackend: Send + Sync {
-    /// Transcribes audio or returns a validation/provider error. Fal polls every five seconds
-    /// with a five-minute I/O deadline; timeout or future cancellation does not cancel the remote job.
-    fn transcribe_audio(
+    /// Submits once. Returns the typed output or acknowledged receipt according to provider delivery.
+    fn submit(
         &self,
         request: &SttRequest,
-    ) -> impl std::future::Future<Output = Result<SttResponse, RathError>> + Send;
-}
-
-type ErasedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-trait ErasedSttBackend: Send + Sync {
-    fn transcribe_audio<'a>(
-        &'a self,
-        request: &'a SttRequest,
-    ) -> ErasedFuture<'a, Result<SttResponse, RathError>>;
-}
-impl<B: SttBackend> ErasedSttBackend for B {
-    fn transcribe_audio<'a>(
-        &'a self,
-        request: &'a SttRequest,
-    ) -> ErasedFuture<'a, Result<SttResponse, RathError>> {
-        Box::pin(SttBackend::transcribe_audio(self, request))
+    ) -> impl Future<Output = Result<Submission<SttResponse>, RathError>> + Send;
+    /// Checks the receipt once. A failed check leaves the receipt available for another attempt.
+    fn poll(
+        &self,
+        _receipt: &JobReceipt,
+    ) -> impl Future<Output = Result<JobStatus<SttResponse>, RathError>> + Send {
+        async {
+            Err(RathError::new(
+                crate::ErrorKind::UnsupportedCapability,
+                "direct provider has no queued jobs",
+            ))
+        }
     }
 }
-/// Owned model-bound capability handle; share explicitly using `Arc`.
+type ErasedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+trait ErasedSttBackend: Send + Sync {
+    fn submit<'a>(
+        &'a self,
+        request: &'a SttRequest,
+    ) -> ErasedFuture<'a, Result<Submission<SttResponse>, RathError>>;
+    fn poll<'a>(
+        &'a self,
+        receipt: &'a JobReceipt,
+    ) -> ErasedFuture<'a, Result<JobStatus<SttResponse>, RathError>>;
+}
+impl<B: SttBackend> ErasedSttBackend for B {
+    fn submit<'a>(
+        &'a self,
+        request: &'a SttRequest,
+    ) -> ErasedFuture<'a, Result<Submission<SttResponse>, RathError>> {
+        Box::pin(SttBackend::submit(self, request))
+    }
+    fn poll<'a>(
+        &'a self,
+        receipt: &'a JobReceipt,
+    ) -> ErasedFuture<'a, Result<JobStatus<SttResponse>, RathError>> {
+        Box::pin(SttBackend::poll(self, receipt))
+    }
+}
+/// Owned model-bound capability handle.
 pub struct SttClient {
     inner: Box<dyn ErasedSttBackend>,
 }
@@ -37,13 +57,20 @@ impl SttClient {
             inner: Box::new(backend),
         }
     }
-    /// Forwards `transcribe_audio` to the owned backend.
-    pub async fn transcribe_audio(&self, request: &SttRequest) -> Result<SttResponse, RathError> {
-        self.inner.transcribe_audio(request).await
+    /// Submits once. Returns the typed output or acknowledged receipt according to provider delivery.
+    pub async fn submit(&self, request: &SttRequest) -> Result<Submission<SttResponse>, RathError> {
+        self.inner.submit(request).await
+    }
+    /// Checks the receipt once. A failed check leaves the receipt available for another attempt.
+    pub async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<SttResponse>, RathError> {
+        self.inner.poll(receipt).await
     }
 }
 impl SttBackend for SttClient {
-    async fn transcribe_audio(&self, request: &SttRequest) -> Result<SttResponse, RathError> {
-        SttClient::transcribe_audio(self, request).await
+    async fn submit(&self, request: &SttRequest) -> Result<Submission<SttResponse>, RathError> {
+        SttClient::submit(self, request).await
+    }
+    async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<SttResponse>, RathError> {
+        SttClient::poll(self, receipt).await
     }
 }
