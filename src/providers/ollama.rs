@@ -37,13 +37,17 @@ impl OllamaClient {
     /// Sends JSON to the configured endpoint with optional bearer authentication.
     async fn post_json<T: Serialize + ?Sized, R>(
         &self,
+        headers: &::http::HeaderMap,
         endpoint: &str,
         payload: &T,
         operation: &'static str,
         decode: impl FnOnce(Value) -> Result<R, RathError>,
     ) -> Result<R, RathError> {
         http::mapped(
-            with_bearer_auth(self.http.post(endpoint), self.api_key.as_deref()).json(payload),
+            crate::provider_call::without_redirects(
+                with_bearer_auth(self.http.post(endpoint), self.api_key.as_deref()).json(payload),
+                headers,
+            )?,
             Provider::Ollama,
             operation,
             &self.api_key.as_deref().into_iter().collect::<Vec<_>>(),
@@ -89,11 +93,20 @@ impl LlmBackend for OllamaClient {
         &'a self,
         messages: &[Message],
     ) -> Result<crate::llm::LlmStream<'a>, RathError> {
-        streaming::start(self, messages).await.map_err(|error| {
-            error
-                .with_context(Provider::Ollama, "streaming generation")
-                .sanitized(&self.api_key.as_deref().into_iter().collect::<Vec<_>>())
-        })
+        LlmBackend::execute_stream_with_headers(self, messages, &::http::HeaderMap::new()).await
+    }
+    async fn execute_stream_with_headers<'a>(
+        &'a self,
+        messages: &[Message],
+        headers: &::http::HeaderMap,
+    ) -> Result<crate::llm::LlmStream<'a>, RathError> {
+        streaming::start(self, messages, headers)
+            .await
+            .map_err(|error| {
+                error
+                    .with_context(Provider::Ollama, "streaming generation")
+                    .sanitized(&self.api_key.as_deref().into_iter().collect::<Vec<_>>())
+            })
     }
     fn model_url(&self) -> &ModelUrl {
         &self.url
@@ -123,6 +136,13 @@ impl LlmBackend for OllamaClient {
 
     /// Dispatches a validated request and rejects token-limited output before interpreting it.
     async fn execute(&self, messages: &[Message]) -> Result<LlmResponse, RathError> {
+        LlmBackend::execute_with_headers(self, messages, &::http::HeaderMap::new()).await
+    }
+    async fn execute_with_headers(
+        &self,
+        messages: &[Message],
+        headers: &::http::HeaderMap,
+    ) -> Result<LlmResponse, RathError> {
         crate::llm::counting::validate_options(Provider::Ollama, &self.options).map_err(
             |error| {
                 error
@@ -148,7 +168,7 @@ impl LlmBackend for OllamaClient {
 
         let payload = build_payload(&self.model, &options, messages, tools_enabled);
         let result = self
-            .post_json(&endpoint, &payload, "generation", |response| {
+            .post_json(headers, &endpoint, &payload, "generation", |response| {
                 map_response(response, &options)
             })
             .await?;
@@ -163,6 +183,13 @@ impl LlmBackend for OllamaClient {
 
 impl EmbeddingBackend for OllamaClient {
     async fn embed(&self, request: &EmbedRequest) -> Result<EmbedResponse, RathError> {
+        EmbeddingBackend::embed_with_headers(self, request, &::http::HeaderMap::new()).await
+    }
+    async fn embed_with_headers(
+        &self,
+        request: &EmbedRequest,
+        headers: &::http::HeaderMap,
+    ) -> Result<EmbedResponse, RathError> {
         use crate::embeddings::contract as embedding;
         let input = embedding::ollama_input(&self.model, request)?;
         let mut payload = embedding::config(
@@ -179,6 +206,7 @@ impl EmbeddingBackend for OllamaClient {
             payload.insert("truncate".into(), json!(t));
         }
         self.post_json(
+            headers,
             &embed_endpoint(&self.base_url),
             &payload,
             "embeddings",

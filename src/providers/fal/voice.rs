@@ -64,6 +64,13 @@ impl VoiceDesignBackend for FalClient {
         &self,
         request: &VoiceDesignRequest,
     ) -> Result<Submission<VoiceDesignResponse>, RathError> {
+        VoiceDesignBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+    }
+    async fn submit_with_headers(
+        &self,
+        request: &VoiceDesignRequest,
+        headers: &::http::HeaderMap,
+    ) -> Result<Submission<VoiceDesignResponse>, RathError> {
         validate_config(request.provider_config.as_ref())?;
         if request.description.trim().is_empty() || request.text.trim().is_empty() {
             return Err(invalid(
@@ -80,18 +87,25 @@ impl VoiceDesignBackend for FalClient {
         let operation = JobOperation::VoiceDesign {
             transcript: Some(request.text.clone()),
         };
-        queue::submit(self, operation, payload, None)
+        queue::submit(self, headers, operation, payload, None)
             .await
             .map(Submission::Queued)
     }
     async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<VoiceDesignResponse>, RathError> {
+        VoiceDesignBackend::poll_with_headers(self, job, &::http::HeaderMap::new()).await
+    }
+    async fn poll_with_headers(
+        &self,
+        job: &JobReceipt,
+        headers: &::http::HeaderMap,
+    ) -> Result<JobStatus<VoiceDesignResponse>, RathError> {
         let JobOperation::VoiceDesign {
             transcript: Some(text),
         } = &job.operation
         else {
             return Err(invalid("missing design transcript"));
         };
-        queue::poll(self, job, &job.operation, |raw| {
+        queue::poll(self, headers, job, &job.operation, |raw| {
             super::audio::audio_url(&raw)?;
             Ok(raw)
         })
@@ -117,6 +131,13 @@ impl VoiceDesignBackend for FalClient {
 
 impl VoiceCloneBackend for FalClient {
     async fn submit(&self, request: &VoiceCloneRequest) -> Result<Submission<Voice>, RathError> {
+        VoiceCloneBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+    }
+    async fn submit_with_headers(
+        &self,
+        request: &VoiceCloneRequest,
+        headers: &::http::HeaderMap,
+    ) -> Result<Submission<Voice>, RathError> {
         validate_samples(&request.samples)?;
         validate_config(request.provider_config.as_ref())?;
         if request.samples.len() != 1 || request.name.is_some() {
@@ -142,6 +163,7 @@ impl VoiceCloneBackend for FalClient {
         payload.insert("reference_text".into(), json!(transcript));
         queue::submit(
             self,
+            headers,
             JobOperation::VoiceClone {
                 transcript: Some(transcript.into()),
             },
@@ -152,13 +174,20 @@ impl VoiceCloneBackend for FalClient {
         .map(Submission::Queued)
     }
     async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<Voice>, RathError> {
+        VoiceCloneBackend::poll_with_headers(self, job, &::http::HeaderMap::new()).await
+    }
+    async fn poll_with_headers(
+        &self,
+        job: &JobReceipt,
+        headers: &::http::HeaderMap,
+    ) -> Result<JobStatus<Voice>, RathError> {
         let JobOperation::VoiceClone {
             transcript: Some(text),
         } = &job.operation
         else {
             return Err(invalid("missing clone transcript"));
         };
-        queue::poll(self, job, &job.operation, |raw| {
+        queue::poll(self, headers, job, &job.operation, |raw| {
             let url = raw["speaker_embedding"]["url"]
                 .as_str()
                 .ok_or_else(|| RathError::invalid("missing speaker_embedding.url", &raw))?;

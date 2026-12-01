@@ -67,13 +67,27 @@ pub(super) fn audio_client(url: &ModelUrl, config: Option<Value>) -> Result<FalC
 
 impl TtsBackend for FalClient {
     async fn submit(&self, request: &TtsRequest) -> Result<Submission<TtsResponse>, RathError> {
+        TtsBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+    }
+    async fn submit_with_headers(
+        &self,
+        request: &TtsRequest,
+        headers: &::http::HeaderMap,
+    ) -> Result<Submission<TtsResponse>, RathError> {
         let payload = tts_payload(&self.model, &self.provider_config, request)?;
-        queue::submit(self, JobOperation::Speech, payload, None)
+        queue::submit(self, headers, JobOperation::Speech, payload, None)
             .await
             .map(Submission::Queued)
     }
     async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<TtsResponse>, RathError> {
-        queue::poll(self, job, &JobOperation::Speech, |raw| {
+        TtsBackend::poll_with_headers(self, job, &::http::HeaderMap::new()).await
+    }
+    async fn poll_with_headers(
+        &self,
+        job: &JobReceipt,
+        headers: &::http::HeaderMap,
+    ) -> Result<JobStatus<TtsResponse>, RathError> {
+        queue::poll(self, headers, job, &JobOperation::Speech, |raw| {
             audio_url(&raw)?;
             Ok(raw)
         })
@@ -92,13 +106,27 @@ impl TtsBackend for FalClient {
 
 impl SttBackend for FalClient {
     async fn submit(&self, request: &SttRequest) -> Result<Submission<SttResponse>, RathError> {
+        SttBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+    }
+    async fn submit_with_headers(
+        &self,
+        request: &SttRequest,
+        headers: &::http::HeaderMap,
+    ) -> Result<Submission<SttResponse>, RathError> {
         let payload = stt_payload(&self.model, &self.provider_config, request)?;
-        queue::submit(self, JobOperation::Transcription, payload, None)
+        queue::submit(self, headers, JobOperation::Transcription, payload, None)
             .await
             .map(Submission::Queued)
     }
     async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<SttResponse>, RathError> {
-        queue::poll(self, job, &JobOperation::Transcription, |raw| {
+        SttBackend::poll_with_headers(self, job, &::http::HeaderMap::new()).await
+    }
+    async fn poll_with_headers(
+        &self,
+        job: &JobReceipt,
+        headers: &::http::HeaderMap,
+    ) -> Result<JobStatus<SttResponse>, RathError> {
+        queue::poll(self, headers, job, &JobOperation::Transcription, |raw| {
             let text = raw["text"]
                 .as_str()
                 .ok_or_else(|| RathError::invalid("missing text (transcript decoding)", &raw))?

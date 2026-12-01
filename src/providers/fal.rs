@@ -82,16 +82,20 @@ impl FalClient {
 
     async fn post<T>(
         &self,
+        headers: &::http::HeaderMap,
         endpoint: &str,
         payload: Value,
         operation: &'static str,
         decode: impl FnOnce(Value) -> Result<T, RathError>,
     ) -> Result<T, RathError> {
         http::mapped(
-            self.http
-                .post(endpoint)
-                .header("Authorization", format!("Key {}", self.api_key))
-                .json(&payload),
+            crate::provider_call::without_redirects(
+                self.http
+                    .post(endpoint)
+                    .header("Authorization", format!("Key {}", self.api_key))
+                    .json(&payload),
+                headers,
+            )?,
             Provider::Fal,
             operation,
             &[&self.api_key],
@@ -103,10 +107,18 @@ impl FalClient {
 
 impl ImageBackend for FalClient {
     async fn generate_image(&self, request: &ImageRequest) -> Result<ImageResponse, RathError> {
+        ImageBackend::generate_image_with_headers(self, request, &::http::HeaderMap::new()).await
+    }
+    async fn generate_image_with_headers(
+        &self,
+        request: &ImageRequest,
+        headers: &::http::HeaderMap,
+    ) -> Result<ImageResponse, RathError> {
         crate::registry::prepare::native(self.provider_config.as_ref())?;
         crate::registry::prepare::native(request.provider_config.as_ref())?;
         let payload = image_payload(&self.model, &self.provider_config, request);
         self.post(
+            headers,
             &self.endpoint,
             Value::Object(payload),
             "image generation",
@@ -212,4 +224,4 @@ fn extract_image(value: &Value) -> Option<ImageData> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

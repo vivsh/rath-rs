@@ -39,9 +39,17 @@ pub(crate) fn new_client(url: &ModelUrl, options: VideoOptions) -> Result<VideoC
 
 impl VideoBackend for FalClient {
     async fn submit(&self, request: &VideoRequest) -> Result<JobReceipt, RathError> {
+        VideoBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+    }
+    async fn submit_with_headers(
+        &self,
+        request: &VideoRequest,
+        headers: &::http::HeaderMap,
+    ) -> Result<JobReceipt, RathError> {
         let payload = video_input::payload(&self.model, &self.provider_config, request)?;
         queue::submit(
             self,
+            headers,
             JobOperation::Video,
             payload,
             Some(submission_url(self, request)?),
@@ -49,7 +57,14 @@ impl VideoBackend for FalClient {
         .await
     }
     async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<VideoResponse>, RathError> {
-        queue::poll(self, job, &JobOperation::Video, |raw| {
+        VideoBackend::poll_with_headers(self, job, &::http::HeaderMap::new()).await
+    }
+    async fn poll_with_headers(
+        &self,
+        job: &JobReceipt,
+        headers: &::http::HeaderMap,
+    ) -> Result<JobStatus<VideoResponse>, RathError> {
+        queue::poll(self, headers, job, &JobOperation::Video, |raw| {
             decode_video(raw, self)
         })
         .await

@@ -396,7 +396,97 @@ fn gemini_safety_settings_from_provider_config(
         .transpose()
 }
 
+impl GeminiClient {
+    /// Builds one direct request to the bound Gemini model when SDK dispatch cannot accept headers.
+    fn post(
+        &self,
+        operation: &str,
+        headers: &::http::HeaderMap,
+    ) -> Result<reqwest::RequestBuilder, RathError> {
+        let base = self
+            .url
+            .base_url
+            .as_deref()
+            .unwrap_or("https://generativelanguage.googleapis.com/v1beta");
+        let model = self.url.model.trim_start_matches("models/");
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| RathError::from_native_error(crate::ErrorKind::Transport, &e))?;
+        crate::provider_call::attach(
+            http.post(format!(
+                "{}/models/{model}:{operation}",
+                base.trim_end_matches('/')
+            ))
+            .header(
+                "x-goog-api-key",
+                self.url.api_key.as_deref().unwrap_or_default(),
+            ),
+            headers,
+        )
+    }
+}
+
 impl LlmBackend for GeminiClient {
+    async fn execute_with_headers(
+        &self,
+        messages: &[Message],
+        headers: &::http::HeaderMap,
+    ) -> Result<LlmResponse, RathError> {
+        let body = request::build_request(
+            &self.client,
+            &self.url.model,
+            &self.options,
+            messages,
+            false,
+        )?
+        .build();
+        crate::core::error::http::mapped(
+            self.post("generateContent", headers)?.json(&body),
+            Provider::Gemini,
+            "generation",
+            &[self.url.api_key.as_deref().unwrap_or_default()],
+            |raw| {
+                let response = serde_json::from_value(raw)
+                    .map_err(|e| RathError::from_native_error(crate::ErrorKind::Deserialize, &e))?;
+                crate::llm::output::finish(
+                    &self.options,
+                    map_response(response, wants_json_output(&self.options))?,
+                )
+            },
+        )
+        .await
+    }
+
+    async fn execute_stream_with_headers<'a>(
+        &'a self,
+        messages: &[Message],
+        headers: &::http::HeaderMap,
+    ) -> Result<crate::llm::LlmStream<'a>, RathError> {
+        streaming::start_with_headers(self, messages, headers).await
+    }
+    async fn count_tokens_with_headers(
+        &self,
+        messages: &[Message],
+        headers: &::http::HeaderMap,
+    ) -> Result<crate::llm::TokenCount, RathError> {
+        self.count_with_headers(&self.options, messages, false, headers)
+            .await
+    }
+    async fn count_content_tokens_with_headers(
+        &self,
+        content: &str,
+        headers: &::http::HeaderMap,
+    ) -> Result<crate::llm::TokenCount, RathError> {
+        self.count_with_headers(
+            &LlmOptions::default(),
+            &[Message::user(content)],
+            true,
+            headers,
+        )
+        .await
+    }
+
     async fn execute_stream<'a>(
         &'a self,
         messages: &[Message],

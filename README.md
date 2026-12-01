@@ -10,11 +10,11 @@ Rath handles provider requests, credentials, response decoding, and job status c
 
 ### Create a client for one model
 
-This README describes the **0.3.7 source API**. Its queued media methods introduce a breaking change from 0.3.6. To use this checkout from a sibling Rust project:
+Add Rath to your project. The Rust crate is imported as `rath`. Projects upgrading from 0.3.6 or earlier should review the queued job lifecycle below.
 
 ```toml
 [dependencies]
-rath = { package = "rath-rs", path = "../rath" }
+rath = { package = "rath-rs", version = "0.3.8" }
 ```
 
 Start with the options for the capability you need. Calling `create` binds the model and prepares a reusable client. For remote providers, the first generation happens when you invoke the client.
@@ -55,6 +55,28 @@ Options hold settings you want to reuse, such as an LLM's output budget. Request
 | [Transcription](#transcription) | OpenAI, Gemini, Fal | `submit` returns text or a receipt |
 | [Voice design](#voice-design) and [voice cloning](#voice-cloning) | ElevenLabs, Fal | Each client's `submit` returns its typed output or a receipt |
 | [Sound effects](#sound-effects) and [music](#music) | Fal | Each client's `submit` returns a receipt |
+
+### Attach an HTTP header to one call
+
+Use `with_provider_header` on a client to correlate a request with work in your application. It returns a one-use handle. Other calls can use the same client concurrently with their own headers.
+
+```rust
+use rath::{JobReceipt, RathError, audio::music::{MusicClient, MusicRequest}};
+
+async fn submit_music(
+    music: &MusicClient,
+    prompt: String,
+    work_id: &str,
+) -> Result<JobReceipt, RathError> {
+    music.with_provider_header("X-Correlation-Id", work_id)?
+        .submit(&MusicRequest::new(prompt))
+        .await
+}
+```
+
+The header goes on the selected HTTP request and stays out of the input JSON. To annotate a later status check, use `music.with_provider_header("X-Correlation-Id", work_id)?.poll(&receipt).await`. For LLM streaming, the header goes on the POST that opens the stream. Automatic result reads, media downloads and webhook key lookups receive no caller headers. Annotated requests stop at redirects.
+
+Chain the builder to add distinct headers. Duplicate names are rejected case-insensitively. Invalid HTTP names or values and transport-managed fields such as `Authorization`, `Host` and `Content-Type` return a validation error before dispatch. Local FastEmbed inference and custom backends without header support return `UnsupportedCapability`.
 
 ### Submit once and resume a queued job
 
@@ -219,6 +241,8 @@ fn test_client(wav: Vec<u8>) -> TtsClient {
 ```
 
 A direct speech backend can use the default unsupported `poll` implementation. A queued backend implements `poll`, validates that the receipt belongs to its provider, model and operation, and preserves the difference between a failed check and a confirmed job failure.
+
+A custom HTTP backend can implement its trait’s `*_with_headers` operations to receive the validated `http::HeaderMap`. Read only the metadata for the selected outbound request, stop on redirects, and keep header values out of logs and diagnostics. The default implementation returns `UnsupportedCapability` before dispatch.
 
 ### Register a provider
 

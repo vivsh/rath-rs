@@ -227,3 +227,28 @@ pub(crate) fn credential_cause(error: &std::env::VarError) -> RathError {
         ),
     }
 }
+
+impl RathError {
+    /// Redacts non-UTF8 wire values that cannot be represented by the textual secret list.
+    pub(crate) fn redact_opaque_headers(&mut self, headers: &::http::HeaderMap) {
+        for value in headers
+            .values()
+            .filter(|v| std::str::from_utf8(v.as_bytes()).is_err())
+        {
+            if let Some(ErrorBody::Complete(body) | ErrorBody::Incomplete(body)) =
+                &mut self.inner.response_body
+            {
+                let needle = value.as_bytes();
+                while let Some(i) = body
+                    .windows(needle.len())
+                    .position(|window| window == needle)
+                {
+                    body.splice(i..i + needle.len(), b"[REDACTED]".iter().copied());
+                }
+            }
+        }
+        if let Some(cause) = &mut self.inner.source {
+            cause.redact_opaque_headers(headers);
+        }
+    }
+}

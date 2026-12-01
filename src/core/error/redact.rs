@@ -84,7 +84,7 @@ fn redact_known(input: &str, secret: &str) -> String {
 }
 
 /// Sanitizes known secrets, explicit secret fields and URL components in readable diagnostics.
-pub(super) fn text(input: &str, secrets: &[&str]) -> String {
+pub(crate) fn text(input: &str, secrets: &[&str]) -> String {
     let mut result = input.to_owned();
     let mut secrets = secrets.to_vec();
     secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));

@@ -33,6 +33,13 @@ pub(crate) fn new_video_client(
 
 impl VideoBackend for GeminiVideoBackend {
     async fn submit(&self, request: &VideoRequest) -> Result<JobReceipt, RathError> {
+        VideoBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+    }
+    async fn submit_with_headers(
+        &self,
+        request: &VideoRequest,
+        headers: &::http::HeaderMap,
+    ) -> Result<JobReceipt, RathError> {
         let key = self.url.api_key.as_deref().unwrap_or_default();
         let payload = request::payload(&self.url, &self.options, request).map_err(|error| {
             error
@@ -40,10 +47,13 @@ impl VideoBackend for GeminiVideoBackend {
                 .sanitized(&[key])
         })?;
         http::mapped(
-            self.http
-                .post(request::submit_url(&self.url))
-                .header("x-goog-api-key", key)
-                .json(&payload),
+            crate::provider_call::attach(
+                self.http
+                    .post(request::submit_url(&self.url))
+                    .header("x-goog-api-key", key)
+                    .json(&payload),
+                headers,
+            )?,
             Provider::Gemini,
             "video submit",
             &[key],
@@ -54,6 +64,13 @@ impl VideoBackend for GeminiVideoBackend {
     }
 
     async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<VideoResponse>, RathError> {
+        VideoBackend::poll_with_headers(self, receipt, &::http::HeaderMap::new()).await
+    }
+    async fn poll_with_headers(
+        &self,
+        receipt: &JobReceipt,
+        headers: &::http::HeaderMap,
+    ) -> Result<JobStatus<VideoResponse>, RathError> {
         receipt.validate(
             Provider::Gemini,
             request::model(&self.url.model)?,
@@ -79,7 +96,10 @@ impl VideoBackend for GeminiVideoBackend {
             ));
         }
         let reply = http::send(
-            self.http.get(endpoint).header("x-goog-api-key", key),
+            crate::provider_call::attach(
+                self.http.get(endpoint).header("x-goog-api-key", key),
+                headers,
+            )?,
             Provider::Gemini,
             "video status",
             &[key],

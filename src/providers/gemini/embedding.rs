@@ -27,6 +27,13 @@ pub(crate) fn new_embedding_client(
 }
 impl EmbeddingBackend for GeminiEmbeddingBackend {
     async fn embed(&self, request: &EmbedRequest) -> Result<EmbedResponse, RathError> {
+        EmbeddingBackend::embed_with_headers(self, request, &::http::HeaderMap::new()).await
+    }
+    async fn embed_with_headers(
+        &self,
+        request: &EmbedRequest,
+        headers: &::http::HeaderMap,
+    ) -> Result<EmbedResponse, RathError> {
         validate_request(&self.options, request)?;
         let model = format!("models/{}", self.url.model.trim_start_matches("models/"));
         let endpoint = format!(
@@ -41,10 +48,13 @@ impl EmbeddingBackend for GeminiEmbeddingBackend {
         let requests: Vec<_> = request.input.iter().map(|text| json!({"model":model,"content":{"parts":[{"text":text}]},"embedContentConfig":config})).collect();
         let key = self.url.api_key.as_deref().unwrap_or_default();
         http::mapped(
-            self.http
-                .post(endpoint)
-                .header("x-goog-api-key", key)
-                .json(&json!({"requests":requests})),
+            crate::provider_call::without_redirects(
+                self.http
+                    .post(endpoint)
+                    .header("x-goog-api-key", key)
+                    .json(&json!({"requests":requests})),
+                headers,
+            )?,
             Provider::Gemini,
             "embeddings",
             &[key],

@@ -8,6 +8,7 @@ use crate::providers::streaming::{self as wire, compatible};
 pub(super) async fn start<'a>(
     client: &'a OpenRouterClient,
     messages: &[Message],
+    headers: &::http::HeaderMap,
 ) -> Result<LlmStream<'a>, RathError> {
     crate::llm::counting::validate_options(Provider::OpenRouter, &client.options)?;
     validate_history(messages)?;
@@ -19,11 +20,14 @@ pub(super) async fn start<'a>(
     payload["stream"] = json!(true);
     payload["stream_options"] = json!({"include_usage":true});
     wire::open(
-        client
-            .http
-            .post(chat_completions_endpoint(&client.base_url))
-            .bearer_auth(&client.api_key)
-            .json(&payload),
+        crate::provider_call::without_redirects(
+            client
+                .http
+                .post(chat_completions_endpoint(&client.base_url))
+                .bearer_auth(&client.api_key)
+                .json(&payload),
+            headers,
+        )?,
         &client.url,
         &client.options,
         Some(&client.api_key),

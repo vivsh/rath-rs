@@ -27,16 +27,34 @@ pub trait VideoBackend: Send + Sync {
             ))
         }
     }
+    /// Performs `submit` with validated headers on its selected HTTP request. Unsupported by default.
+    fn submit_with_headers(
+        &self,
+        _request: &VideoRequest,
+        _headers: &::http::HeaderMap,
+    ) -> impl Future<Output = Result<JobReceipt, RathError>> + Send {
+        async { Err(crate::provider_call::unsupported()) }
+    }
+    /// Performs `poll` with validated headers on its selected HTTP request. Unsupported by default.
+    fn poll_with_headers(
+        &self,
+        _receipt: &JobReceipt,
+        _headers: &::http::HeaderMap,
+    ) -> impl Future<Output = Result<JobStatus<VideoResponse>, RathError>> + Send {
+        async { Err(crate::provider_call::unsupported()) }
+    }
 }
 type ErasedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 trait ErasedVideoBackend: Send + Sync {
     fn submit<'a>(
         &'a self,
         request: &'a VideoRequest,
+        headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<JobReceipt, RathError>>;
     fn poll<'a>(
         &'a self,
         receipt: &'a JobReceipt,
+        headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<JobStatus<VideoResponse>, RathError>>;
     fn parse_webhook<'a>(
         &'a self,
@@ -48,14 +66,22 @@ impl<B: VideoBackend> ErasedVideoBackend for B {
     fn submit<'a>(
         &'a self,
         request: &'a VideoRequest,
+        headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<JobReceipt, RathError>> {
-        Box::pin(VideoBackend::submit(self, request))
+        match headers {
+            Some(headers) => Box::pin(VideoBackend::submit_with_headers(self, request, headers)),
+            None => Box::pin(VideoBackend::submit(self, request)),
+        }
     }
     fn poll<'a>(
         &'a self,
         receipt: &'a JobReceipt,
+        headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<JobStatus<VideoResponse>, RathError>> {
-        Box::pin(VideoBackend::poll(self, receipt))
+        match headers {
+            Some(headers) => Box::pin(VideoBackend::poll_with_headers(self, receipt, headers)),
+            None => Box::pin(VideoBackend::poll(self, receipt)),
+        }
     }
     fn parse_webhook<'a>(
         &'a self,
@@ -70,6 +96,15 @@ pub struct VideoClient {
     inner: Box<dyn ErasedVideoBackend>,
 }
 impl VideoClient {
+    /// Prepares a one-use call. Invalid, duplicate and transport-managed headers are rejected.
+    pub fn with_provider_header(
+        &self,
+        name: &str,
+        value: impl AsRef<[u8]>,
+    ) -> Result<crate::ProviderCall<'_, Self>, RathError> {
+        crate::ProviderCall::new(self).with_provider_header(name, value)
+    }
+
     /// Wraps a prepared backend without I/O.
     pub fn from_backend<B: VideoBackend + 'static>(backend: B) -> Self {
         Self {
@@ -78,11 +113,11 @@ impl VideoClient {
     }
     /// Submits once. Returns the typed output or acknowledged receipt according to provider delivery.
     pub async fn submit(&self, request: &VideoRequest) -> Result<JobReceipt, RathError> {
-        self.inner.submit(request).await
+        self.inner.submit(request, None).await
     }
     /// Checks the receipt once. A failed check leaves the receipt available for another attempt.
     pub async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<VideoResponse>, RathError> {
-        self.inner.poll(receipt).await
+        self.inner.poll(receipt, None).await
     }
     /// Authenticates and decodes a provider callback.
     pub async fn parse_webhook(
@@ -93,7 +128,45 @@ impl VideoClient {
         self.inner.parse_webhook(headers, body).await
     }
 }
+impl<'a> crate::ProviderCall<'a, VideoClient> {
+    /// Consumes this handle and applies its headers only to the selected `submit` request.
+    pub async fn submit(self, request: &VideoRequest) -> Result<JobReceipt, RathError> {
+        self.client
+            .inner
+            .submit(request, Some(&self.headers))
+            .await
+            .map_err(|error| crate::provider_call::sanitize(error, &self.headers))
+    }
+    /// Consumes this handle and applies its headers only to the selected `poll` request.
+    pub async fn poll(self, receipt: &JobReceipt) -> Result<JobStatus<VideoResponse>, RathError> {
+        self.client
+            .inner
+            .poll(receipt, Some(&self.headers))
+            .await
+            .map_err(|error| crate::provider_call::sanitize(error, &self.headers))
+            .map(|result| crate::provider_call::status(result, &self.headers))
+    }
+}
 impl VideoBackend for VideoClient {
+    async fn submit_with_headers(
+        &self,
+        request: &VideoRequest,
+        headers: &::http::HeaderMap,
+    ) -> Result<JobReceipt, RathError> {
+        crate::ProviderCall::from_headers(self, headers)?
+            .submit(request)
+            .await
+    }
+    async fn poll_with_headers(
+        &self,
+        receipt: &JobReceipt,
+        headers: &::http::HeaderMap,
+    ) -> Result<JobStatus<VideoResponse>, RathError> {
+        crate::ProviderCall::from_headers(self, headers)?
+            .poll(receipt)
+            .await
+    }
+
     async fn submit(&self, request: &VideoRequest) -> Result<JobReceipt, RathError> {
         VideoClient::submit(self, request).await
     }

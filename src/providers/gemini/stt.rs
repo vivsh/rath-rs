@@ -27,16 +27,26 @@ impl SttBackend for GeminiSttBackend {
         &self,
         request: &SttRequest,
     ) -> Result<crate::Submission<SttResponse>, RathError> {
+        SttBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+    }
+    async fn submit_with_headers(
+        &self,
+        request: &SttRequest,
+        headers: &::http::HeaderMap,
+    ) -> Result<crate::Submission<SttResponse>, RathError> {
         let key = self.url.api_key.as_deref().unwrap_or_default();
         let payload = payload(&self.options, request).map_err(|e| {
             e.with_context(Provider::Gemini, "speech-to-text")
                 .sanitized(&[key])
         })?;
         http::mapped(
-            self.http
-                .post(media::endpoint(&self.url))
-                .header("x-goog-api-key", key)
-                .json(&payload),
+            crate::provider_call::attach(
+                self.http
+                    .post(media::endpoint(&self.url))
+                    .header("x-goog-api-key", key)
+                    .json(&payload),
+                headers,
+            )?,
             Provider::Gemini,
             "speech-to-text",
             &[key],

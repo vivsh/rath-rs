@@ -2,6 +2,52 @@ use super::*;
 use crate::llm::{TokenCount, TokenCountSource, counting};
 
 impl GeminiClient {
+    /// Mirrors the SDK countTokens envelope and classifies unavailable endpoints consistently.
+    pub(super) async fn count_with_headers(
+        &self,
+        options: &LlmOptions,
+        messages: &[Message],
+        minimal: bool,
+        headers: &::http::HeaderMap,
+    ) -> Result<TokenCount, RathError> {
+        counting::validate_measurement(Provider::Gemini, options, messages, true)?;
+        let input =
+            request::build_request(&self.client, &self.url.model, options, messages, minimal)?
+                .build();
+        let body = serde_json::json!({"generateContentRequest":{
+            "model":format!("models/{}",self.url.model.trim_start_matches("models/")), "contents":input.contents,
+            "generationConfig":input.generation_config, "safetySettings":input.safety_settings,
+            "tools":input.tools, "toolConfig":input.tool_config, "systemInstruction":input.system_instruction, "cachedContent":input.cached_content
+        }});
+        crate::core::error::http::mapped(
+            self.post("countTokens", headers)?.json(&body),
+            Provider::Gemini,
+            "token counting",
+            &[self.url.api_key.as_deref().unwrap_or_default()],
+            |raw| {
+                let count: gemini_rust::generation::CountTokensResponse =
+                    serde_json::from_value(raw).map_err(|e| {
+                        RathError::from_native_error(crate::ErrorKind::Deserialize, &e)
+                    })?;
+                Ok(TokenCount {
+                    input_tokens: u64::from(count.total_tokens),
+                    source: TokenCountSource::ProviderReported,
+                })
+            },
+        )
+        .await
+        .map_err(|e| {
+            let missing_model = e.http_status() == Some(404)
+                && e.response_body()
+                    .is_some_and(|b| counting::missing_model(&String::from_utf8_lossy(b.bytes())));
+            if matches!(e.http_status(), Some(404 | 405 | 501)) && !missing_model {
+                e.classified(crate::ErrorKind::UnsupportedCapability)
+            } else {
+                e
+            }
+        })
+    }
+
     /// Estimates the prompt projection of the same request builder used for generation.
     pub(super) fn estimate_request(
         &self,

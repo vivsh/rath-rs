@@ -20,30 +20,56 @@ pub trait SttBackend: Send + Sync {
             ))
         }
     }
+    /// Performs `submit` with validated headers on its selected HTTP request. Unsupported by default.
+    fn submit_with_headers(
+        &self,
+        _request: &SttRequest,
+        _headers: &::http::HeaderMap,
+    ) -> impl Future<Output = Result<Submission<SttResponse>, RathError>> + Send {
+        async { Err(crate::provider_call::unsupported()) }
+    }
+    /// Performs `poll` with validated headers on its selected HTTP request. Unsupported by default.
+    fn poll_with_headers(
+        &self,
+        _receipt: &JobReceipt,
+        _headers: &::http::HeaderMap,
+    ) -> impl Future<Output = Result<JobStatus<SttResponse>, RathError>> + Send {
+        async { Err(crate::provider_call::unsupported()) }
+    }
 }
 type ErasedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 trait ErasedSttBackend: Send + Sync {
     fn submit<'a>(
         &'a self,
         request: &'a SttRequest,
+        headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<Submission<SttResponse>, RathError>>;
     fn poll<'a>(
         &'a self,
         receipt: &'a JobReceipt,
+        headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<JobStatus<SttResponse>, RathError>>;
 }
 impl<B: SttBackend> ErasedSttBackend for B {
     fn submit<'a>(
         &'a self,
         request: &'a SttRequest,
+        headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<Submission<SttResponse>, RathError>> {
-        Box::pin(SttBackend::submit(self, request))
+        match headers {
+            Some(headers) => Box::pin(SttBackend::submit_with_headers(self, request, headers)),
+            None => Box::pin(SttBackend::submit(self, request)),
+        }
     }
     fn poll<'a>(
         &'a self,
         receipt: &'a JobReceipt,
+        headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<JobStatus<SttResponse>, RathError>> {
-        Box::pin(SttBackend::poll(self, receipt))
+        match headers {
+            Some(headers) => Box::pin(SttBackend::poll_with_headers(self, receipt, headers)),
+            None => Box::pin(SttBackend::poll(self, receipt)),
+        }
     }
 }
 /// Owned model-bound capability handle.
@@ -51,6 +77,15 @@ pub struct SttClient {
     inner: Box<dyn ErasedSttBackend>,
 }
 impl SttClient {
+    /// Prepares a one-use call. Invalid, duplicate and transport-managed headers are rejected.
+    pub fn with_provider_header(
+        &self,
+        name: &str,
+        value: impl AsRef<[u8]>,
+    ) -> Result<crate::ProviderCall<'_, Self>, RathError> {
+        crate::ProviderCall::new(self).with_provider_header(name, value)
+    }
+
     /// Wraps a prepared backend without I/O.
     pub fn from_backend<B: SttBackend + 'static>(backend: B) -> Self {
         Self {
@@ -59,14 +94,52 @@ impl SttClient {
     }
     /// Submits once. Returns the typed output or acknowledged receipt according to provider delivery.
     pub async fn submit(&self, request: &SttRequest) -> Result<Submission<SttResponse>, RathError> {
-        self.inner.submit(request).await
+        self.inner.submit(request, None).await
     }
     /// Checks the receipt once. A failed check leaves the receipt available for another attempt.
     pub async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<SttResponse>, RathError> {
-        self.inner.poll(receipt).await
+        self.inner.poll(receipt, None).await
+    }
+}
+impl<'a> crate::ProviderCall<'a, SttClient> {
+    /// Consumes this handle and applies its headers only to the selected `submit` request.
+    pub async fn submit(self, request: &SttRequest) -> Result<Submission<SttResponse>, RathError> {
+        self.client
+            .inner
+            .submit(request, Some(&self.headers))
+            .await
+            .map_err(|error| crate::provider_call::sanitize(error, &self.headers))
+    }
+    /// Consumes this handle and applies its headers only to the selected `poll` request.
+    pub async fn poll(self, receipt: &JobReceipt) -> Result<JobStatus<SttResponse>, RathError> {
+        self.client
+            .inner
+            .poll(receipt, Some(&self.headers))
+            .await
+            .map_err(|error| crate::provider_call::sanitize(error, &self.headers))
+            .map(|result| crate::provider_call::status(result, &self.headers))
     }
 }
 impl SttBackend for SttClient {
+    async fn submit_with_headers(
+        &self,
+        request: &SttRequest,
+        headers: &::http::HeaderMap,
+    ) -> Result<Submission<SttResponse>, RathError> {
+        crate::ProviderCall::from_headers(self, headers)?
+            .submit(request)
+            .await
+    }
+    async fn poll_with_headers(
+        &self,
+        receipt: &JobReceipt,
+        headers: &::http::HeaderMap,
+    ) -> Result<JobStatus<SttResponse>, RathError> {
+        crate::ProviderCall::from_headers(self, headers)?
+            .poll(receipt)
+            .await
+    }
+
     async fn submit(&self, request: &SttRequest) -> Result<Submission<SttResponse>, RathError> {
         SttClient::submit(self, request).await
     }

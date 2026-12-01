@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 /// Sends one paid POST and classifies missing or unusable acknowledgements.
 pub(super) async fn submit(
     client: &FalClient,
+    headers: &::http::HeaderMap,
     op: JobOperation,
     payload: Map<String, Value>,
     endpoint: Option<reqwest::Url>,
@@ -20,11 +21,14 @@ pub(super) async fn submit(
         .map(String::from)
         .unwrap_or_else(|| build_endpoint(&client.queue_base_url, &client.model));
     http::mapped(
-        client
-            .http
-            .post(endpoint)
-            .header("Authorization", format!("Key {}", client.api_key))
-            .json(&payload),
+        crate::provider_call::attach(
+            client
+                .http
+                .post(endpoint)
+                .header("Authorization", format!("Key {}", client.api_key))
+                .json(&payload),
+            headers,
+        )?,
         Provider::Fal,
         stage,
         &[&client.api_key],
@@ -109,6 +113,7 @@ fn route(client: &FalClient, id: &str, suffix: &str) -> String {
 /// Reads one status and, only when complete, the result. The caller owns all further checks.
 pub(super) async fn poll<T>(
     client: &FalClient,
+    headers: &::http::HeaderMap,
     job: &JobReceipt,
     op: &JobOperation,
     decode: impl FnOnce(Value) -> Result<T, RathError>,
@@ -126,7 +131,7 @@ pub(super) async fn poll<T>(
     } else {
         "audio result"
     };
-    let reply = get(client, &route(client, &job.id, "/status"), status).await?;
+    let reply = get(client, &route(client, &job.id, "/status"), status, headers).await?;
     let retry_after = http::retry_hint(&reply, &[&client.api_key]);
     let observation =
         http::mapped_response(reply, Provider::Fal, status, &[&client.api_key], |raw| {
@@ -167,7 +172,7 @@ pub(super) async fn poll<T>(
     };
     let output = status
         .finish(|result_url| async move {
-            let reply = get(client, &result_url, result).await?;
+            let reply = get(client, &result_url, result, &::http::HeaderMap::new()).await?;
             http::mapped_response(reply, Provider::Fal, result, &[&client.api_key], |raw| {
                 check_identity(&raw, job)?;
                 if !raw["error"].is_null() {
@@ -199,12 +204,16 @@ async fn get(
     client: &FalClient,
     url: &str,
     stage: &'static str,
+    headers: &::http::HeaderMap,
 ) -> Result<reqwest::Response, RathError> {
     http::send(
-        client
-            .http
-            .get(url)
-            .header("Authorization", format!("Key {}", client.api_key)),
+        crate::provider_call::attach(
+            client
+                .http
+                .get(url)
+                .header("Authorization", format!("Key {}", client.api_key)),
+            headers,
+        )?,
         Provider::Fal,
         stage,
         &[&client.api_key],

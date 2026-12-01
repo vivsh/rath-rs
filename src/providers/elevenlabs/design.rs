@@ -7,6 +7,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 pub(super) async fn generate(
     client: &ElevenLabsClient,
     request: &VoiceDesignRequest,
+    headers: &::http::HeaderMap,
 ) -> Result<VoiceDesignResponse, RathError> {
     if !(20..=1000).contains(&request.description.chars().count())
         || !(100..=1000).contains(&request.text.chars().count())
@@ -27,7 +28,7 @@ pub(super) async fn generate(
     payload.insert("auto_generate_text".into(), json!(false));
     payload.insert("stream_previews".into(), json!(false));
     http::mapped(
-        client.post("text-to-voice/design").json(&payload),
+        crate::provider_call::attach(client.post("text-to-voice/design").json(&payload), headers)?,
         Provider::ElevenLabs,
         "voice design",
         &[&client.api_key],
@@ -42,6 +43,7 @@ pub(super) async fn register(
     preview: &VoicePreview,
     name: &str,
     config: Option<&Value>,
+    headers: &::http::HeaderMap,
 ) -> Result<Voice, RathError> {
     if preview.scope != PREVIEW_SCOPE || name.trim().is_empty() {
         return Err(invalid("incompatible preview or empty registration name"));
@@ -64,7 +66,7 @@ pub(super) async fn register(
     payload.insert("voice_name".into(), json!(name));
     payload.insert("generated_voice_id".into(), json!(token));
     http::mapped(
-        client.post("text-to-voice").json(&payload),
+        crate::provider_call::attach(client.post("text-to-voice").json(&payload), headers)?,
         Provider::ElevenLabs,
         "voice registration; remote resource may be created",
         &[&client.api_key],

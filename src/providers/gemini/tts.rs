@@ -28,16 +28,26 @@ impl TtsBackend for GeminiTtsBackend {
         &self,
         request: &TtsRequest,
     ) -> Result<crate::Submission<TtsResponse>, RathError> {
+        TtsBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+    }
+    async fn submit_with_headers(
+        &self,
+        request: &TtsRequest,
+        headers: &::http::HeaderMap,
+    ) -> Result<crate::Submission<TtsResponse>, RathError> {
         let key = self.url.api_key.as_deref().unwrap_or_default();
         let payload = request::payload(&self.url, &self.options, request).map_err(|e| {
             e.with_context(Provider::Gemini, "text-to-speech")
                 .sanitized(&[key])
         })?;
         http::mapped(
-            self.http
-                .post(media::endpoint(&self.url))
-                .header("x-goog-api-key", key)
-                .json(&payload),
+            crate::provider_call::attach(
+                self.http
+                    .post(media::endpoint(&self.url))
+                    .header("x-goog-api-key", key)
+                    .json(&payload),
+                headers,
+            )?,
             Provider::Gemini,
             "text-to-speech",
             &[key],

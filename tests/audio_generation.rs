@@ -75,3 +75,21 @@ async fn external_audio_factory() {
         JobStatus::Running { .. }
     ));
 }
+
+/// A legacy backend receives ordinary calls, and its default header hook refuses annotated calls.
+#[tokio::test]
+async fn legacy_backend_requires_header_opt_in() {
+    let client = MusicClient::from_backend(Fake);
+    let request = MusicRequest::new("jazz".into());
+    assert_eq!(
+        client
+            .with_provider_header("X-Work", "42")
+            .unwrap()
+            .submit(&request)
+            .await
+            .unwrap_err()
+            .kind(),
+        rath::ErrorKind::UnsupportedCapability
+    );
+    assert_eq!(client.submit(&request).await.unwrap().id, "music");
+}

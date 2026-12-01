@@ -55,3 +55,6 @@ use crate as rath;
 #[cfg(test)]
 #[path = "tests/media_jobs.rs"]
 mod media_jobs;
+
+mod provider_call;
+pub use provider_call::ProviderCall;

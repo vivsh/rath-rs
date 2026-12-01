@@ -41,11 +41,20 @@ impl LlmBackend for AnthropicClient {
         &'a self,
         messages: &[Message],
     ) -> Result<crate::llm::LlmStream<'a>, RathError> {
-        streaming::start(self, messages).await.map_err(|error| {
-            error
-                .with_context(Provider::Anthropic, "streaming generation")
-                .sanitized(&[&self.api_key])
-        })
+        LlmBackend::execute_stream_with_headers(self, messages, &::http::HeaderMap::new()).await
+    }
+    async fn execute_stream_with_headers<'a>(
+        &'a self,
+        messages: &[Message],
+        headers: &::http::HeaderMap,
+    ) -> Result<crate::llm::LlmStream<'a>, RathError> {
+        streaming::start(self, messages, headers)
+            .await
+            .map_err(|error| {
+                error
+                    .with_context(Provider::Anthropic, "streaming generation")
+                    .sanitized(&[&self.api_key])
+            })
     }
     fn model_url(&self) -> &ModelUrl {
         &self.url
@@ -77,7 +86,14 @@ impl LlmBackend for AnthropicClient {
         &self,
         messages: &[Message],
     ) -> Result<crate::llm::TokenCount, RathError> {
-        self.count_request(&self.options, messages)
+        LlmBackend::count_tokens_with_headers(self, messages, &::http::HeaderMap::new()).await
+    }
+    async fn count_tokens_with_headers(
+        &self,
+        messages: &[Message],
+        headers: &::http::HeaderMap,
+    ) -> Result<crate::llm::TokenCount, RathError> {
+        self.count_request(headers, &self.options, messages)
             .await
             .map_err(|error| {
                 error
@@ -90,7 +106,15 @@ impl LlmBackend for AnthropicClient {
         &self,
         content: &str,
     ) -> Result<crate::llm::TokenCount, RathError> {
-        self.count_request(&LlmOptions::default(), &[Message::user(content)])
+        LlmBackend::count_content_tokens_with_headers(self, content, &::http::HeaderMap::new())
+            .await
+    }
+    async fn count_content_tokens_with_headers(
+        &self,
+        content: &str,
+        headers: &::http::HeaderMap,
+    ) -> Result<crate::llm::TokenCount, RathError> {
+        self.count_request(headers, &LlmOptions::default(), &[Message::user(content)])
             .await
             .map_err(|error| {
                 error
@@ -101,6 +125,13 @@ impl LlmBackend for AnthropicClient {
 
     /// Dispatches a validated request and rejects token-limited output before interpreting it.
     async fn execute(&self, messages: &[Message]) -> Result<LlmResponse, RathError> {
+        LlmBackend::execute_with_headers(self, messages, &::http::HeaderMap::new()).await
+    }
+    async fn execute_with_headers(
+        &self,
+        messages: &[Message],
+        headers: &::http::HeaderMap,
+    ) -> Result<LlmResponse, RathError> {
         crate::llm::counting::validate_options(Provider::Anthropic, &self.options).map_err(
             |error| {
                 error
@@ -131,11 +162,14 @@ impl LlmBackend for AnthropicClient {
         let wants_json_output = self.options.wants_json_output();
         let payload = build_payload(&self.model, &self.options, messages, tools_enabled);
         crate::core::error::http::mapped(
-            self.http
-                .post(messages_endpoint(&self.base_url))
-                .header("x-api-key", &self.api_key)
-                .header("anthropic-version", "2023-06-01")
-                .json(&payload),
+            crate::provider_call::without_redirects(
+                self.http
+                    .post(messages_endpoint(&self.base_url))
+                    .header("x-api-key", &self.api_key)
+                    .header("anthropic-version", "2023-06-01")
+                    .json(&payload),
+                headers,
+            )?,
             Provider::Anthropic,
             "generation",
             &[&self.api_key],

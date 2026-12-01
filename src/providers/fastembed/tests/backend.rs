@@ -51,6 +51,16 @@ async fn offline_fixture_inference_and_truncation() {
         .await
         .unwrap();
     let request = EmbedRequest::batch(["hello world".into(), "world".into()]);
+    assert_eq!(
+        client
+            .with_provider_header("X-Work", "offline-inference")
+            .unwrap()
+            .embed(&request)
+            .await
+            .unwrap_err()
+            .kind(),
+        ErrorKind::UnsupportedCapability
+    );
     let response = client.embed(&request).await.unwrap();
     assert_eq!(response.embeddings.len(), 2);
     assert!(

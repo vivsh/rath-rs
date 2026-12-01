@@ -23,19 +23,77 @@ pub(super) async fn start<'a>(
     .execute_stream()
     .await
     .map_err(|e| errors::normalize(&e, "streaming generation", client.url.api_key.as_deref()))?;
-    Ok(run(stream, &client.options, client.url.api_key.as_deref()))
+    let credential = client.url.api_key.as_deref();
+    Ok(run(
+        stream.map(move |item| {
+            item.map_err(|e| errors::normalize(&e, "streaming generation", credential))
+        }),
+        &client.options,
+        credential,
+    ))
+}
+
+/// Opens a header-bearing SSE request, sharing the SDK path's typed chunks and final assembly.
+pub(super) async fn start_with_headers<'a>(
+    client: &'a GeminiClient,
+    messages: &[Message],
+    headers: &::http::HeaderMap,
+) -> Result<LlmStream<'a>, RathError> {
+    use eventsource_stream::Eventsource;
+    use futures_util::TryStreamExt;
+    wire::validate(&client.options)?;
+    let credential = client.url.api_key.as_deref();
+    let secrets: Vec<_> = credential.into_iter().collect();
+    let body = request::build_request(
+        &client.client,
+        &client.url.model,
+        &client.options,
+        messages,
+        false,
+    )?
+    .build();
+    let request = client
+        .post("streamGenerateContent?alt=sse", headers)?
+        .json(&body);
+    let response =
+        crate::core::error::http::send(request, Provider::Gemini, "streaming generation", &secrets)
+            .await?;
+    let response = wire::validate_response(response, &client.url, &secrets).await?;
+    let bytes = futures_util::stream::try_unfold(response, |mut r| async move {
+        Ok::<_, reqwest::Error>(r.chunk().await?.map(|chunk| (chunk, r)))
+    });
+    let chunks = bytes
+        .eventsource()
+        .map_err(|e| match e {
+            eventsource_stream::EventStreamError::Transport(source) => {
+                crate::core::error::http::transport(
+                    Provider::Gemini,
+                    "streaming generation",
+                    source,
+                    &[],
+                )
+            }
+            other => RathError::from_native_error(crate::ErrorKind::Deserialize, &other),
+        })
+        .try_filter(|event| std::future::ready(event.data != "[DONE]"))
+        .and_then(|event| async move {
+            serde_json::from_str::<GenerationResponse>(&event.data)
+                .map_err(|e| RathError::from_native_error(crate::ErrorKind::Deserialize, &e))
+        });
+    Ok(run(chunks, &client.options, credential))
 }
 
 /// Owns SDK consumption and one native assembly until final validation or drop.
 fn run<'a>(
-    mut stream: gemini_rust::client::GenerationStream,
+    stream: impl futures_core::Stream<Item = Result<GenerationResponse, RathError>> + Send + 'a,
     options: &'a LlmOptions,
     credential: Option<&'a str>,
 ) -> LlmStream<'a> {
     Box::pin(async_stream::try_stream! {
+        futures_util::pin_mut!(stream);
         let mut assembled = json!({"candidates":[{"content":{"role":"model", "parts":[]}}]});
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| errors::normalize(&e, "streaming generation", credential).with_response(&assembled))?;
+            let chunk = chunk.map_err(|e| errors::context(e.with_response(&assembled), "streaming generation", credential))?;
             let chunk = serde_json::to_value(chunk).map_err(|e| {
                 errors::context(RathError::from_native_error(crate::ErrorKind::Serialize, &e), "streaming generation", credential)
             })?;

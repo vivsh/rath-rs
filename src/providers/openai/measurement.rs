@@ -21,6 +21,7 @@ impl OpenAiClient {
     /// Counts the complete supported request at the configured endpoint without fallback.
     pub(super) async fn count_request(
         &self,
+        headers: &::http::HeaderMap,
         options: &LlmOptions,
         messages: &[Message],
     ) -> Result<TokenCount, RathError> {
@@ -38,13 +39,16 @@ impl OpenAiClient {
         );
         counting::count_response(
             Provider::OpenAi,
-            self.http
-                .post(format!(
-                    "{}/responses/input_tokens",
-                    self.base_url.trim_end_matches('/')
-                ))
-                .bearer_auth(&self.api_key)
-                .json(&body),
+            crate::provider_call::without_redirects(
+                self.http
+                    .post(format!(
+                        "{}/responses/input_tokens",
+                        self.base_url.trim_end_matches('/')
+                    ))
+                    .bearer_auth(&self.api_key)
+                    .json(&body),
+                headers,
+            )?,
             &[&self.api_key],
         )
         .await

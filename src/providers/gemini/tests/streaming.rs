@@ -337,3 +337,69 @@ async fn sdk_stream_rejects_mixed_final_tool() {
     );
     assert!(stream.next().await.is_none());
 }
+
+/// Annotated Gemini LLM calls use the same request bodies as the SDK and decode streamed completion.
+#[tokio::test]
+async fn header_dispatch_matches_sdk() {
+    use crate::providers::fal::tests::http::{json as reply, serve};
+    let native = chunk(json!([{"text":"hello"}]), json!("STOP"));
+    let sse = (200, "text/event-stream", frame(native.clone()));
+    let count = reply(json!({"totalTokens":7}));
+    let (base, calls) = serve(vec![
+        reply(native.clone()),
+        reply(native),
+        sse.clone(),
+        sse,
+        count.clone(),
+        count.clone(),
+        count.clone(),
+        count,
+    ]);
+    let mut backend = client(
+        base.clone(),
+        LlmOptions::default().with_max_output_tokens(20),
+    );
+    backend.url.base_url = Some(base);
+    let client = LlmClient::from_backend(backend);
+    let messages = [Message::user("hello")];
+    let tagged = || {
+        client
+            .with_provider_header("X-Work", "gemini-call")
+            .unwrap()
+    };
+    let ordinary = client.execute(&messages).await.unwrap();
+    let annotated = tagged().execute(&messages).await.unwrap();
+    crate::providers::tests::http::assert_response_eq(&ordinary, &annotated);
+    for mut stream in [
+        client.execute_stream(&messages).await.unwrap(),
+        tagged().execute_stream(&messages).await.unwrap(),
+    ] {
+        assert!(matches!(stream.next().await,Some(Ok(LlmEvent::TextDelta{text})) if text=="hello"));
+        assert!(matches!(
+            stream.next().await,
+            Some(Ok(LlmEvent::Completed { .. }))
+        ));
+    }
+    assert_eq!(
+        client.count_tokens(&messages).await.unwrap(),
+        tagged().count_tokens(&messages).await.unwrap()
+    );
+    assert_eq!(
+        client.count_content_tokens("hello").await.unwrap(),
+        tagged().count_content_tokens("hello").await.unwrap()
+    );
+    let wires: Vec<_> = calls.try_iter().collect();
+    assert_eq!(wires.len(), 8);
+    for pair in wires.as_chunks::<2>().0 {
+        let (first, body) = pair[0].split_once("\r\n\r\n").unwrap();
+        let (second, other) = pair[1].split_once("\r\n\r\n").unwrap();
+        assert_eq!(first.lines().next(), second.lines().next());
+        assert!(!first.contains("x-work"));
+        assert!(second.contains("x-work: gemini-call"));
+        assert!(!other.contains("gemini-call"));
+        assert_eq!(
+            serde_json::from_str::<Value>(body).unwrap(),
+            serde_json::from_str::<Value>(other).unwrap()
+        );
+    }
+}

@@ -21,6 +21,7 @@ impl AnthropicClient {
     /// Counts the complete supported request at the configured endpoint without fallback.
     pub(super) async fn count_request(
         &self,
+        headers: &::http::HeaderMap,
         options: &LlmOptions,
         messages: &[Message],
     ) -> Result<TokenCount, RathError> {
@@ -31,14 +32,17 @@ impl AnthropicClient {
         );
         counting::count_response(
             Provider::Anthropic,
-            self.http
-                .post(format!(
-                    "{}/messages/count_tokens",
-                    self.base_url.trim_end_matches('/')
-                ))
-                .header("x-api-key", &self.api_key)
-                .header("anthropic-version", "2023-06-01")
-                .json(&body),
+            crate::provider_call::without_redirects(
+                self.http
+                    .post(format!(
+                        "{}/messages/count_tokens",
+                        self.base_url.trim_end_matches('/')
+                    ))
+                    .header("x-api-key", &self.api_key)
+                    .header("anthropic-version", "2023-06-01")
+                    .json(&body),
+                headers,
+            )?,
             &[&self.api_key],
         )
         .await

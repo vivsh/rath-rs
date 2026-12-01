@@ -133,8 +133,16 @@ impl VoiceCloneBackend for ElevenLabsClient {
         &self,
         request: &VoiceCloneRequest,
     ) -> Result<crate::Submission<Voice>, RathError> {
+        VoiceCloneBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+    }
+    async fn submit_with_headers(
+        &self,
+        request: &VoiceCloneRequest,
+        headers: &::http::HeaderMap,
+    ) -> Result<crate::Submission<Voice>, RathError> {
         let form = clone_form(self, request)?;
-        http::mapped(self.post("voices/add").multipart(form), Provider::ElevenLabs,
+        http::mapped(
+            crate::provider_call::attach(self.post("voices/add").multipart(form), headers)?, Provider::ElevenLabs,
             "voice cloning; remote resource may be created", &[&self.api_key], |raw| {
                 match raw["requires_verification"].as_bool() {
                     Some(false) => decode_voice(&raw),
@@ -192,7 +200,14 @@ impl VoiceDesignBackend for ElevenLabsClient {
         &self,
         request: &VoiceDesignRequest,
     ) -> Result<crate::Submission<VoiceDesignResponse>, RathError> {
-        design::generate(self, request)
+        VoiceDesignBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+    }
+    async fn submit_with_headers(
+        &self,
+        request: &VoiceDesignRequest,
+        headers: &::http::HeaderMap,
+    ) -> Result<crate::Submission<VoiceDesignResponse>, RathError> {
+        design::generate(self, request, headers)
             .await
             .map(crate::Submission::Complete)
     }
@@ -203,7 +218,23 @@ impl VoiceDesignBackend for ElevenLabsClient {
         name: &str,
         config: Option<&Value>,
     ) -> Result<Voice, RathError> {
-        design::register(self, preview, name, config).await
+        VoiceDesignBackend::register_voice_with_headers(
+            self,
+            preview,
+            name,
+            config,
+            &::http::HeaderMap::new(),
+        )
+        .await
+    }
+    async fn register_voice_with_headers(
+        &self,
+        preview: &VoicePreview,
+        name: &str,
+        config: Option<&Value>,
+        headers: &::http::HeaderMap,
+    ) -> Result<Voice, RathError> {
+        design::register(self, preview, name, config, headers).await
     }
 }
 
@@ -211,6 +242,13 @@ impl TtsBackend for ElevenLabsClient {
     async fn submit(
         &self,
         request: &TtsRequest,
+    ) -> Result<crate::Submission<TtsResponse>, RathError> {
+        TtsBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+    }
+    async fn submit_with_headers(
+        &self,
+        request: &TtsRequest,
+        headers: &::http::HeaderMap,
     ) -> Result<crate::Submission<TtsResponse>, RathError> {
         let voice = request
             .voice
@@ -227,8 +265,11 @@ impl TtsBackend for ElevenLabsClient {
             return Err(unsupported("selected output format"));
         }
         let response = http::send(
-            self.post(&format!("text-to-speech/{id}?output_format={format}"))
-                .json(&payload),
+            crate::provider_call::attach(
+                self.post(&format!("text-to-speech/{id}?output_format={format}"))
+                    .json(&payload),
+                headers,
+            )?,
             Provider::ElevenLabs,
             "speech synthesis",
             &[&self.api_key],

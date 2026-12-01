@@ -9,7 +9,7 @@ pub(crate) use normalize::{
     credential_cause, provider_failure, provider_failure_message, sdk_http,
 };
 mod redact;
-pub(crate) use redact::bytes as sanitized_bytes;
+pub(crate) use redact::{bytes as sanitized_bytes, text as sanitized_text};
 
 use super::Provider;
 pub use body::ErrorBody;

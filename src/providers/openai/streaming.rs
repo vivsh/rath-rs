@@ -8,6 +8,7 @@ use crate::providers::streaming as wire;
 pub(super) async fn start<'a>(
     client: &'a OpenAiClient,
     messages: &[Message],
+    headers: &::http::HeaderMap,
 ) -> Result<LlmStream<'a>, RathError> {
     crate::llm::counting::validate_options(Provider::OpenAi, &client.options)?;
     validate_history(messages)?;
@@ -18,11 +19,14 @@ pub(super) async fn start<'a>(
     let mut payload = build_payload(&client.model, &client.options, messages, enabled);
     payload["stream"] = json!(true);
     wire::open(
-        client
-            .http
-            .post(responses_endpoint(&client.base_url))
-            .bearer_auth(&client.api_key)
-            .json(&payload),
+        crate::provider_call::without_redirects(
+            client
+                .http
+                .post(responses_endpoint(&client.base_url))
+                .bearer_auth(&client.api_key)
+                .json(&payload),
+            headers,
+        )?,
         &client.url,
         &client.options,
         Some(&client.api_key),

@@ -89,11 +89,20 @@ impl LlmBackend for OpenAiClient {
         &'a self,
         messages: &[Message],
     ) -> Result<crate::llm::LlmStream<'a>, RathError> {
-        streaming::start(self, messages).await.map_err(|error| {
-            error
-                .with_context(Provider::OpenAi, "streaming generation")
-                .sanitized(&[&self.api_key])
-        })
+        LlmBackend::execute_stream_with_headers(self, messages, &::http::HeaderMap::new()).await
+    }
+    async fn execute_stream_with_headers<'a>(
+        &'a self,
+        messages: &[Message],
+        headers: &::http::HeaderMap,
+    ) -> Result<crate::llm::LlmStream<'a>, RathError> {
+        streaming::start(self, messages, headers)
+            .await
+            .map_err(|error| {
+                error
+                    .with_context(Provider::OpenAi, "streaming generation")
+                    .sanitized(&[&self.api_key])
+            })
     }
     fn model_url(&self) -> &ModelUrl {
         &self.url
@@ -116,7 +125,14 @@ impl LlmBackend for OpenAiClient {
         &self,
         messages: &[Message],
     ) -> Result<crate::llm::TokenCount, RathError> {
-        self.count_request(&self.options, messages)
+        LlmBackend::count_tokens_with_headers(self, messages, &::http::HeaderMap::new()).await
+    }
+    async fn count_tokens_with_headers(
+        &self,
+        messages: &[Message],
+        headers: &::http::HeaderMap,
+    ) -> Result<crate::llm::TokenCount, RathError> {
+        self.count_request(headers, &self.options, messages)
             .await
             .map_err(|error| {
                 error
@@ -138,7 +154,15 @@ impl LlmBackend for OpenAiClient {
         &self,
         content: &str,
     ) -> Result<crate::llm::TokenCount, RathError> {
-        self.count_request(&LlmOptions::default(), &[Message::user(content)])
+        LlmBackend::count_content_tokens_with_headers(self, content, &::http::HeaderMap::new())
+            .await
+    }
+    async fn count_content_tokens_with_headers(
+        &self,
+        content: &str,
+        headers: &::http::HeaderMap,
+    ) -> Result<crate::llm::TokenCount, RathError> {
+        self.count_request(headers, &LlmOptions::default(), &[Message::user(content)])
             .await
             .map_err(|error| {
                 error
@@ -149,6 +173,13 @@ impl LlmBackend for OpenAiClient {
 
     /// Dispatches a validated request and rejects token-limited output before interpreting it.
     async fn execute(&self, messages: &[Message]) -> Result<LlmResponse, RathError> {
+        LlmBackend::execute_with_headers(self, messages, &::http::HeaderMap::new()).await
+    }
+    async fn execute_with_headers(
+        &self,
+        messages: &[Message],
+        headers: &::http::HeaderMap,
+    ) -> Result<LlmResponse, RathError> {
         crate::llm::counting::validate_options(Provider::OpenAi, &self.options).map_err(
             |error| {
                 error
@@ -173,10 +204,13 @@ impl LlmBackend for OpenAiClient {
         let payload = build_payload(&self.model, &self.options, messages, tools_enabled);
 
         http::mapped(
-            self.http
-                .post(responses_endpoint(&self.base_url))
-                .bearer_auth(&self.api_key)
-                .json(&payload),
+            crate::provider_call::without_redirects(
+                self.http
+                    .post(responses_endpoint(&self.base_url))
+                    .bearer_auth(&self.api_key)
+                    .json(&payload),
+                headers,
+            )?,
             Provider::OpenAi,
             "generation",
             &[&self.api_key],
@@ -188,6 +222,13 @@ impl LlmBackend for OpenAiClient {
 
 impl EmbeddingBackend for OpenAiClient {
     async fn embed(&self, request: &EmbedRequest) -> Result<EmbedResponse, RathError> {
+        EmbeddingBackend::embed_with_headers(self, request, &::http::HeaderMap::new()).await
+    }
+    async fn embed_with_headers(
+        &self,
+        request: &EmbedRequest,
+        headers: &::http::HeaderMap,
+    ) -> Result<EmbedResponse, RathError> {
         use crate::embeddings::contract as embedding;
         embedding::controls(Provider::OpenAi, request, false, false)?;
         let mut payload = embedding::config(
@@ -202,10 +243,13 @@ impl EmbeddingBackend for OpenAiClient {
             payload.insert("dimensions".into(), json!(d));
         }
         http::mapped(
-            self.http
-                .post(embeddings_endpoint(&self.base_url))
-                .bearer_auth(&self.api_key)
-                .json(&payload),
+            crate::provider_call::without_redirects(
+                self.http
+                    .post(embeddings_endpoint(&self.base_url))
+                    .bearer_auth(&self.api_key)
+                    .json(&payload),
+                headers,
+            )?,
             Provider::OpenAi,
             "embeddings",
             &[&self.api_key],
@@ -221,12 +265,22 @@ impl TtsBackend for OpenAiClient {
         &self,
         request: &TtsRequest,
     ) -> Result<crate::Submission<TtsResponse>, RathError> {
+        TtsBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+    }
+    async fn submit_with_headers(
+        &self,
+        request: &TtsRequest,
+        headers: &::http::HeaderMap,
+    ) -> Result<crate::Submission<TtsResponse>, RathError> {
         let payload = speech_payload(self, request)?;
         let response = http::send(
-            self.http
-                .post(speech_endpoint(&self.base_url))
-                .bearer_auth(&self.api_key)
-                .json(&Value::Object(payload)),
+            crate::provider_call::without_redirects(
+                self.http
+                    .post(speech_endpoint(&self.base_url))
+                    .bearer_auth(&self.api_key)
+                    .json(&Value::Object(payload)),
+                headers,
+            )?,
             Provider::OpenAi,
             "speech synthesis",
             &[&self.api_key],
@@ -297,6 +351,13 @@ impl SttBackend for OpenAiClient {
         &self,
         request: &SttRequest,
     ) -> Result<crate::Submission<SttResponse>, RathError> {
+        SttBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+    }
+    async fn submit_with_headers(
+        &self,
+        request: &SttRequest,
+        headers: &::http::HeaderMap,
+    ) -> Result<crate::Submission<SttResponse>, RathError> {
         crate::registry::prepare::native(self.provider_config.as_ref())?;
         crate::registry::prepare::native(request.provider_config.as_ref())?;
         let mut native = json_object_from(&self.provider_config);
@@ -314,10 +375,13 @@ impl SttBackend for OpenAiClient {
         let form = add_form_fields(form, &Some(Value::Object(native)));
 
         http::mapped(
-            self.http
-                .post(transcriptions_endpoint(&self.base_url))
-                .bearer_auth(&self.api_key)
-                .multipart(form),
+            crate::provider_call::without_redirects(
+                self.http
+                    .post(transcriptions_endpoint(&self.base_url))
+                    .bearer_auth(&self.api_key)
+                    .multipart(form),
+                headers,
+            )?,
             Provider::OpenAi,
             "transcription",
             &[&self.api_key],

@@ -42,11 +42,20 @@ impl LlmBackend for OpenRouterClient {
         &'a self,
         messages: &[Message],
     ) -> Result<crate::llm::LlmStream<'a>, RathError> {
-        streaming::start(self, messages).await.map_err(|error| {
-            error
-                .with_context(Provider::OpenRouter, "streaming generation")
-                .sanitized(&[&self.api_key])
-        })
+        LlmBackend::execute_stream_with_headers(self, messages, &::http::HeaderMap::new()).await
+    }
+    async fn execute_stream_with_headers<'a>(
+        &'a self,
+        messages: &[Message],
+        headers: &::http::HeaderMap,
+    ) -> Result<crate::llm::LlmStream<'a>, RathError> {
+        streaming::start(self, messages, headers)
+            .await
+            .map_err(|error| {
+                error
+                    .with_context(Provider::OpenRouter, "streaming generation")
+                    .sanitized(&[&self.api_key])
+            })
     }
     fn model_url(&self) -> &ModelUrl {
         &self.url
@@ -76,6 +85,13 @@ impl LlmBackend for OpenRouterClient {
 
     /// Dispatches a validated request and rejects token-limited output before interpreting it.
     async fn execute(&self, messages: &[Message]) -> Result<LlmResponse, RathError> {
+        LlmBackend::execute_with_headers(self, messages, &::http::HeaderMap::new()).await
+    }
+    async fn execute_with_headers(
+        &self,
+        messages: &[Message],
+        headers: &::http::HeaderMap,
+    ) -> Result<LlmResponse, RathError> {
         crate::llm::counting::validate_options(Provider::OpenRouter, &self.options).map_err(
             |error| {
                 error
@@ -100,10 +116,13 @@ impl LlmBackend for OpenRouterClient {
         let payload = build_payload(&self.model, &self.options, messages, tools_enabled);
 
         http::mapped(
-            self.http
-                .post(chat_completions_endpoint(&self.base_url))
-                .bearer_auth(&self.api_key)
-                .json(&payload),
+            crate::provider_call::without_redirects(
+                self.http
+                    .post(chat_completions_endpoint(&self.base_url))
+                    .bearer_auth(&self.api_key)
+                    .json(&payload),
+                headers,
+            )?,
             Provider::OpenRouter,
             "generation",
             &[&self.api_key],

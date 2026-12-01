@@ -1,6 +1,6 @@
 mod audio;
 mod contracts;
-pub(super) mod http;
+pub(in crate::providers) mod http;
 mod voice;
 
 mod errors;

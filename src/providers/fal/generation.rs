@@ -55,6 +55,13 @@ fn client(url: &ModelUrl, config: Option<Value>) -> Result<FalClient, RathError>
 impl SoundBackend for FalClient {
     /// Validates and submits one sound-effects request.
     async fn submit(&self, request: &SoundRequest) -> Result<JobReceipt, RathError> {
+        SoundBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+    }
+    async fn submit_with_headers(
+        &self,
+        request: &SoundRequest,
+        headers: &::http::HeaderMap,
+    ) -> Result<JobReceipt, RathError> {
         let mut payload = config(self, &request.provider_config, &request.prompt)?;
         payload.insert("text".into(), Value::String(request.prompt.clone()));
         if let Some(value) = request.duration_seconds {
@@ -65,10 +72,17 @@ impl SoundBackend for FalClient {
         }
         duration(&payload, "duration_seconds", 0.5, 22.0)?;
         boolean(&payload, "loop")?;
-        queue::submit(self, JobOperation::Sound, payload, None).await
+        queue::submit(self, headers, JobOperation::Sound, payload, None).await
     }
     async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<AudioResponse>, RathError> {
-        queue::poll(self, job, &JobOperation::Sound, |raw| {
+        SoundBackend::poll_with_headers(self, job, &::http::HeaderMap::new()).await
+    }
+    async fn poll_with_headers(
+        &self,
+        job: &JobReceipt,
+        headers: &::http::HeaderMap,
+    ) -> Result<JobStatus<AudioResponse>, RathError> {
+        queue::poll(self, headers, job, &JobOperation::Sound, |raw| {
             audio_result(self, raw)
         })
         .await
@@ -78,6 +92,13 @@ impl SoundBackend for FalClient {
 impl MusicBackend for FalClient {
     /// Validates and submits one music request.
     async fn submit(&self, request: &MusicRequest) -> Result<JobReceipt, RathError> {
+        MusicBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+    }
+    async fn submit_with_headers(
+        &self,
+        request: &MusicRequest,
+        headers: &::http::HeaderMap,
+    ) -> Result<JobReceipt, RathError> {
         let mut payload = config(self, &request.provider_config, &request.prompt)?;
         if payload.contains_key("composition_plan") {
             return Err(invalid(
@@ -107,10 +128,17 @@ impl MusicBackend for FalClient {
             }
         }
         boolean(&payload, "force_instrumental")?;
-        queue::submit(self, JobOperation::Music, payload, None).await
+        queue::submit(self, headers, JobOperation::Music, payload, None).await
     }
     async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<AudioResponse>, RathError> {
-        queue::poll(self, job, &JobOperation::Music, |raw| {
+        MusicBackend::poll_with_headers(self, job, &::http::HeaderMap::new()).await
+    }
+    async fn poll_with_headers(
+        &self,
+        job: &JobReceipt,
+        headers: &::http::HeaderMap,
+    ) -> Result<JobStatus<AudioResponse>, RathError> {
+        queue::poll(self, headers, job, &JobOperation::Music, |raw| {
             audio_result(self, raw)
         })
         .await

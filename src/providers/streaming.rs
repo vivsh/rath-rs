@@ -47,7 +47,7 @@ pub(super) async fn open<'a>(
 }
 
 /// Checks startup HTTP status and MIME type without consuming a successful SSE response.
-async fn validate_response(
+pub(super) async fn validate_response(
     response: Response,
     url: &ModelUrl,
     secrets: &[&str],

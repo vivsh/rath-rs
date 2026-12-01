@@ -94,6 +94,38 @@ pub trait LlmBackend: Send + Sync {
             ))
         }
     }
+    /// Performs `count_tokens` with validated headers on its selected HTTP request. Unsupported by default.
+    fn count_tokens_with_headers(
+        &self,
+        _messages: &[Message],
+        _headers: &::http::HeaderMap,
+    ) -> impl Future<Output = Result<TokenCount, RathError>> + Send {
+        async { Err(crate::provider_call::unsupported()) }
+    }
+    /// Performs `count_content_tokens` with validated headers on its selected HTTP request. Unsupported by default.
+    fn count_content_tokens_with_headers(
+        &self,
+        _content: &str,
+        _headers: &::http::HeaderMap,
+    ) -> impl Future<Output = Result<TokenCount, RathError>> + Send {
+        async { Err(crate::provider_call::unsupported()) }
+    }
+    /// Performs `execute` with validated headers on its selected HTTP request. Unsupported by default.
+    fn execute_with_headers(
+        &self,
+        _messages: &[Message],
+        _headers: &::http::HeaderMap,
+    ) -> impl Future<Output = Result<LlmResponse, RathError>> + Send {
+        async { Err(crate::provider_call::unsupported()) }
+    }
+    /// Performs `execute_stream` with validated headers on its selected HTTP request. Unsupported by default.
+    fn execute_stream_with_headers<'a>(
+        &'a self,
+        _messages: &[Message],
+        _headers: &::http::HeaderMap,
+    ) -> impl Future<Output = Result<LlmStream<'a>, RathError>> + Send {
+        async { Err(crate::provider_call::unsupported()) }
+    }
 }
 
 type ErasedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -106,18 +138,22 @@ trait ErasedLlmBackend: Send + Sync {
     fn count_tokens<'a>(
         &'a self,
         messages: &'a [Message],
+        headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<TokenCount, RathError>>;
     fn count_content_tokens<'a>(
         &'a self,
         content: &'a str,
+        headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<TokenCount, RathError>>;
     fn execute<'a>(
         &'a self,
         messages: &'a [Message],
+        headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<LlmResponse, RathError>>;
     fn execute_stream<'a, 'm>(
         &'a self,
         messages: &'m [Message],
+        headers: Option<&'m ::http::HeaderMap>,
     ) -> ErasedFuture<'m, Result<LlmStream<'a>, RathError>>
     where
         'a: 'm;
@@ -141,29 +177,51 @@ impl<B: LlmBackend> ErasedLlmBackend for B {
     fn count_tokens<'a>(
         &'a self,
         messages: &'a [Message],
+        headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<TokenCount, RathError>> {
-        Box::pin(LlmBackend::count_tokens(self, messages))
+        match headers {
+            Some(headers) => Box::pin(LlmBackend::count_tokens_with_headers(
+                self, messages, headers,
+            )),
+            None => Box::pin(LlmBackend::count_tokens(self, messages)),
+        }
     }
     fn count_content_tokens<'a>(
         &'a self,
         content: &'a str,
+        headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<TokenCount, RathError>> {
-        Box::pin(LlmBackend::count_content_tokens(self, content))
+        match headers {
+            Some(headers) => Box::pin(LlmBackend::count_content_tokens_with_headers(
+                self, content, headers,
+            )),
+            None => Box::pin(LlmBackend::count_content_tokens(self, content)),
+        }
     }
     fn execute<'a>(
         &'a self,
         messages: &'a [Message],
+        headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<LlmResponse, RathError>> {
-        Box::pin(LlmBackend::execute(self, messages))
+        match headers {
+            Some(headers) => Box::pin(LlmBackend::execute_with_headers(self, messages, headers)),
+            None => Box::pin(LlmBackend::execute(self, messages)),
+        }
     }
     fn execute_stream<'a, 'm>(
         &'a self,
         messages: &'m [Message],
+        headers: Option<&'m ::http::HeaderMap>,
     ) -> ErasedFuture<'m, Result<LlmStream<'a>, RathError>>
     where
         'a: 'm,
     {
-        Box::pin(LlmBackend::execute_stream(self, messages))
+        match headers {
+            Some(headers) => Box::pin(LlmBackend::execute_stream_with_headers(
+                self, messages, headers,
+            )),
+            None => Box::pin(LlmBackend::execute_stream(self, messages)),
+        }
     }
 }
 /// Owned model-bound capability handle; share explicitly using `Arc`.
@@ -171,6 +229,15 @@ pub struct LlmClient {
     inner: Box<dyn ErasedLlmBackend>,
 }
 impl LlmClient {
+    /// Prepares a one-use call. Invalid, duplicate and transport-managed headers are rejected.
+    pub fn with_provider_header(
+        &self,
+        name: &str,
+        value: impl AsRef<[u8]>,
+    ) -> Result<crate::ProviderCall<'_, Self>, RathError> {
+        crate::ProviderCall::new(self).with_provider_header(name, value)
+    }
+
     /// Wraps a prepared backend without I/O.
     pub fn from_backend<B: LlmBackend + 'static>(backend: B) -> Self {
         Self {
@@ -199,15 +266,15 @@ impl LlmClient {
     }
     /// Forwards `count_tokens` to the owned backend.
     pub async fn count_tokens(&self, messages: &[Message]) -> Result<TokenCount, RathError> {
-        self.inner.count_tokens(messages).await
+        self.inner.count_tokens(messages, None).await
     }
     /// Forwards `count_content_tokens` to the owned backend.
     pub async fn count_content_tokens(&self, content: &str) -> Result<TokenCount, RathError> {
-        self.inner.count_content_tokens(content).await
+        self.inner.count_content_tokens(content, None).await
     }
     /// Forwards `execute` to the owned backend.
     pub async fn execute(&self, messages: &[Message]) -> Result<LlmResponse, RathError> {
-        self.inner.execute(messages).await
+        self.inner.execute(messages, None).await
     }
     /// Starts a pull-driven generation with text/tool fragments and terminal output.
     ///
@@ -217,10 +284,86 @@ impl LlmClient {
         &'a self,
         messages: &[Message],
     ) -> Result<LlmStream<'a>, RathError> {
-        self.inner.execute_stream(messages).await
+        self.inner.execute_stream(messages, None).await
+    }
+}
+impl<'a> crate::ProviderCall<'a, LlmClient> {
+    /// Consumes this handle and applies its headers only to the selected `count_tokens` request.
+    pub async fn count_tokens(self, messages: &[Message]) -> Result<TokenCount, RathError> {
+        self.client
+            .inner
+            .count_tokens(messages, Some(&self.headers))
+            .await
+            .map_err(|error| crate::provider_call::sanitize(error, &self.headers))
+    }
+    /// Consumes this handle and applies its headers only to the selected `count_content_tokens` request.
+    pub async fn count_content_tokens(self, content: &str) -> Result<TokenCount, RathError> {
+        self.client
+            .inner
+            .count_content_tokens(content, Some(&self.headers))
+            .await
+            .map_err(|error| crate::provider_call::sanitize(error, &self.headers))
+    }
+    /// Consumes this handle and applies its headers only to the selected `execute` request.
+    pub async fn execute(self, messages: &[Message]) -> Result<LlmResponse, RathError> {
+        self.client
+            .inner
+            .execute(messages, Some(&self.headers))
+            .await
+            .map_err(|error| crate::provider_call::sanitize(error, &self.headers))
+    }
+    /// Consumes this handle and applies its headers only to the selected `execute_stream` request.
+    pub async fn execute_stream(self, messages: &[Message]) -> Result<LlmStream<'a>, RathError> {
+        let stream = self
+            .client
+            .inner
+            .execute_stream(messages, Some(&self.headers))
+            .await
+            .map_err(|error| crate::provider_call::sanitize(error, &self.headers))?;
+        use futures_util::TryStreamExt;
+        Ok(Box::pin(stream.map_err(move |error| {
+            crate::provider_call::sanitize(error, &self.headers)
+        })))
     }
 }
 impl LlmBackend for LlmClient {
+    async fn count_tokens_with_headers(
+        &self,
+        messages: &[Message],
+        headers: &::http::HeaderMap,
+    ) -> Result<TokenCount, RathError> {
+        crate::ProviderCall::from_headers(self, headers)?
+            .count_tokens(messages)
+            .await
+    }
+    async fn count_content_tokens_with_headers(
+        &self,
+        content: &str,
+        headers: &::http::HeaderMap,
+    ) -> Result<TokenCount, RathError> {
+        crate::ProviderCall::from_headers(self, headers)?
+            .count_content_tokens(content)
+            .await
+    }
+    async fn execute_with_headers(
+        &self,
+        messages: &[Message],
+        headers: &::http::HeaderMap,
+    ) -> Result<LlmResponse, RathError> {
+        crate::ProviderCall::from_headers(self, headers)?
+            .execute(messages)
+            .await
+    }
+    async fn execute_stream_with_headers<'a>(
+        &'a self,
+        messages: &[Message],
+        headers: &::http::HeaderMap,
+    ) -> Result<LlmStream<'a>, RathError> {
+        crate::ProviderCall::from_headers(self, headers)?
+            .execute_stream(messages)
+            .await
+    }
+
     fn model_url(&self) -> &ModelUrl {
         LlmClient::model_url(self)
     }
