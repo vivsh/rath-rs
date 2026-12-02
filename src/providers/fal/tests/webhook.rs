@@ -50,6 +50,23 @@ fn success_body() -> Vec<u8> {
     .unwrap()
 }
 
+/// A signature made outside Rath over the original callback bytes remains wire compatible.
+#[test]
+fn webhook_signature_vector() {
+    const SIGNATURE: &str = concat!(
+        "41a981007cdfa078fc67c046b80a922bbe5ab63b9059a78bac4f26c8a3248a44",
+        "fbd03fd742f006a4029480f81f4ddaf47f6d13fc09a8c1314c4507a9f8ae3005",
+    );
+    let keys = decode_keys(json!({"keys": [{"kty":"OKP", "crv":"Ed25519", "use":"sig",
+        "x":"6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw"}]}))
+    .unwrap();
+    let signed = headers(b"{}", NOW);
+    assert_eq!(signed["x-fal-webhook-signature"], SIGNATURE);
+    let (message, signature) = signed_message(&signed, b"{}", NOW).unwrap();
+    verify(&keys, &message, &signature).unwrap();
+    assert!(verify(&keys, b"different callback", &signature).is_err());
+}
+
 /// Verifies the full path and retains stable job identity rather than gateway retry identity.
 #[tokio::test]
 async fn signed_event_fetches_keys_without_credentials() {

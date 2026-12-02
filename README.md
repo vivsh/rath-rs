@@ -14,7 +14,7 @@ Add Rath to your project. The Rust crate is imported as `rath`. Projects upgradi
 
 ```toml
 [dependencies]
-rath = { package = "rath-rs", version = "0.3.9" }
+rath = { package = "rath-rs", version = "0.3.10" }
 ```
 
 Start with the options for the capability you need. Calling `create` binds the model and prepares a reusable client. For remote providers, the first generation happens when you invoke the client.
