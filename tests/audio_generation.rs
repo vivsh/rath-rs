@@ -93,3 +93,28 @@ async fn legacy_backend_requires_header_opt_in() {
     );
     assert_eq!(client.submit(&request).await.unwrap().id, "music");
 }
+
+/// Existing custom backends opt out of callbacks by default and still accept ordinary submissions.
+#[tokio::test]
+async fn legacy_backend_requires_webhook_opt_in() {
+    let client = MusicClient::from_backend(Fake);
+    let request = MusicRequest::new("jazz".into());
+    let callback = request
+        .clone()
+        .with_webhook_url("https://hooks.example/job".into());
+    assert_eq!(
+        client.submit(&callback).await.unwrap_err().kind(),
+        rath::ErrorKind::UnsupportedCapability
+    );
+    assert_eq!(
+        client
+            .with_provider_header("X-Work", "42")
+            .unwrap()
+            .submit(&callback)
+            .await
+            .unwrap_err()
+            .kind(),
+        rath::ErrorKind::UnsupportedCapability
+    );
+    assert_eq!(client.submit(&request).await.unwrap().id, "music");
+}

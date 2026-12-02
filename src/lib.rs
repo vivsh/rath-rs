@@ -39,6 +39,10 @@ pub mod audio;
 /// Shared errors, locators, provider identity and token usage.
 pub mod core;
 pub mod embeddings;
+/// fal-specific APIs for handling provider callbacks.
+pub mod fal {
+    pub use crate::providers::fal::verify_webhook;
+}
 pub mod images;
 pub mod llm;
 mod providers;

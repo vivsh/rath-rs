@@ -1,6 +1,6 @@
 mod anthropic;
 mod elevenlabs;
-mod fal;
+pub(super) mod fal;
 mod gemini;
 mod ollama;
 mod openai;

@@ -1,6 +1,6 @@
 //! Fal video jobs; transport configuration is immutable and lifecycle state is caller-owned.
 use super::queue;
-use super::{FalClient, build_endpoint, video_input, video_media, video_webhook};
+use super::{FalClient, video_input, video_media, webhook};
 use crate::core::error::{http, provider_failure};
 use crate::core::{ModelUrl, Provider, RathError};
 use crate::video::VideoBackend;
@@ -38,6 +38,10 @@ pub(crate) fn new_client(url: &ModelUrl, options: VideoOptions) -> Result<VideoC
 }
 
 impl VideoBackend for FalClient {
+    fn supports_webhook_url(&self) -> bool {
+        true
+    }
+
     async fn submit(&self, request: &VideoRequest) -> Result<JobReceipt, RathError> {
         VideoBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
     }
@@ -52,7 +56,7 @@ impl VideoBackend for FalClient {
             headers,
             JobOperation::Video,
             payload,
-            Some(submission_url(self, request)?),
+            request.webhook_url.as_deref(),
         )
         .await
     }
@@ -75,7 +79,7 @@ impl VideoBackend for FalClient {
         headers: &::http::HeaderMap,
         body: &[u8],
     ) -> Result<VideoEvent, RathError> {
-        video_webhook::parse(self, headers, body).await
+        webhook::parse(self, headers, body).await
     }
 }
 
@@ -187,20 +191,6 @@ fn extract_video(value: &Value) -> Option<VideoData> {
         mime_type: mime_type.to_string(),
         data: data.to_string(),
     })
-}
-
-/// Adds callbacks as transport query parameters, never model input.
-fn submission_url(client: &FalClient, request: &VideoRequest) -> Result<reqwest::Url, RathError> {
-    let mut url = video_media::url(&build_endpoint(&client.queue_base_url, &client.model))?;
-    if let Some(callback) = &request.webhook_url {
-        let callback = video_media::url(callback)?;
-        if callback.scheme() != "https" {
-            return Err(video_input::invalid("webhook_url must use HTTPS"));
-        }
-        url.query_pairs_mut()
-            .append_pair("fal_webhook", callback.as_str());
-    }
-    Ok(url)
 }
 
 #[cfg(test)]

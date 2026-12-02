@@ -4,6 +4,10 @@ use crate::{JobReceipt, JobStatus};
 use std::{future::Future, pin::Pin};
 /// Model-bound provider operations with borrowing, Send futures.
 pub trait MusicBackend: Send + Sync {
+    /// Whether submissions honor the request's completion webhook URL. Opt in only when supported.
+    fn supports_webhook_url(&self) -> bool {
+        false
+    }
     /// Submits once. Returns the typed output or acknowledged receipt according to provider delivery.
     fn submit(
         &self,
@@ -33,6 +37,7 @@ pub trait MusicBackend: Send + Sync {
 }
 type ErasedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 trait ErasedMusicBackend: Send + Sync {
+    fn supports_webhook_url(&self) -> bool;
     fn submit<'a>(
         &'a self,
         request: &'a MusicRequest,
@@ -45,11 +50,20 @@ trait ErasedMusicBackend: Send + Sync {
     ) -> ErasedFuture<'a, Result<JobStatus<AudioResponse>, RathError>>;
 }
 impl<B: MusicBackend> ErasedMusicBackend for B {
+    fn supports_webhook_url(&self) -> bool {
+        MusicBackend::supports_webhook_url(self)
+    }
     fn submit<'a>(
         &'a self,
         request: &'a MusicRequest,
         headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<JobReceipt, RathError>> {
+        if let Some(url) = &request.webhook_url
+            && let Err(error) =
+                crate::jobs::check_webhook_url(url, MusicBackend::supports_webhook_url(self))
+        {
+            return Box::pin(async move { Err(error) });
+        }
         match headers {
             Some(headers) => Box::pin(MusicBackend::submit_with_headers(self, request, headers)),
             None => Box::pin(MusicBackend::submit(self, request)),
@@ -115,6 +129,9 @@ impl<'a> crate::ProviderCall<'a, MusicClient> {
     }
 }
 impl MusicBackend for MusicClient {
+    fn supports_webhook_url(&self) -> bool {
+        self.inner.supports_webhook_url()
+    }
     async fn submit_with_headers(
         &self,
         request: &MusicRequest,

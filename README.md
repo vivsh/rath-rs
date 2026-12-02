@@ -14,7 +14,7 @@ Add Rath to your project. The Rust crate is imported as `rath`. Projects upgradi
 
 ```toml
 [dependencies]
-rath = { package = "rath-rs", version = "0.3.8" }
+rath = { package = "rath-rs", version = "0.3.9" }
 ```
 
 Start with the options for the capability you need. Calling `create` binds the model and prepares a reusable client. For remote providers, the first generation happens when you invoke the client.
@@ -113,6 +113,27 @@ async fn resume(saved: &JobReceipt) -> Result<JobStatus<TtsResponse>, RathError>
 
 For upgrades from 0.3.6, replace capability-specific submit/get methods, one-call voice methods, and video's `wait_video` and `generate_video` helpers with the lifecycle above. Existing stored jobs need the original provider, exact model, operation, and job ID when migrating to `JobReceipt`. Third-party media backends also need the new trait signatures. [Executable restart example](tests/queued_speech.rs)
 
+### Request a completion webhook
+
+Fal supports per-request callbacks for Music, Sound, speech synthesis, transcription, Voice Design, Voice Clone, and Video. Set an absolute HTTPS callback URL on the request. Rath sends it in the queue submission query as `fal_webhook`. An unsupported backend returns `UnsupportedCapability` before submitting.
+
+```rust
+use http::HeaderMap;
+use rath::{JobReceipt, RathError, fal::verify_webhook};
+use rath::audio::music::{MusicOptions, MusicRequest};
+
+async fn submit_music(prompt: String, callback_url: String) -> Result<JobReceipt, RathError> {
+    let music = MusicOptions::default().create("fal:///fal-ai/elevenlabs/music").await?;
+    music.submit(&MusicRequest::new(prompt).with_webhook_url(callback_url)).await
+}
+
+async fn callback_job_id(headers: &HeaderMap, raw_body: &[u8]) -> Result<String, RathError> {
+    verify_webhook(headers, raw_body).await
+}
+```
+
+Save the receipt returned by `submit_music`. In the callback handler, pass the original headers and exact body bytes to the verifier. It checks fal’s signature and timestamp and returns the queue ID for both success and failure, even when the payload is unavailable. Match that ID to a receipt your application owns, then call `poll` for the typed outcome. Handle repeat deliveries idempotently.
+
 ## Client guide
 
 ### Language models
@@ -171,7 +192,7 @@ async fn start_video() -> Result<JobReceipt, RathError> {
 
 A successful poll returns a `VideoResponse` containing one or more videos. Veo accepts inline PNG or JPEG frames for image-to-video and returns a Google URI that requires authenticated download. Verify the destination before attaching a Google API key.
 
-For supported callbacks, pass the original headers and body to `parse_webhook`. After verification, match the event's job ID to a receipt your application owns and apply the update idempotently. Fal supports a per-request webhook URL. Gemini supports separately registered project webhooks with a configured signing secret. [Veo examples](examples/gemini_video.rs)
+For a typed `VideoEvent`, pass the original headers and body to `VideoClient::parse_webhook`. Gemini Veo uses a separately registered project webhook and a configured signing secret. [Veo examples](examples/gemini_video.rs)
 
 ### Speech synthesis
 
@@ -219,7 +240,7 @@ Every capability returns `RathError`. Branch on `error.kind()` for a portable cl
 
 ### Supply a custom client
 
-Each capability has a concrete client and a public backend trait. Implement the trait when you want to supply your own transport, local model, or test double. Wrap it in the corresponding client's `from_backend` constructor and pass that client to the same application code.
+Each capability has a concrete client and a public backend trait. Implement the trait when you want to supply your own transport, local model, or test double. Wrap it in the corresponding client's `from_backend` constructor and pass that client to the same application code. Queued backends that honor the request’s callback URL opt in by returning `true` from `supports_webhook_url`. The default is `false`, including for custom Video backends.
 
 ```rust
 use rath::{RathError, Submission};

@@ -34,7 +34,7 @@ fn assert_envelope(payload: &Value) {
         })
     );
     assert_eq!(
-        payload["toolConfig"]["function_calling_config"]["mode"],
+        payload["toolConfig"]["functionCallingConfig"]["mode"],
         "ANY"
     );
 }

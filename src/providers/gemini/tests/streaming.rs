@@ -307,6 +307,166 @@ async fn sdk_stream_request_matches_complete_request() {
     );
 }
 
+/// Streaming and buffered calls restore parallel results from saved history and echo native IDs.
+#[tokio::test]
+async fn sdk_round_trips_native_tool_call_ids() {
+    use crate::providers::fal::tests::http::{json as reply, serve};
+
+    let native = chunk(
+        json!([
+            {"functionCall":{"name":"lookup","args":{"city":"Delhi"},"id":"lookup_0"},"thoughtSignature":"sig1"},
+            {"functionCall":{"name":"lookup","args":{"city":"Mumbai"},"id":"native:/é=2"}},
+            {"functionCall":{"name":"lookup","args":{"city":"Chennai"}}}
+        ]),
+        json!("STOP"),
+    );
+    let done = chunk(json!([{"text":"done"}]), json!("STOP"));
+    let (base, requests) = serve(vec![
+        reply(native.clone()),
+        (200, "text/event-stream", frame(native)),
+        reply(done.clone()),
+        (200, "text/event-stream", frame(done.clone())),
+        reply(done.clone()),
+        (200, "text/event-stream", frame(done)),
+    ]);
+    let options = LlmOptions::default()
+        .with_tools(vec![ToolDefinition::new(
+            "lookup".into(),
+            "Lookup".into(),
+            json!({"type":"object"}),
+        )])
+        .with_tool_choice(ToolChoice::Required);
+    let mut backend = client(base.clone(), options);
+    backend.url.base_url = Some(base);
+    let client = LlmClient::from_backend(backend);
+    let user = [Message::user("look up these cities")];
+    let response = client.execute(&user).await.unwrap();
+    let LlmOutput::ToolCalls { calls, .. } = response.output else {
+        panic!("expected tool calls");
+    };
+    assert_eq!(calls[2].id, "lookup_2");
+    assert_ne!(calls[0].id, "lookup_0");
+    let mut stream = client.execute_stream(&user).await.unwrap();
+    for (idx, call) in calls.iter().enumerate() {
+        assert!(matches!(
+            stream.next().await.unwrap().unwrap(),
+            LlmEvent::ToolCallDelta { index, id, .. } if index == idx && id.as_deref() == Some(call.id.as_str())
+        ));
+    }
+    let LlmEvent::Completed { response } = stream.next().await.unwrap().unwrap() else {
+        panic!("expected completed");
+    };
+    let LlmOutput::ToolCalls {
+        calls: streamed, ..
+    } = response.output
+    else {
+        panic!("expected streamed tool calls");
+    };
+    assert_eq!(
+        serde_json::to_value(&calls).unwrap(),
+        serde_json::to_value(streamed).unwrap()
+    );
+    let results = calls
+        .iter()
+        .map(|call| Message::tool_output(call.id.clone(), "{}"))
+        .collect::<Vec<_>>();
+    let mut history = Vec::from(user);
+    let mut assistant = Message::assistant("");
+    assistant.role = Role::AssistantToolCalls { calls };
+    history.push(assistant);
+    history.extend(results);
+    let history: Vec<Message> =
+        serde_json::from_slice(&serde_json::to_vec(&history).unwrap()).unwrap();
+
+    let tagged = || client.with_provider_header("X-Work", "replay").unwrap();
+    for annotated in [false, true] {
+        let mut stream = if annotated {
+            tagged().execute(&history).await.unwrap();
+            tagged().execute_stream(&history).await.unwrap()
+        } else {
+            client.execute(&history).await.unwrap();
+            client.execute_stream(&history).await.unwrap()
+        };
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+    }
+    assert_claude_replays_tool_ids(&history).await;
+
+    let wires: Vec<_> = requests.try_iter().collect();
+    assert_eq!(wires.len(), 6);
+    for (idx, wire) in wires.iter().enumerate() {
+        let (headers, body) = wire.split_once("\r\n\r\n").unwrap();
+        assert_eq!(headers.contains("x-work: replay"), idx >= 4);
+        let request: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            request["toolConfig"]["functionCallingConfig"]["mode"],
+            "ANY"
+        );
+        assert!(
+            request["toolConfig"]
+                .get("function_calling_config")
+                .is_none()
+        );
+        if idx >= 2 {
+            assert_replayed_tool_calls(&request);
+        }
+    }
+}
+
+/// Checks the three results share a turn and only native IDs appear on the wire.
+fn assert_replayed_tool_calls(request: &Value) {
+    let messages = request["contents"].as_array().unwrap();
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[2]["role"], "user");
+    assert_eq!(messages[2]["parts"].as_array().unwrap().len(), 3);
+    for (index, expected) in [Some("lookup_0"), Some("native:/é=2"), None]
+        .into_iter()
+        .enumerate()
+    {
+        for (turn, field) in [(1, "functionCall"), (2, "functionResponse")] {
+            let part = &messages[turn]["parts"][index][field];
+            assert_eq!(part["name"], "lookup");
+            assert_eq!(part.get("id").and_then(Value::as_str), expected);
+        }
+    }
+    assert_eq!(messages[1]["parts"][0]["thoughtSignature"], "sig1");
+}
+
+/// Sends the same saved history through Claude and checks matching, valid wire IDs.
+async fn assert_claude_replays_tool_ids(history: &[Message]) {
+    let (base, requests) = crate::providers::tests::http::serve(
+        200,
+        json!({"content":[{"type":"text","text":"done"}],"stop_reason":"end_turn"}),
+    );
+    let mut url = ModelUrl::parse("anthropic:///claude-sonnet-4-6").unwrap();
+    url.api_key = Some("fixture-key".into());
+    url.base_url = Some(base);
+    crate::providers::create_llm_client(&url, LlmOptions::default())
+        .unwrap()
+        .execute(history)
+        .await
+        .unwrap();
+    let request = requests.try_recv().unwrap();
+    let (_, body) = request.split_once("\r\n\r\n").unwrap();
+    let request: Value = serde_json::from_str(body).unwrap();
+    let calls = request["messages"][1]["content"].as_array().unwrap();
+    for (index, call) in calls.iter().enumerate() {
+        let id = call["id"].as_str().unwrap();
+        assert!(!id.is_empty());
+        assert!(
+            id.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+        );
+        assert_eq!(
+            request["messages"][index + 2]["content"][0]["tool_use_id"],
+            id
+        );
+    }
+    assert_eq!(calls.len(), 3);
+    assert_ne!(calls[0]["id"], calls[1]["id"]);
+}
+
 /// A private final-output call cannot be combined with an ordinary requested tool.
 #[tokio::test]
 async fn sdk_stream_rejects_mixed_final_tool() {

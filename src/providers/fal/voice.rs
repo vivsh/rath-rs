@@ -60,6 +60,10 @@ pub(crate) fn new_clone(
 }
 
 impl VoiceDesignBackend for FalClient {
+    fn supports_webhook_url(&self) -> bool {
+        true
+    }
+
     async fn submit(
         &self,
         request: &VoiceDesignRequest,
@@ -87,9 +91,15 @@ impl VoiceDesignBackend for FalClient {
         let operation = JobOperation::VoiceDesign {
             transcript: Some(request.text.clone()),
         };
-        queue::submit(self, headers, operation, payload, None)
-            .await
-            .map(Submission::Queued)
+        queue::submit(
+            self,
+            headers,
+            operation,
+            payload,
+            request.webhook_url.as_deref(),
+        )
+        .await
+        .map(Submission::Queued)
     }
     async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<VoiceDesignResponse>, RathError> {
         VoiceDesignBackend::poll_with_headers(self, job, &::http::HeaderMap::new()).await
@@ -130,6 +140,10 @@ impl VoiceDesignBackend for FalClient {
 }
 
 impl VoiceCloneBackend for FalClient {
+    fn supports_webhook_url(&self) -> bool {
+        true
+    }
+
     async fn submit(&self, request: &VoiceCloneRequest) -> Result<Submission<Voice>, RathError> {
         VoiceCloneBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
     }
@@ -168,7 +182,7 @@ impl VoiceCloneBackend for FalClient {
                 transcript: Some(transcript.into()),
             },
             payload,
-            None,
+            request.webhook_url.as_deref(),
         )
         .await
         .map(Submission::Queued)

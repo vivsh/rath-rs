@@ -17,6 +17,7 @@ pub(crate) use embedding::new_embedding_client;
 mod request;
 mod streaming;
 
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use gemini_rust::{
     Blob, Content, FileData as GeminiFileData, FunctionCall as GeminiFunctionCall,
     FunctionCallingMode, FunctionDeclaration, FunctionResponse as GeminiFunctionResponse, Gemini,
@@ -179,8 +180,10 @@ fn tool_calls_to_message(calls: &[ToolCall]) -> GeminiMessage {
                 .as_ref()
                 .and_then(|v| v.first())
                 .cloned();
+            let mut function_call = GeminiFunctionCall::new(&c.name, c.args.clone());
+            function_call.id = native_tool_call_id(&c.id);
             Part::FunctionCall {
-                function_call: GeminiFunctionCall::new(&c.name, c.args.clone()),
+                function_call,
                 thought_signature: thought_sig,
             }
         })
@@ -202,13 +205,12 @@ fn tool_responses_to_message(history: &[Message], start: usize) -> (GeminiMessag
         let Role::Tool { call_id } = &history[i].role else {
             break;
         };
-        let name = resolve_call_name(history, call_id);
-        parts.push(Part::FunctionResponse {
-            function_response: GeminiFunctionResponse::new(
-                name,
-                tool_response_object(&history[i].content),
-            ),
-        });
+        let call = resolve_tool_call(&history[..start], call_id);
+        let name = call.map_or(call_id.as_str(), |call| call.name.as_str());
+        let mut function_response =
+            GeminiFunctionResponse::new(name, tool_response_object(&history[i].content));
+        function_response.id = call.and_then(|call| native_tool_call_id(&call.id));
+        parts.push(Part::FunctionResponse { function_response });
         // Append any attachments produced by this tool call as additional parts.
         for part in history[i]
             .attachments
@@ -241,13 +243,13 @@ fn tool_response_object(content: &str) -> Value {
     }
 }
 
-/// Resolves a tool call name by walking history backwards.
-fn resolve_call_name<'a>(history: &'a [Message], call_id: &'a str) -> &'a str {
+/// Resolves the latest matching call from the history preceding a tool result.
+fn resolve_tool_call<'a>(history: &'a [Message], call_id: &str) -> Option<&'a ToolCall> {
     for msg in history.iter().rev() {
         if let Role::AssistantToolCalls { calls } = &msg.role {
             for c in calls {
                 if c.id == call_id {
-                    return &c.name;
+                    return Some(c);
                 }
             }
         }
@@ -256,7 +258,22 @@ fn resolve_call_name<'a>(history: &'a [Message], call_id: &'a str) -> &'a str {
         call_id,
         "could not resolve tool call name from history; using call_id as fallback"
     );
-    call_id
+    None
+}
+
+/// Encodes native IDs with characters safe for replay through other providers.
+fn tool_call_id(native: Option<&str>, name: &str, index: usize) -> String {
+    match native.filter(|id| !id.is_empty()) {
+        Some(id) => format!("gemini_{}_", URL_SAFE_NO_PAD.encode(id)),
+        None => format!("{name}_{index}"),
+    }
+}
+
+/// Recovers a Gemini ID. Local correlation IDs end in a numeric call index.
+fn native_tool_call_id(id: &str) -> Option<String> {
+    let encoded = id.strip_prefix("gemini_")?.strip_suffix('_')?;
+    let bytes = URL_SAFE_NO_PAD.decode(encoded).ok()?;
+    String::from_utf8(bytes).ok().filter(|id| !id.is_empty())
 }
 
 /// Uses Gemini's JSON Schema field so non-string enum values retain their types.
@@ -293,7 +310,7 @@ fn map_response(
             .iter()
             .enumerate()
             .map(|(idx, (fc, sig))| ToolCall {
-                id: format!("{}_{}", fc.name, idx),
+                id: tool_call_id(fc.id.as_deref(), &fc.name, idx),
                 name: fc.name.clone(),
                 args: fc.args.clone(),
                 thought_signatures: sig

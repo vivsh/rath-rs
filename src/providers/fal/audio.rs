@@ -66,6 +66,10 @@ pub(super) fn audio_client(url: &ModelUrl, config: Option<Value>) -> Result<FalC
 }
 
 impl TtsBackend for FalClient {
+    fn supports_webhook_url(&self) -> bool {
+        true
+    }
+
     async fn submit(&self, request: &TtsRequest) -> Result<Submission<TtsResponse>, RathError> {
         TtsBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
     }
@@ -75,9 +79,15 @@ impl TtsBackend for FalClient {
         headers: &::http::HeaderMap,
     ) -> Result<Submission<TtsResponse>, RathError> {
         let payload = tts_payload(&self.model, &self.provider_config, request)?;
-        queue::submit(self, headers, JobOperation::Speech, payload, None)
-            .await
-            .map(Submission::Queued)
+        queue::submit(
+            self,
+            headers,
+            JobOperation::Speech,
+            payload,
+            request.webhook_url.as_deref(),
+        )
+        .await
+        .map(Submission::Queued)
     }
     async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<TtsResponse>, RathError> {
         TtsBackend::poll_with_headers(self, job, &::http::HeaderMap::new()).await
@@ -105,6 +115,10 @@ impl TtsBackend for FalClient {
 }
 
 impl SttBackend for FalClient {
+    fn supports_webhook_url(&self) -> bool {
+        true
+    }
+
     async fn submit(&self, request: &SttRequest) -> Result<Submission<SttResponse>, RathError> {
         SttBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
     }
@@ -114,9 +128,15 @@ impl SttBackend for FalClient {
         headers: &::http::HeaderMap,
     ) -> Result<Submission<SttResponse>, RathError> {
         let payload = stt_payload(&self.model, &self.provider_config, request)?;
-        queue::submit(self, headers, JobOperation::Transcription, payload, None)
-            .await
-            .map(Submission::Queued)
+        queue::submit(
+            self,
+            headers,
+            JobOperation::Transcription,
+            payload,
+            request.webhook_url.as_deref(),
+        )
+        .await
+        .map(Submission::Queued)
     }
     async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<SttResponse>, RathError> {
         SttBackend::poll_with_headers(self, job, &::http::HeaderMap::new()).await

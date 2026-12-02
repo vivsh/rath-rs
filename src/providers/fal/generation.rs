@@ -53,6 +53,10 @@ fn client(url: &ModelUrl, config: Option<Value>) -> Result<FalClient, RathError>
 }
 
 impl SoundBackend for FalClient {
+    fn supports_webhook_url(&self) -> bool {
+        true
+    }
+
     /// Validates and submits one sound-effects request.
     async fn submit(&self, request: &SoundRequest) -> Result<JobReceipt, RathError> {
         SoundBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
@@ -72,7 +76,14 @@ impl SoundBackend for FalClient {
         }
         duration(&payload, "duration_seconds", 0.5, 22.0)?;
         boolean(&payload, "loop")?;
-        queue::submit(self, headers, JobOperation::Sound, payload, None).await
+        queue::submit(
+            self,
+            headers,
+            JobOperation::Sound,
+            payload,
+            request.webhook_url.as_deref(),
+        )
+        .await
     }
     async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<AudioResponse>, RathError> {
         SoundBackend::poll_with_headers(self, job, &::http::HeaderMap::new()).await
@@ -90,6 +101,10 @@ impl SoundBackend for FalClient {
 }
 
 impl MusicBackend for FalClient {
+    fn supports_webhook_url(&self) -> bool {
+        true
+    }
+
     /// Validates and submits one music request.
     async fn submit(&self, request: &MusicRequest) -> Result<JobReceipt, RathError> {
         MusicBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
@@ -128,7 +143,14 @@ impl MusicBackend for FalClient {
             }
         }
         boolean(&payload, "force_instrumental")?;
-        queue::submit(self, headers, JobOperation::Music, payload, None).await
+        queue::submit(
+            self,
+            headers,
+            JobOperation::Music,
+            payload,
+            request.webhook_url.as_deref(),
+        )
+        .await
     }
     async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<AudioResponse>, RathError> {
         MusicBackend::poll_with_headers(self, job, &::http::HeaderMap::new()).await

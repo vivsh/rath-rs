@@ -102,6 +102,7 @@ fn rejects_invalid_tts_requests() {
 #[test]
 fn stt_data_uri_and_precedence() {
     let request = SttRequest {
+        webhook_url: None,
         mime_type: "audio/wav".into(),
         data: vec![0, 255, 1, 128],
 
@@ -118,6 +119,7 @@ fn stt_data_uri_and_precedence() {
 #[test]
 fn rejects_invalid_stt_requests() {
     let mut request = SttRequest {
+        webhook_url: None,
         mime_type: "audio/wav".into(),
         data: vec![1],
 

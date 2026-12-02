@@ -6,7 +6,8 @@ mod queue;
 mod video;
 mod video_input;
 mod video_media;
-mod video_webhook;
+mod webhook;
+pub use webhook::verify_webhook;
 mod voice;
 pub(crate) use video::new_client as new_video_client;
 #[cfg(test)]

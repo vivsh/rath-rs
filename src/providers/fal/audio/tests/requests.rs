@@ -27,6 +27,7 @@ async fn transcribes_both_models_and_keeps_metadata() {
         let client = client(base, model);
         let response = client
             .finish_transcription(&SttRequest {
+                webhook_url: None,
                 mime_type: "audio/wav".into(),
                 data: vec![0, 255],
                 provider_config: Some(json!({"language_code":"hi"})),
@@ -80,6 +81,7 @@ async fn missing_transcript_is_redacted_error() {
     ]);
     let error = client(base, WIZPER)
         .finish_transcription(&SttRequest {
+            webhook_url: None,
             mime_type: "audio/wav".into(),
             data: vec![1],
 

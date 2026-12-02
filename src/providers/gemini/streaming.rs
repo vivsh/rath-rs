@@ -229,7 +229,7 @@ fn merge_part(part: &Value, assembled: &mut Value) -> Result<Vec<LlmEvent>, Rath
             .get("args")
             .filter(|v| v.is_object())
             .ok_or_else(|| wire::invalid("function call args must be an object"))?;
-        let id = format!("{name}_{index}");
+        let id = tool_call_id(call.get("id").and_then(Value::as_str), name, index);
         wire::tool_delta(
             index,
             Some(&id),

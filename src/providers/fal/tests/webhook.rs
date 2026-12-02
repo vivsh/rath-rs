@@ -348,3 +348,42 @@ async fn gateway_retries_preserve_identity_and_polling_output() {
     }
     assert_eq!(calls.try_iter().count(), 2);
 }
+
+/// Queue callers recover the signed body's stable receipt ID with any result shape, including unavailable output.
+#[tokio::test]
+async fn queue_identity_is_independent_of_result_payload() {
+    for notification in [
+        json!({"status":"OK","payload":{"audio":{"url":"https://media.example/music"}}}),
+        json!({"status":"ERROR","error":"failed","payload":null}),
+        json!({"status":"OK","payload_error":"unavailable","payload":null}),
+    ] {
+        let mut raw = notification;
+        raw["request_id"] = json!("stable-job");
+        raw["gateway_request_id"] = json!("attempt-2");
+        let body = serde_json::to_vec(&raw).unwrap();
+        let (base, calls) = serve(vec![reply(jwks())]);
+        let (id, _) = verified_envelope(&headers(&body, NOW), &body, &base, NOW)
+            .await
+            .unwrap();
+        assert_eq!(id, "stable-job");
+        assert_eq!(calls.try_iter().count(), 1);
+    }
+}
+
+/// Invalid headers and tampered bytes never expose an unauthenticated queue ID or diagnostic body.
+#[tokio::test]
+async fn queue_verifier_rejects_untrusted_identity() {
+    let body = success_body();
+    let error = crate::fal::verify_webhook(&HeaderMap::new(), &body)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Validation);
+    let mut tampered = body.clone();
+    tampered.push(b' ');
+    let (base, _calls) = serve(vec![reply(jwks())]);
+    let error = verified_envelope(&headers(&body, NOW), &tampered, &base, NOW)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Validation);
+    assert!(error.response_body().is_none());
+}

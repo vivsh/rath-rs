@@ -3,6 +3,10 @@ use crate::{JobReceipt, JobStatus, Submission};
 use std::{future::Future, pin::Pin};
 /// Model-bound provider operations with borrowing, Send futures.
 pub trait VoiceCloneBackend: Send + Sync {
+    /// Whether submissions honor the request's completion webhook URL. Opt in only when supported.
+    fn supports_webhook_url(&self) -> bool {
+        false
+    }
     /// Submits once. Returns the typed output or acknowledged receipt according to provider delivery.
     fn submit(
         &self,
@@ -39,6 +43,7 @@ pub trait VoiceCloneBackend: Send + Sync {
 }
 type ErasedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 trait ErasedVoiceCloneBackend: Send + Sync {
+    fn supports_webhook_url(&self) -> bool;
     fn submit<'a>(
         &'a self,
         request: &'a VoiceCloneRequest,
@@ -51,11 +56,20 @@ trait ErasedVoiceCloneBackend: Send + Sync {
     ) -> ErasedFuture<'a, Result<JobStatus<Voice>, RathError>>;
 }
 impl<B: VoiceCloneBackend> ErasedVoiceCloneBackend for B {
+    fn supports_webhook_url(&self) -> bool {
+        VoiceCloneBackend::supports_webhook_url(self)
+    }
     fn submit<'a>(
         &'a self,
         request: &'a VoiceCloneRequest,
         headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<Submission<Voice>, RathError>> {
+        if let Some(url) = &request.webhook_url
+            && let Err(error) =
+                crate::jobs::check_webhook_url(url, VoiceCloneBackend::supports_webhook_url(self))
+        {
+            return Box::pin(async move { Err(error) });
+        }
         match headers {
             Some(headers) => Box::pin(VoiceCloneBackend::submit_with_headers(
                 self, request, headers,
@@ -126,6 +140,9 @@ impl<'a> crate::ProviderCall<'a, VoiceCloneClient> {
     }
 }
 impl VoiceCloneBackend for VoiceCloneClient {
+    fn supports_webhook_url(&self) -> bool {
+        self.inner.supports_webhook_url()
+    }
     async fn submit_with_headers(
         &self,
         request: &VoiceCloneRequest,

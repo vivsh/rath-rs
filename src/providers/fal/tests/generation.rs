@@ -518,3 +518,48 @@ async fn invalid_acknowledgement_classification() {
         assert_eq!(calls.try_iter().count(), 1);
     }
 }
+
+/// A callback targets only the selected Music submission and survives URL query encoding.
+#[tokio::test]
+async fn music_webhook_transport() {
+    let (base, calls) = serve(vec![
+        reply(super::super::tests::http::ack(
+            "fal-ai/elevenlabs"
+        ));
+        2
+    ]);
+    let client = music(&base, MusicOptions::default());
+    let callback = "https://hooks.example/music?work=a%2Fb&stage=one";
+    let request = MusicRequest::new("jazz".into());
+    let job = client
+        .with_provider_header("X-Work", "one")
+        .unwrap()
+        .submit(&request.clone().with_webhook_url(callback.into()))
+        .await
+        .unwrap();
+    client.submit(&request).await.unwrap();
+    assert!(
+        !serde_json::to_string(&job)
+            .unwrap()
+            .contains("hooks.example")
+    );
+    let wires: Vec<_> = calls.try_iter().collect();
+    assert_eq!(wires.len(), 2);
+    for (index, wire) in wires.iter().enumerate() {
+        let (headers, body) = wire.split_once("\r\n\r\n").unwrap();
+        let target = headers.split_whitespace().nth(1).unwrap();
+        let url = reqwest::Url::parse(&base).unwrap().join(target).unwrap();
+        let query: Vec<_> = url.query_pairs().collect();
+        if index == 0 {
+            assert_eq!(query, [("fal_webhook".into(), callback.into())]);
+            assert!(headers.contains("x-work: one"));
+        } else {
+            assert!(query.is_empty());
+        }
+        let payload: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            payload,
+            json!({"prompt":"jazz","output_format":"mp3_44100_128"})
+        );
+    }
+}

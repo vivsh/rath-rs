@@ -11,22 +11,35 @@ use sha2::{Digest, Sha256};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const JWKS_URL: &str = "https://rest.fal.ai/.well-known/jwks.json";
-const OPERATION: &str = "video webhook";
+const OPERATION: &str = "queue webhook";
 
-/// Authenticates with Fal's fixed key service and the current clock, without retaining state.
+/// Authenticates the original fal callback bytes and returns the stable queue `request_id`.
+/// Success, failure and unavailable result payloads can all identify the receipt. The caller
+/// matches it to an owned job and handles duplicate deliveries. Verification rejects missing,
+/// duplicate or stale signed headers and invalid signatures; fetching fal's trusted keys can fail.
+pub async fn verify_webhook(headers: &HeaderMap, raw_body: &[u8]) -> Result<String, RathError> {
+    verified_envelope(headers, raw_body, JWKS_URL, now()?)
+        .await
+        .map(|(id, _)| id)
+}
+
+fn now() -> Result<u64, RathError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|time| time.as_secs())
+        .map_err(|_| invalid("system clock is before the Unix epoch"))
+}
+
+/// Verifies the same queue envelope as the public ID verifier, then decodes typed video output.
 pub(super) async fn parse(
     client: &FalClient,
     headers: &HeaderMap,
     body: &[u8],
 ) -> Result<VideoEvent, RathError> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| invalid("system clock is before the Unix epoch"))?
-        .as_secs();
-    parse_at(client, headers, body, JWKS_URL, now).await
+    parse_at(client, headers, body, JWKS_URL, now()?).await
 }
 
-/// A private injection seam keeps tests offline without exposing caller-chosen verification keys.
+/// Private clock and key-service injection keeps signed callback tests offline.
 async fn parse_at(
     client: &FalClient,
     headers: &HeaderMap,
@@ -34,14 +47,31 @@ async fn parse_at(
     jwks_url: &str,
     now: u64,
 ) -> Result<VideoEvent, RathError> {
+    let (job_id, raw) = verified_envelope(headers, body, jwks_url, now)
+        .await
+        .map_err(|error| error.sanitized(&[&client.api_key]))?;
+    decode(client, job_id, raw).map_err(|error| {
+        error
+            .with_context(Provider::Fal, "video webhook")
+            .with_raw_body(ErrorBody::Complete(body.to_vec()))
+            .sanitized(&[&client.api_key])
+    })
+}
+
+/// Only authenticated bytes can supply the queue ID or be retained as diagnostic evidence.
+async fn verified_envelope(
+    headers: &HeaderMap,
+    body: &[u8],
+    jwks_url: &str,
+    now: u64,
+) -> Result<(String, Value), RathError> {
     let (message, signature) = signed_message(headers, body, now)?;
     let keys = fetch_keys(jwks_url).await?;
     verify(&keys, &message, &signature)?;
-    decode(client, body).map_err(|error| {
+    envelope(body).map_err(|error| {
         error
             .with_context(Provider::Fal, OPERATION)
             .with_raw_body(ErrorBody::Complete(body.to_vec()))
-            .sanitized(&[&client.api_key])
     })
 }
 
@@ -113,7 +143,7 @@ async fn fetch_keys(url: &str) -> Result<Vec<VerifyingKey>, RathError> {
     transport::mapped(
         http.get(url),
         Provider::Fal,
-        "video webhook keys",
+        "queue webhook keys",
         &[],
         decode_keys,
     )
@@ -163,8 +193,8 @@ fn verify(keys: &[VerifyingKey], message: &[u8], signature: &Signature) -> Resul
     }
 }
 
-/// Decodes only authenticated bytes; incomplete success is not a remote generation failure.
-fn decode(client: &FalClient, body: &[u8]) -> Result<VideoEvent, RathError> {
+/// Reads the queue ID from the signed JSON body; the gateway can assign a different ID per attempt.
+fn envelope(body: &[u8]) -> Result<(String, Value), RathError> {
     let raw: Value = serde_json::from_slice(body).map_err(|cause| {
         RathError::new(ErrorKind::Deserialize, "invalid authenticated webhook JSON")
             .with_source(RathError::from_native_error(ErrorKind::Deserialize, &cause))
@@ -180,6 +210,11 @@ fn decode(client: &FalClient, body: &[u8]) -> Result<VideoEvent, RathError> {
         })
         .ok_or_else(|| RathError::invalid("missing or invalid webhook request_id", &raw))?
         .to_owned();
+    Ok((job_id, raw))
+}
+
+/// Decodes typed video output after authentication, preserving incomplete-output diagnostics.
+fn decode(client: &FalClient, job_id: String, raw: Value) -> Result<VideoEvent, RathError> {
     if raw
         .get("payload_error")
         .is_some_and(|value| !value.is_null())
@@ -228,5 +263,5 @@ fn invalid(message: &str) -> RathError {
 }
 
 #[cfg(test)]
-#[path = "tests/video_webhook.rs"]
+#[path = "tests/webhook.rs"]
 mod tests;

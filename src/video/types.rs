@@ -167,7 +167,7 @@ impl VideoRequest {
             provider_config: None,
         }
     }
-    /// Sets `webhook_url` for this value.
+    /// Requests a completion callback. Submission validates the URL and backend support.
     pub fn with_webhook_url(mut self, value: String) -> Self {
         self.webhook_url = Some(value);
         self

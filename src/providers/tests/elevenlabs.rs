@@ -11,6 +11,7 @@ fn url(base: String, model: &str) -> ModelUrl {
 
 fn request() -> VoiceCloneRequest {
     VoiceCloneRequest {
+        webhook_url: None,
         samples: vec![VoiceSample {
             mime_type: "audio/wav".into(),
             data: b"reference-audio".to_vec(),

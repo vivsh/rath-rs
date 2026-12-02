@@ -5,6 +5,47 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
 
+/// Rejects an unsupported callback or an invalid destination before dispatching generation.
+pub(crate) fn check_webhook_url(value: &str, supported: bool) -> Result<(), RathError> {
+    if !supported {
+        return Err(RathError::new(
+            ErrorKind::UnsupportedCapability,
+            "backend does not support per-request completion webhooks",
+        ));
+    }
+    webhook_url(value).map(|_| ())
+}
+
+/// Parses an absolute HTTPS callback destination without exposing its contents in errors.
+pub(crate) fn webhook_url(value: &str) -> Result<reqwest::Url, RathError> {
+    let invalid = || {
+        RathError::new(
+            ErrorKind::Validation,
+            "webhook_url must be an absolute HTTPS URL without credentials, whitespace or a fragment",
+        )
+    };
+    let (scheme, rest) = value.split_once("://").ok_or_else(invalid)?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if !scheme.eq_ignore_ascii_case("https")
+        || authority.is_empty()
+        || authority.contains('@')
+        || value.contains('\\')
+    {
+        return Err(invalid());
+    }
+    let url = reqwest::Url::parse(value).map_err(|_| invalid())?;
+    if value.chars().any(|c| c.is_whitespace() || c.is_control())
+        || url.scheme() != "https"
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(url)
+}
+
 /// Capability that issued a receipt. Voice decoders retain only required source text.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

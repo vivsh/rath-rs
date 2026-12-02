@@ -4,6 +4,10 @@ use crate::{JobReceipt, JobStatus};
 use std::{future::Future, pin::Pin};
 /// Model-bound provider operations with borrowing, Send futures.
 pub trait VideoBackend: Send + Sync {
+    /// Whether submissions honor the request's completion webhook URL. Opt in only when supported.
+    fn supports_webhook_url(&self) -> bool {
+        false
+    }
     /// Submits once. Returns the typed output or acknowledged receipt according to provider delivery.
     fn submit(
         &self,
@@ -46,6 +50,7 @@ pub trait VideoBackend: Send + Sync {
 }
 type ErasedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 trait ErasedVideoBackend: Send + Sync {
+    fn supports_webhook_url(&self) -> bool;
     fn submit<'a>(
         &'a self,
         request: &'a VideoRequest,
@@ -63,11 +68,20 @@ trait ErasedVideoBackend: Send + Sync {
     ) -> ErasedFuture<'a, Result<VideoEvent, RathError>>;
 }
 impl<B: VideoBackend> ErasedVideoBackend for B {
+    fn supports_webhook_url(&self) -> bool {
+        VideoBackend::supports_webhook_url(self)
+    }
     fn submit<'a>(
         &'a self,
         request: &'a VideoRequest,
         headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<JobReceipt, RathError>> {
+        if let Some(url) = &request.webhook_url
+            && let Err(error) =
+                crate::jobs::check_webhook_url(url, VideoBackend::supports_webhook_url(self))
+        {
+            return Box::pin(async move { Err(error) });
+        }
         match headers {
             Some(headers) => Box::pin(VideoBackend::submit_with_headers(self, request, headers)),
             None => Box::pin(VideoBackend::submit(self, request)),
@@ -148,6 +162,9 @@ impl<'a> crate::ProviderCall<'a, VideoClient> {
     }
 }
 impl VideoBackend for VideoClient {
+    fn supports_webhook_url(&self) -> bool {
+        self.inner.supports_webhook_url()
+    }
     async fn submit_with_headers(
         &self,
         request: &VideoRequest,

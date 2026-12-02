@@ -190,7 +190,7 @@ impl Message {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ToolCall {
-    /// Correlation id that must be echoed back in [`Role::Tool`].
+    /// Opaque correlation ID that must be echoed back in [`Role::Tool`].
     pub id: String,
     /// Name of the tool to invoke.
     pub name: String,

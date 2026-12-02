@@ -28,6 +28,9 @@ impl SoundOptions {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SoundRequest {
+    /// Per-request HTTPS completion callback for supported queued providers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_url: Option<String>,
     /// Nonblank description.
     pub prompt: String,
     /// Optional duration in seconds.
@@ -58,6 +61,11 @@ impl SoundRequest {
     /// Sets native request overrides.
     pub fn with_provider_config(mut self, value: Value) -> Self {
         self.provider_config = Some(value);
+        self
+    }
+    /// Requests a completion callback. Submission validates the URL and backend support.
+    pub fn with_webhook_url(mut self, value: String) -> Self {
+        self.webhook_url = Some(value);
         self
     }
 }

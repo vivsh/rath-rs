@@ -24,6 +24,9 @@ impl SttOptions {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SttRequest {
+    /// Per-request HTTPS completion callback for supported queued providers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_url: Option<String>,
     /// Input MIME type; Fal requires an `audio/*` type without parameters.
     pub mime_type: String,
     /// Complete encoded audio file; Fal sends a base64 data URI and rejects empty bytes.
@@ -62,11 +65,17 @@ impl SttRequest {
             mime_type,
             data,
             provider_config: None,
+            webhook_url: None,
         }
     }
     /// Sets `provider_config` for this value.
     pub fn with_provider_config(mut self, value: serde_json::Value) -> Self {
         self.provider_config = Some(value);
+        self
+    }
+    /// Requests a completion callback. Submission validates the URL and backend support.
+    pub fn with_webhook_url(mut self, value: String) -> Self {
+        self.webhook_url = Some(value);
         self
     }
 }

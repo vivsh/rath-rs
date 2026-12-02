@@ -10,16 +10,21 @@ pub(super) async fn submit(
     headers: &::http::HeaderMap,
     op: JobOperation,
     payload: Map<String, Value>,
-    endpoint: Option<reqwest::Url>,
+    webhook_url: Option<&str>,
 ) -> Result<JobReceipt, RathError> {
     let stage = if op == JobOperation::Video {
         "video submit"
     } else {
         "audio submit"
     };
-    let endpoint = endpoint
-        .map(String::from)
-        .unwrap_or_else(|| build_endpoint(&client.queue_base_url, &client.model));
+    let mut endpoint =
+        super::video_media::url(&build_endpoint(&client.queue_base_url, &client.model))?;
+    if let Some(value) = webhook_url {
+        let url = crate::jobs::webhook_url(value)?;
+        endpoint
+            .query_pairs_mut()
+            .append_pair("fal_webhook", url.as_str());
+    }
     http::mapped(
         crate::provider_call::attach(
             client
