@@ -246,3 +246,105 @@ fn resolves_parser_credentials_without_process_global_mutation() {
         );
     }
 }
+
+/// The configured Gemini project supplies a signed operation ID that resumes a saved Veo job.
+#[tokio::test]
+async fn registered_gemini_callback_resumes_video() {
+    use crate::providers::fal::tests::http::{json as reply, serve};
+    use crate::registry::{ProviderRegistry, WebhookBinding};
+    use crate::video::{VideoInput, VideoRequest};
+    use crate::{JobReceipt, JobStatus};
+
+    const SECRET_ENV: &str = "RATH_WEBHOOK_REGISTRY_TEST_SECRET";
+    const OTHER_SECRET_ENV: &str = "RATH_WEBHOOK_REGISTRY_OTHER_TEST_SECRET";
+    const API_ENV: &str = "RATH_WEBHOOK_REGISTRY_TEST_API_KEY";
+    const ID: &str = "models/veo-3.1-fast-generate-preview/operations/job_123";
+    if std::env::var(SECRET_ENV).as_deref() != Ok(SECRET) {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "providers::gemini::video::webhook::tests::registered_gemini_callback_resumes_video"])
+            .env(SECRET_ENV, SECRET)
+            .env(OTHER_SECRET_ENV, "whsec_AA==")
+            .env(API_ENV, "fake-api-key")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    }
+
+    let registry = ProviderRegistry::with_builtins()
+        .with_webhook_binding(
+            "veo",
+            WebhookBinding::GeminiVideo {
+                signing_secret_env: SECRET_ENV.into(),
+            },
+        )
+        .unwrap()
+        .with_webhook_binding(
+            "other-project",
+            WebhookBinding::GeminiVideo {
+                signing_secret_env: OTHER_SECRET_ENV.into(),
+            },
+        )
+        .unwrap();
+    let (base, calls) = serve(vec![
+        reply(json!({"name": ID})),
+        reply(
+            json!({"name": ID, "done": true, "response": {"generateVideoResponse": {
+                "generatedSamples": [{"video": {"uri": "https://generativelanguage.googleapis.com/v1beta/files/video:download?alt=media"}}]
+            }}}),
+        ),
+    ]);
+    let route =
+        format!("gemini:///veo-3.1-fast-generate-preview?base_url={base}&api_key_env={API_ENV}");
+    let client = registry
+        .video(&route, VideoOptions::default())
+        .await
+        .unwrap();
+    let receipt = client
+        .submit(&VideoRequest::new(
+            "sunrise".into(),
+            VideoInput::TextToVideo,
+        ))
+        .await
+        .unwrap();
+    drop(client);
+    let saved: JobReceipt = serde_json::from_slice(&serde_json::to_vec(&receipt).unwrap()).unwrap();
+    let body =
+        serde_json::to_vec(&json!({"type":"video.generated","version":"v1","data":{"id": ID}}))
+            .unwrap();
+    let headers = signed(&body, now().unwrap());
+    assert!(
+        registry
+            .verify_webhook("other-project", &headers, &body)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        registry
+            .verify_webhook("veo", &headers, &body)
+            .await
+            .unwrap(),
+        saved.id
+    );
+    let client = registry
+        .video(&route, VideoOptions::default())
+        .await
+        .unwrap();
+    assert!(matches!(
+        client.poll(&saved).await.unwrap(),
+        JobStatus::Succeeded(_)
+    ));
+    let mut requests = calls.try_iter();
+    assert!(
+        requests
+            .next()
+            .unwrap()
+            .starts_with("POST /models/veo-3.1-fast-generate-preview:predictLongRunning ")
+    );
+    assert!(requests.next().unwrap().starts_with(&format!("GET /{ID} ")));
+    assert!(requests.next().is_none());
+}

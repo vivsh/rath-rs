@@ -11,6 +11,7 @@ mod video;
 pub(crate) use stt::new_stt_client;
 pub(crate) use tts::new_tts_client;
 pub(crate) use video::new_video_client;
+pub(crate) use video::verify_gemini_video_webhook;
 mod errors;
 mod measurement;
 pub(crate) use embedding::new_embedding_client;

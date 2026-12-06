@@ -23,13 +23,57 @@ pub(super) fn configured_env(options: &VideoOptions) -> Result<Option<&str>, Rat
     };
     let name = value
         .as_str()
-        .filter(|name| {
-            !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        })
+        .filter(|name| valid_env_name(name))
         .ok_or_else(|| {
             media::invalid("webhook_signing_secret_env must name an environment variable")
         })?;
     Ok(Some(name))
+}
+
+fn valid_env_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn signing_secret(name: &str) -> Result<String, RathError> {
+    if !valid_env_name(name) {
+        return Err(media::invalid(
+            "webhook_signing_secret_env must name an environment variable",
+        ));
+    }
+    std::env::var(name).map_err(|error| {
+        media::invalid("Gemini webhook signing-secret environment variable is unavailable")
+            .with_source(crate::core::error::credential_cause(&error))
+    })
+}
+
+fn now() -> Result<u64, RathError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|time| time.as_secs())
+        .map_err(|_| media::invalid("system clock is before the Unix epoch"))
+}
+
+/// Returns the authenticated operation name for a project-registered callback.
+pub(crate) fn verify_gemini_video_webhook(
+    signing_secret_env: &str,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<String, RathError> {
+    let secret = signing_secret(signing_secret_env)?;
+    let credentials = &[
+        secret.as_str(),
+        secret.strip_prefix("whsec_").unwrap_or(&secret),
+    ];
+    (|| {
+        verify(headers, body, &secret, now()?)?;
+        let raw = event_body(body)?;
+        event_id(&raw).map(str::to_owned)
+    })()
+    .map_err(|error: RathError| {
+        error
+            .with_context(Provider::Gemini, OPERATION)
+            .sanitized(credentials)
+    })
 }
 
 /// Resolves the caller-owned secret only for this parse; no callback/key state is retained.
@@ -45,15 +89,7 @@ pub(super) fn parse(
             "video webhook verification is not configured",
         )
     })?;
-    let secret = std::env::var(name).map_err(|error| {
-        media::invalid("Gemini webhook signing-secret environment variable is unavailable")
-            .with_source(crate::core::error::credential_cause(&error))
-    })?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| media::invalid("system clock is before the Unix epoch"))?
-        .as_secs();
-    parse_at(url, headers, body, &secret, now)
+    parse_at(url, headers, body, &signing_secret(name)?, now()?)
 }
 
 /// Provides deterministic verification without exposing caller-chosen clocks as public API.
@@ -146,6 +182,25 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, RathError> 
 
 /// Converts only an authenticated video completion into the existing event/status contract.
 fn decode(url: &ModelUrl, body: &[u8], delivery_id: &str) -> Result<VideoEvent, RathError> {
+    let raw = event_body(body)?;
+    let id = event_id(&raw)?;
+    response::operation_url(url, id)?;
+    let uri = raw
+        .pointer("/data/output_file_uri")
+        .and_then(Value::as_str)
+        .ok_or_else(|| RathError::invalid("missing video webhook output URI", &raw))?;
+    response::video_uri(uri)?;
+    Ok(VideoEvent::new(
+        id.into(),
+        VideoJobStatus::Succeeded {
+            response: VideoResponse::new(vec![VideoData::Url { url: uri.into() }])
+                .with_raw_metadata(json!({"event":raw, "webhook_id":delivery_id})),
+        },
+    ))
+}
+
+/// Accepts the supported completion envelope after signature verification.
+fn event_body(body: &[u8]) -> Result<Value, RathError> {
     let raw: Value = serde_json::from_slice(body).map_err(|_| {
         RathError::new(ErrorKind::Deserialize, "invalid authenticated webhook JSON")
     })?;
@@ -161,23 +216,14 @@ fn decode(url: &ModelUrl, body: &[u8], delivery_id: &str) -> Result<VideoEvent, 
             &raw,
         ));
     }
-    let id = raw
-        .pointer("/data/id")
+    Ok(raw)
+}
+
+fn event_id(raw: &Value) -> Result<&str, RathError> {
+    raw.pointer("/data/id")
         .and_then(Value::as_str)
-        .ok_or_else(|| RathError::invalid("missing video webhook operation ID", &raw))?;
-    response::operation_url(url, id)?;
-    let uri = raw
-        .pointer("/data/output_file_uri")
-        .and_then(Value::as_str)
-        .ok_or_else(|| RathError::invalid("missing video webhook output URI", &raw))?;
-    response::video_uri(uri)?;
-    Ok(VideoEvent::new(
-        id.into(),
-        VideoJobStatus::Succeeded {
-            response: VideoResponse::new(vec![VideoData::Url { url: uri.into() }])
-                .with_raw_metadata(json!({"event":raw, "webhook_id":delivery_id})),
-        },
-    ))
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| RathError::invalid("missing video webhook operation ID", raw))
 }
 
 #[cfg(test)]

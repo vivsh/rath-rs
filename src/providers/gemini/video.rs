@@ -9,6 +9,7 @@ use crate::{JobOperation, JobReceipt, JobStatus, ModelUrl, Provider, RathError};
 mod request;
 mod response;
 mod webhook;
+pub(crate) use webhook::verify_gemini_video_webhook;
 
 struct GeminiVideoBackend {
     http: reqwest::Client,

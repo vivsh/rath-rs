@@ -134,6 +134,33 @@ async fn callback_job_id(headers: &HeaderMap, raw_body: &[u8]) -> Result<String,
 
 Save the receipt returned by `submit_music`. In the callback handler, pass the original headers and exact body bytes to the verifier. It checks fal’s signature and timestamp and returns the queue ID for both success and failure, even when the payload is unavailable. Match that ID to a receipt your application owns, then call `poll` for the typed outcome. Handle repeat deliveries idempotently.
 
+### Verify callbacks through a registry
+
+Use named bindings when an application handles callbacks from multiple providers or projects. Choose the binding in the HTTP route and pass the original headers and body. Register the Gemini callback with the provider and supply its signing secret through the named environment variable.
+
+```rust
+use http::HeaderMap;
+use rath::{RathError, registry::{ProviderRegistry, WebhookBinding}};
+
+fn providers() -> Result<ProviderRegistry, RathError> {
+    ProviderRegistry::with_builtins()
+        .with_webhook_binding("fal-media", WebhookBinding::Fal)?
+        .with_webhook_binding("gemini-video", WebhookBinding::GeminiVideo {
+            signing_secret_env: "GEMINI_VIDEO_WEBHOOK_SECRET".into(),
+        })
+}
+
+async fn fal_job_id(
+    providers: &ProviderRegistry,
+    headers: &HeaderMap,
+    raw_body: &[u8],
+) -> Result<String, RathError> {
+    providers.verify_webhook("fal-media", headers, raw_body).await
+}
+```
+
+Look up the saved receipt by binding and verified job ID. Reopen the original model-bound client and poll the receipt. Applications can implement `WebhookVerifier` to register additional providers through the same API.
+
 ## Client guide
 
 ### Language models

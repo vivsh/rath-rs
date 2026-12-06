@@ -387,6 +387,70 @@ async fn queue_identity_is_independent_of_result_payload() {
     }
 }
 
+/// An application-supplied verifier dispatches through the registry and resumes a saved Music receipt.
+#[tokio::test]
+async fn registered_fal_callback_resumes_music() {
+    use crate::audio::music::{MusicOptions, MusicRequest};
+    use crate::registry::{ProviderRegistry, WebhookVerifier};
+    use crate::{JobReceipt, JobStatus};
+
+    struct LocalFalKeys(String);
+    impl WebhookVerifier for LocalFalKeys {
+        async fn verify(&self, headers: &HeaderMap, raw_body: &[u8]) -> Result<String, RathError> {
+            verified_envelope(headers, raw_body, &self.0, NOW)
+                .await
+                .map(|(id, _)| id)
+        }
+    }
+    let (keys_base, key_requests) = serve(vec![reply(jwks()), reply(jwks())]);
+    let registry = ProviderRegistry::with_builtins()
+        .with_webhook_binding("fal-media", LocalFalKeys(keys_base))
+        .unwrap();
+    let (base, calls) = serve(vec![
+        reply(super::super::tests::http::ack("fal-ai/elevenlabs")),
+        reply(json!({"status":"COMPLETED"})),
+        reply(json!({"audio":{"url":"https://media.example/song.mp3"}})),
+    ]);
+    let mut url = ModelUrl::parse("fal:///fal-ai/elevenlabs/music").unwrap();
+    url.api_key = Some("fixture-key".into());
+    url.base_url = Some(base);
+    let client = crate::providers::create_music_client(&url, MusicOptions::default()).unwrap();
+    let receipt = client
+        .submit(
+            &MusicRequest::new("jazz".into()).with_webhook_url("https://hooks.example/fal".into()),
+        )
+        .await
+        .unwrap();
+    drop(client);
+    let receipt: JobReceipt =
+        serde_json::from_slice(&serde_json::to_vec(&receipt).unwrap()).unwrap();
+    let body =
+        br#"{"request_id":"job","gateway_request_id":"attempt-2","status":"OK","payload":null}"#;
+    let headers = headers(body, NOW);
+    assert!(
+        registry
+            .verify_webhook("fal-media", &headers, b"{}")
+            .await
+            .is_err()
+    );
+    let job_id = registry
+        .verify_webhook("fal-media", &headers, body)
+        .await
+        .unwrap();
+    assert_eq!(job_id, receipt.id);
+    let client = crate::providers::create_music_client(&url, MusicOptions::default()).unwrap();
+    assert!(matches!(
+        client.poll(&receipt).await.unwrap(),
+        JobStatus::Succeeded(_)
+    ));
+    let wires: Vec<_> = calls.try_iter().collect();
+    assert_eq!(wires.len(), 3);
+    assert!(wires[0].starts_with("POST /fal-ai/elevenlabs/music?fal_webhook="));
+    assert!(wires[1].starts_with("GET /fal-ai/elevenlabs/requests/job/status "));
+    assert!(wires[2].starts_with("GET /fal-ai/elevenlabs/requests/job "));
+    assert_eq!(key_requests.try_iter().count(), 2);
+}
+
 /// Invalid headers and tampered bytes never expose an unauthenticated queue ID or diagnostic body.
 #[tokio::test]
 async fn queue_verifier_rejects_untrusted_identity() {

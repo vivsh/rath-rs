@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 pub struct ProviderRegistry {
     builtin_factory: Option<Box<dyn ErasedProviderFactory>>,
     providers: BTreeMap<String, Box<dyn ErasedProviderFactory>>,
+    pub(super) webhook_bindings: BTreeMap<String, Box<dyn super::webhook::ErasedWebhookVerifier>>,
 }
 impl Default for ProviderRegistry {
     fn default() -> Self {
@@ -28,6 +29,7 @@ impl ProviderRegistry {
         Self {
             builtin_factory: None,
             providers: BTreeMap::new(),
+            webhook_bindings: BTreeMap::new(),
         }
     }
     /// Enables built-in routing alongside external registrations.
