@@ -1,11 +1,18 @@
 use super::super::factory::*;
 use super::super::fal::tests::http::{ack, json, serve};
 use crate::audio::{
-    sound::SoundRequest, stt::SttRequest, tts::TtsRequest, voice::VoiceSample,
-    voice_clone::VoiceCloneRequest, voice_design::VoiceDesignRequest,
+    generation::AudioData,
+    music::MusicRequest,
+    sound::SoundRequest,
+    stt::SttRequest,
+    tts::TtsRequest,
+    voice::{Voice, VoiceSample},
+    voice_clone::VoiceCloneRequest,
+    voice_design::VoiceDesignRequest,
 };
 use crate::video::{VideoInput, VideoRequest};
-use crate::{ErrorKind, ModelUrl};
+use crate::{ErrorKind, JobOperation, JobReceipt, JobStatus, ModelUrl, Submission};
+use serde_json::{Value, json as value};
 
 const CALLBACK: &str = "https://hooks.example/completion?work=a%2Fb&attempt=1";
 
@@ -14,6 +21,159 @@ fn model_url(model: &str, base: &str) -> ModelUrl {
     url.api_key = Some("fixture-key".into());
     url.base_url = Some(base.into());
     url
+}
+
+/// Checks the actual queue target and returns the input JSON for model-specific assertions.
+fn callback_payload(wire: &str, base: &str, path: &str) -> Value {
+    let (headers, body) = wire.split_once("\r\n\r\n").unwrap();
+    let target = headers
+        .strip_prefix("POST ")
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap();
+    let url = reqwest::Url::parse(base).unwrap().join(target).unwrap();
+    assert_eq!(url.path(), path);
+    assert!(
+        url.query_pairs()
+            .eq([("fal_webhook".into(), CALLBACK.into())])
+    );
+    assert!(!body.contains(CALLBACK));
+    serde_json::from_str(body).unwrap()
+}
+
+/// Music v2 uses its own queue app and resumes a persisted receipt after one POST.
+#[tokio::test]
+async fn eleven_music_v2_callback_and_resume() {
+    let (base, calls) = serve(vec![
+        json(ack("elevenlabs/music")),
+        json(value!({"status": "IN_QUEUE"})),
+        json(value!({"status": "COMPLETED"})),
+        json(
+            value!({"audio": {"url": "https://media.example/song.mp3", "content_type": "audio/mpeg"}}),
+        ),
+    ]);
+    let url = model_url("fal:///elevenlabs/music/v2", &base);
+    let client = create_music_client(&url, Default::default()).unwrap();
+    for config in [
+        value!({"composition_plan": {"chunks": []}}),
+        value!({"seed": 42}),
+    ] {
+        let error = client
+            .submit(&MusicRequest::new("jazz trio".into()).with_provider_config(config))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Validation);
+    }
+    let request = MusicRequest::new("jazz trio".into())
+        .with_duration_seconds(18.25)
+        .with_instrumental(true)
+        .with_webhook_url(CALLBACK.into());
+    let receipt = client.submit(&request).await.unwrap();
+    drop(client);
+    let receipt: JobReceipt =
+        serde_json::from_slice(&serde_json::to_vec(&receipt).unwrap()).unwrap();
+    assert_eq!(receipt.provider_model, "elevenlabs/music/v2");
+    assert!(matches!(receipt.operation, JobOperation::Music));
+    let fresh = create_music_client(&url, Default::default()).unwrap();
+    assert!(matches!(
+        fresh.poll(&receipt).await.unwrap(),
+        JobStatus::Queued { .. }
+    ));
+    let JobStatus::Succeeded(result) = fresh.poll(&receipt).await.unwrap() else {
+        panic!("expected completed music");
+    };
+    assert!(
+        matches!(result.audio, AudioData::Url { url } if url == "https://media.example/song.mp3")
+    );
+    let wires: Vec<_> = calls.try_iter().collect();
+    assert_eq!(wires.len(), 4);
+    let payload = callback_payload(&wires[0], &base, "/elevenlabs/music/v2");
+    assert_eq!(
+        payload,
+        value!({
+            "prompt": "jazz trio", "music_length_ms": 18250, "force_instrumental": true, "output_format": "mp3_44100_128"
+        })
+    );
+    assert!(wires[1].starts_with("GET /elevenlabs/music/requests/job/status "));
+    assert!(wires[2].starts_with("GET /elevenlabs/music/requests/job/status "));
+    assert!(wires[3].starts_with("GET /elevenlabs/music/requests/job "));
+}
+
+/// MiniMax maps a scoped voice and returns audio bytes through the existing TTS queue.
+#[tokio::test]
+async fn minimax_speech_callback_and_resume() {
+    let (media, downloads) = serve(vec![(200, "audio/mpeg", "mock mp3".into())]);
+    let (base, calls) = serve(vec![
+        json(ack("fal-ai/minimax")),
+        json(value!({"status": "IN_PROGRESS"})),
+        json(value!({"status": "COMPLETED"})),
+        json(value!({"audio": {"url": format!("{media}/speech.mp3")}, "duration_ms": 1250})),
+    ]);
+    let url = model_url("fal:///fal-ai/minimax/speech-2.8-hd", &base);
+    let client = create_tts_client(&url, Default::default()).unwrap();
+    let voice = Voice::id("fal/minimax/speech-2.8-hd", "Wise_Woman");
+    let request = TtsRequest::new("Hello <#0.5#> again".into());
+    let wrong_scope = request
+        .clone()
+        .with_voice(Voice::id("fal/elevenlabs", "Wise_Woman"));
+    assert_eq!(
+        client.submit(&wrong_scope).await.unwrap_err().kind(),
+        ErrorKind::Validation
+    );
+    let malformed_settings = request
+        .clone()
+        .with_voice(voice.clone())
+        .with_provider_config(value!({"voice_setting": "Wise_Woman"}));
+    assert_eq!(
+        client.submit(&malformed_settings).await.unwrap_err().kind(),
+        ErrorKind::Validation
+    );
+
+    let request = request
+        .with_voice(voice)
+        .with_provider_config(value!({
+            "output_format": "hex", "voice_setting": {"voice_id": "Deep_Voice_Man", "speed": 1.15},
+            "language_boost": "English"
+        }))
+        .with_webhook_url(CALLBACK.into());
+    let Submission::Queued(receipt) = client.submit(&request).await.unwrap() else {
+        panic!("expected queued speech");
+    };
+    drop(client);
+    let receipt: JobReceipt =
+        serde_json::from_slice(&serde_json::to_vec(&receipt).unwrap()).unwrap();
+    assert_eq!(receipt.provider_model, "fal-ai/minimax/speech-2.8-hd");
+    assert!(matches!(receipt.operation, JobOperation::Speech));
+    let fresh = create_tts_client(&url, Default::default()).unwrap();
+    assert!(matches!(
+        fresh.poll(&receipt).await.unwrap(),
+        JobStatus::Running { .. }
+    ));
+    let JobStatus::Succeeded(result) = fresh.poll(&receipt).await.unwrap() else {
+        panic!("expected completed speech");
+    };
+    assert_eq!(result.mime_type, "audio/mpeg");
+    assert_eq!(result.data, b"mock mp3");
+    assert_eq!(result.raw_metadata.unwrap()["duration_ms"], 1250);
+
+    let wires: Vec<_> = calls.try_iter().collect();
+    assert_eq!(wires.len(), 4);
+    let payload = callback_payload(&wires[0], &base, "/fal-ai/minimax/speech-2.8-hd");
+    assert_eq!(
+        payload,
+        value!({
+            "prompt": "Hello <#0.5#> again", "output_format": "url",
+            "voice_setting": {"voice_id": "Wise_Woman", "speed": 1.15}, "language_boost": "English"
+        })
+    );
+    assert!(wires[1].starts_with("GET /fal-ai/minimax/requests/job/status "));
+    assert!(wires[2].starts_with("GET /fal-ai/minimax/requests/job/status "));
+    assert!(wires[3].starts_with("GET /fal-ai/minimax/requests/job "));
+    let download = downloads.try_recv().unwrap();
+    assert!(download.starts_with("GET /speech.mp3 "));
+    assert!(!download.to_ascii_lowercase().contains("authorization:"));
+    assert!(downloads.try_recv().is_err());
 }
 
 fn clone_request() -> VoiceCloneRequest {
@@ -171,7 +331,7 @@ async fn unsupported_backends_refuse_before_transport() {
 /// Invalid destinations fail locally even through a second client wrapping a webhook-capable backend.
 #[tokio::test]
 async fn callback_url_is_validated_before_dispatch() {
-    use crate::audio::music::{MusicClient, MusicRequest};
+    use crate::audio::music::MusicClient;
     let (base, calls) = serve(vec![json(ack("fal-ai/elevenlabs"))]);
     let url = model_url("fal:///fal-ai/elevenlabs/music", &base);
     let client = MusicClient::from_backend(create_music_client(&url, Default::default()).unwrap());

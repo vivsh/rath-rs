@@ -41,7 +41,7 @@ pub(crate) fn new_design(
     options: VoiceDesignOptions,
 ) -> Result<VoiceDesignClient, RathError> {
     if !matches!(
-        url.model.as_str(),
+        url.contract_model(),
         "eleven_multilingual_ttv_v2" | "eleven_ttv_v3"
     ) {
         return Err(unsupported("voice design model"));
@@ -57,7 +57,7 @@ pub(crate) fn new_clone(
     url: &ModelUrl,
     options: VoiceCloneOptions,
 ) -> Result<VoiceCloneClient, RathError> {
-    if url.model != "ivc" {
+    if url.model != "ivc" || url.compatibility_model.is_some() {
         return Err(unsupported("voice cloning model"));
     }
     Ok(VoiceCloneClient::from_backend(build(
@@ -68,7 +68,7 @@ pub(crate) fn new_clone(
 
 /// Constructs a verified native speech model adapter.
 pub(crate) fn new_tts(url: &ModelUrl, options: TtsOptions) -> Result<TtsClient, RathError> {
-    validate_tts_model(&url.model)?;
+    validate_tts_model(url.contract_model())?;
     Ok(TtsClient::from_backend(build(
         url,
         options.provider_config,
@@ -324,8 +324,6 @@ fn speech_payload(
     client: &ElevenLabsClient,
     request: &TtsRequest,
 ) -> Result<Map<String, Value>, RathError> {
-    let model = &client.model;
-    validate_tts_model(model)?;
     if request.input.trim().is_empty() {
         return Err(invalid("speech input must not be blank"));
     }
@@ -336,7 +334,7 @@ fn speech_payload(
     }
     let mut payload = client.config(request.provider_config.as_ref())?;
     payload.insert("text".into(), json!(request.input));
-    payload.insert("model_id".into(), json!(model));
+    payload.insert("model_id".into(), json!(client.model));
     Ok(payload)
 }
 

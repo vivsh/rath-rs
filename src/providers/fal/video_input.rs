@@ -10,6 +10,21 @@ pub(super) const KLING_MOTION: &str = "fal-ai/kling-video/v3/pro/motion-control"
 pub(super) const LIP_SYNC: &str = "fal-ai/sync-lipsync/v2";
 pub(super) const WAN_T2V: &str = "fal-ai/wan/v2.2-a14b/text-to-video";
 
+/// A compatibility declaration can reuse any supported typed video contract.
+pub(super) fn validate_reference_model(model: &str) -> Result<(), RathError> {
+    if matches!(
+        model,
+        KLING_T2V | KLING_I2V | KLING_MOTION | LIP_SYNC | WAN_T2V
+    ) {
+        Ok(())
+    } else {
+        Err(RathError::unsupported(
+            Provider::Fal,
+            "video reference model",
+        ))
+    }
+}
+
 pub(super) fn invalid(message: &str) -> RathError {
     RathError::new(ErrorKind::Validation, message).with_context(Provider::Fal, "video input")
 }

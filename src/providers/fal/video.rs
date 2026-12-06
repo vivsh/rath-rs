@@ -13,6 +13,9 @@ use std::time::Duration;
 
 /// Constructs a video-only transport without changing other Fal clients.
 pub(crate) fn new_client(url: &ModelUrl, options: VideoOptions) -> Result<VideoClient, RathError> {
+    if let Some(reference) = url.compatibility_model.as_deref() {
+        video_input::validate_reference_model(reference)?;
+    }
     video_input::validate_config(&options.provider_config)?;
     let mut client = FalClient::new(url, options.provider_config, "video")?;
     if video_media::url(&client.queue_base_url)?.query().is_some() {
@@ -50,7 +53,7 @@ impl VideoBackend for FalClient {
         request: &VideoRequest,
         headers: &::http::HeaderMap,
     ) -> Result<JobReceipt, RathError> {
-        let payload = video_input::payload(&self.model, &self.provider_config, request)?;
+        let payload = video_input::payload(self.contract_model(), &self.provider_config, request)?;
         queue::submit(
             self,
             headers,

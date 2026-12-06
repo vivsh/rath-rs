@@ -2,6 +2,16 @@ use serde_json::json;
 
 use super::super::*;
 
+/// MiniMax leaves its voice settings absent when the caller relies on provider defaults.
+#[test]
+fn minimax_speech_uses_the_provider_default_voice() {
+    let payload = tts_payload(MINIMAX_SPEECH, &None, &TtsRequest::new("Hello".into())).unwrap();
+    assert_eq!(
+        Value::Object(payload),
+        json!({"prompt": "Hello", "output_format": "url"})
+    );
+}
+
 /// Explicit identity takes precedence over conflicting native embedding fields and reference text.
 #[test]
 fn typed_voice_removes_competing_native_identity() {

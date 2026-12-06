@@ -22,8 +22,13 @@ pub(super) fn submit_url(url: &ModelUrl) -> String {
     format!(
         "{}/models/{}:predictLongRunning",
         api_root(url),
-        url.model.trim_start_matches("models/")
+        target_model(url)
     )
+}
+
+/// Returns the actual model in the provider's operation and receipt paths.
+pub(super) fn target_model(url: &ModelUrl) -> &str {
+    url.model.strip_prefix("models/").unwrap_or(&url.model)
 }
 
 pub(super) fn api_root(url: &ModelUrl) -> &str {
@@ -88,7 +93,7 @@ pub(super) fn payload(
         request.provider_config.as_ref(),
     )?;
     let parameters = config.entry("parameters").or_insert_with(|| json!({}));
-    controls::validate(model(&url.model)?, parameters, &request.input)?;
+    controls::validate(model(url.contract_model())?, parameters, &request.input)?;
     config.insert("instances".into(), json!([instance]));
     Ok(Value::Object(config))
 }

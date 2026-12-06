@@ -217,7 +217,7 @@ pub(super) fn payload(
             "Gemini speech supports only wav or pcm output",
         ));
     }
-    let current = model(&url.model)?;
+    let current = model(url.contract_model())?;
     let mut payload = Value::Object(config(
         options.provider_config.as_ref(),
         request.provider_config.as_ref(),

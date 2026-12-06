@@ -11,9 +11,14 @@ impl GeminiClient {
         headers: &::http::HeaderMap,
     ) -> Result<TokenCount, RathError> {
         counting::validate_measurement(Provider::Gemini, options, messages, true)?;
-        let input =
-            request::build_request(&self.client, &self.url.model, options, messages, minimal)?
-                .build();
+        let input = request::build_request(
+            &self.client,
+            self.url.contract_model(),
+            options,
+            messages,
+            minimal,
+        )?
+        .build();
         let body = serde_json::json!({"generateContentRequest":{
             "model":format!("models/{}",self.url.model.trim_start_matches("models/")), "contents":input.contents,
             "generationConfig":input.generation_config, "safetySettings":input.safety_settings,
@@ -56,9 +61,14 @@ impl GeminiClient {
         minimal: bool,
     ) -> Result<TokenCount, RathError> {
         counting::validate_measurement(Provider::Gemini, options, messages, false)?;
-        let request =
-            request::build_request(&self.client, &self.url.model, options, messages, minimal)?
-                .build();
+        let request = request::build_request(
+            &self.client,
+            self.url.contract_model(),
+            options,
+            messages,
+            minimal,
+        )?
+        .build();
         let payload = serde_json::to_value(request).map_err(|error| {
             RathError::from_native_error(crate::core::ErrorKind::Serialize, &error)
         })?;
@@ -100,11 +110,16 @@ impl GeminiClient {
         minimal: bool,
     ) -> Result<TokenCount, RathError> {
         counting::validate_measurement(Provider::Gemini, options, messages, true)?;
-        let result =
-            request::build_request(&self.client, &self.url.model, options, messages, minimal)?
-                .count_tokens()
-                .await
-                .map_err(|error| count_error(error, self.url.api_key.as_deref()))?;
+        let result = request::build_request(
+            &self.client,
+            self.url.contract_model(),
+            options,
+            messages,
+            minimal,
+        )?
+        .count_tokens()
+        .await
+        .map_err(|error| count_error(error, self.url.api_key.as_deref()))?;
         Ok(TokenCount {
             input_tokens: u64::from(result.total_tokens),
             source: TokenCountSource::ProviderReported,

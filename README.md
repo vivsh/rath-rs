@@ -14,7 +14,7 @@ Add Rath to your project. The Rust crate is imported as `rath`. Projects upgradi
 
 ```toml
 [dependencies]
-rath = { package = "rath-rs", version = "0.3.10" }
+rath = { package = "rath-rs", version = "0.3.11" }
 ```
 
 Start with the options for the capability you need. Calling `create` binds the model and prepares a reusable client. For remote providers, the first generation happens when you invoke the client.
@@ -227,6 +227,8 @@ For a typed `VideoEvent`, pass the original headers and body to `VideoClient::pa
 
 For OpenAI, select `openai:///tts-1` and supply a voice such as `Voice::id("openai", "alloy")`. For Gemini speech, a preset such as `Voice::id("gemini", "Kore")` can be combined with supported language and delivery instructions. A voice belongs to a provider or model family. Use its original scope when passing it to synthesis.
 
+For MiniMax Speech 2.8 HD, select `fal:///fal-ai/minimax/speech-2.8-hd` and use a preset such as `Voice::id("fal/minimax/speech-2.8-hd", "Wise_Woman")`. MiniMax uses its default voice when the request omits a voice and native voice settings. Pass options such as `language_boost` and `voice_setting.speed` through `provider_config`. [MiniMax API](https://fal.ai/models/fal-ai/minimax/speech-2.8-hd/api)
+
 ### Transcription
 
 `rath::audio::stt::SttClient` accepts encoded audio bytes and their MIME type. For example, `SttRequest::new("audio/wav".into(), bytes)` describes a WAV recording. On completion, read `SttResponse.text`. Word timing or speaker information can appear in provider metadata when the endpoint supplies it.
@@ -253,7 +255,7 @@ Submit the request, save the receipt, and poll for an `AudioResponse`. This endp
 
 ### Music
 
-`rath::audio::music::MusicClient` takes a musical prompt and optional duration and instrumental controls. The built-in endpoint is `fal:///fal-ai/elevenlabs/music`. For example, `MusicRequest::new("Quiet piano trio".into()).with_duration_seconds(30.0).with_instrumental(true)` requests an instrumental track.
+`rath::audio::music::MusicClient` takes a musical prompt and optional duration and instrumental controls. Select `fal:///elevenlabs/music/v2` for Eleven Music v2 or `fal:///fal-ai/elevenlabs/music` for the original endpoint. For example, `MusicRequest::new("Quiet piano trio".into()).with_duration_seconds(30.0).with_instrumental(true)` requests an instrumental track. [Eleven Music v2 API](https://fal.ai/models/elevenlabs/music/v2/api)
 
 The Fal adapter accepts 3 through 600 seconds and returns an MP3 URL on completion. Sound and music share the same receipt, polling, and audio result types, so an application can reuse its scheduling and file-storage code.
 
@@ -264,6 +266,26 @@ The Fal adapter accepts 3 through 600 seconds and returns an MP3 URL on completi
 Every capability returns `RathError`. Branch on `error.kind()` for a portable classification. Use `http_status()`, `provider_code()`, `request_id()`, and `retry_after()` when you need provider-specific evidence. An unsupported capability can mean that a provider lacks the operation or that the selected model cannot represent a requested control.
 
 `response_body()` gives explicit access to captured bytes, which may be incomplete or contain private prompts, transcripts, or media URLs. Keep bodies and successful `raw_metadata` in access-controlled diagnostics. Error detail depends on the transport. For example, Gemini's LLM SDK can discard raw bytes and headers before Rath receives the error.
+
+### Use a compatible model endpoint
+
+Use `with_compatible_model` when a new endpoint follows a model contract that Rath already supports for the same provider. Pass bare locators for both models, then open the target through the registry's normal client method.
+
+```rust
+use rath::RathError;
+use rath::audio::music::{MusicClient, MusicOptions};
+use rath::registry::ProviderRegistry;
+
+async fn music_client() -> Result<MusicClient, RathError> {
+    // An example application endpoint using the Eleven Music v2 contract.
+    let target = "fal:///example/music/v3";
+    let registry = ProviderRegistry::with_builtins()
+        .with_compatible_model(target, "fal:///elevenlabs/music/v2")?;
+    registry.music(target, MusicOptions::default()).await
+}
+```
+
+The target supplies routing, credentials, and receipt identity. Add `base_url` or `api_key_env` when opening the target. The reference supplies the adapter's model-specific request and response rules. `provider_config` supplies native payload options. Verify provider compatibility before registering a target and use the same binding when restoring queued work.
 
 ### Supply a custom client
 

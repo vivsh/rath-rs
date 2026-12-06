@@ -31,7 +31,7 @@ pub struct TtsRequest {
     pub input: String,
     /// Scoped voice identity; omission uses a provider default only where supported.
     pub voice: Option<super::voice::Voice>,
-    /// Requested output format; the supported Fal endpoints reject explicit format selection.
+    /// Requested output format; Fal adapters use endpoint-native configuration for format controls.
     pub format: Option<String>,
     /// Optional BCP-47 language tag; unsupported explicit selections fail.
     pub language: Option<String>,

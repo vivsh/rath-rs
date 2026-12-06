@@ -47,6 +47,7 @@ struct FalClient {
     endpoint: String,
     queue_base_url: String,
     model: String,
+    compatibility_model: Option<String>,
     provider_config: Option<Value>,
 }
 
@@ -77,8 +78,13 @@ impl FalClient {
             endpoint,
             queue_base_url,
             model: url.model.clone(),
+            compatibility_model: url.compatibility_model.clone(),
             provider_config,
         })
+    }
+
+    fn contract_model(&self) -> &str {
+        self.compatibility_model.as_deref().unwrap_or(&self.model)
     }
 
     async fn post<T>(

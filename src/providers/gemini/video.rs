@@ -22,7 +22,7 @@ pub(crate) fn new_video_client(
     url: &ModelUrl,
     options: VideoOptions,
 ) -> Result<VideoClient, RathError> {
-    request::model(&url.model)?;
+    request::model(url.contract_model())?;
     request::config(options.provider_config.as_ref(), None)?;
     webhook::configured_env(&options)?;
     Ok(VideoClient::from_backend(GeminiVideoBackend {
@@ -74,7 +74,7 @@ impl VideoBackend for GeminiVideoBackend {
     ) -> Result<JobStatus<VideoResponse>, RathError> {
         receipt.validate(
             Provider::Gemini,
-            request::model(&self.url.model)?,
+            request::target_model(&self.url),
             &JobOperation::Video,
         )?;
         let job_id = &receipt.id;

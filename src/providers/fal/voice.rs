@@ -1,11 +1,11 @@
-//! Qwen speaker-embedding extraction using the existing Fal queue and credential boundaries.
+//! Fal voice design, cloning and synthesis identity mapping.
 use crate::audio::voice_clone::VoiceCloneBackend;
 use crate::audio::voice_design::VoiceDesignBackend;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::json;
 
-use super::{FalClient, merged_config, queue};
+use super::{FalClient, audio::MINIMAX_SPEECH, merged_config, queue};
 use crate::audio::{
     tts::TtsRequest,
     voice::{Voice, VoiceData, VoiceSample, invalid, validate_config, validate_samples},
@@ -30,7 +30,7 @@ pub(crate) fn new_design(
     url: &crate::core::ModelUrl,
     options: VoiceDesignOptions,
 ) -> Result<VoiceDesignClient, RathError> {
-    if url.model != DESIGN {
+    if url.contract_model() != DESIGN {
         return Err(RathError::unsupported(
             Provider::Fal,
             "voice design endpoint",
@@ -47,7 +47,7 @@ pub(crate) fn new_clone(
     url: &crate::core::ModelUrl,
     options: VoiceCloneOptions,
 ) -> Result<VoiceCloneClient, RathError> {
-    if url.model != CLONE {
+    if url.contract_model() != CLONE {
         return Err(RathError::unsupported(
             Provider::Fal,
             "voice clone endpoint",
@@ -268,6 +268,7 @@ fn apply_voice(
     let scope = match model {
         SPEECH => SCOPE,
         "fal-ai/kokoro/american-english" => "fal/kokoro/american-english",
+        MINIMAX_SPEECH => "fal/minimax/speech-2.8-hd",
         _ => "fal/elevenlabs",
     };
     voice.validate(scope)?;
@@ -279,6 +280,14 @@ fn apply_voice(
         payload.remove(key);
     }
     match &voice.data {
+        VoiceData::Id(id) if model == MINIMAX_SPEECH => {
+            let settings = payload
+                .entry("voice_setting")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or_else(|| invalid("MiniMax voice_setting must be an object"))?;
+            settings.insert("voice_id".into(), json!(id));
+        }
         VoiceData::Id(id) => {
             payload.insert("voice".into(), json!(id));
         }
@@ -332,7 +341,7 @@ fn validate(
     mime_type: &str,
     reference_text: &str,
 ) -> Result<(), RathError> {
-    if client.model != CLONE {
+    if client.contract_model() != CLONE {
         return Err(RathError::unsupported(
             Provider::Fal,
             "voice cloning for selected endpoint",

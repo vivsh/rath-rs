@@ -96,7 +96,7 @@ pub(super) fn payload(
         return Err(media::invalid("Gemini image prompt must not be blank"));
     }
     let mut payload = Value::Object(config(
-        &url.model,
+        url.contract_model(),
         options.provider_config.as_ref(),
         request.provider_config.as_ref(),
     )?);
@@ -105,7 +105,7 @@ pub(super) fn payload(
         .cloned()
         .unwrap_or_else(|| json!({}));
     if let Some(size) = &request.size {
-        validate_size(&url.model, Some(size))?;
+        validate_size(url.contract_model(), Some(size))?;
         let mut image = generation
             .get("imageConfig")
             .cloned()

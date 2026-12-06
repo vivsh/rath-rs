@@ -15,12 +15,13 @@ use crate::{JobOperation, JobReceipt, JobStatus, Submission};
 const KOKORO: &str = "fal-ai/kokoro/american-english";
 const ELEVENLABS: &str = "fal-ai/elevenlabs/tts/turbo-v2.5";
 const ELEVENLABS_V3: &str = "fal-ai/elevenlabs/tts/eleven-v3";
+pub(super) const MINIMAX_SPEECH: &str = "fal-ai/minimax/speech-2.8-hd";
 const WIZPER: &str = "fal-ai/wizper";
 const SCRIBE: &str = "fal-ai/elevenlabs/speech-to-text/scribe-v2";
 
 /// Constructs a speech client with immutable options and credential-safe redirect behavior.
 pub(crate) fn new_tts_client(url: &ModelUrl, options: TtsOptions) -> Result<TtsClient, RathError> {
-    tts_input_field(&url.model)?;
+    tts_input_field(url.contract_model())?;
     Ok(TtsClient::from_backend(audio_client(
         url,
         options.provider_config,
@@ -29,7 +30,7 @@ pub(crate) fn new_tts_client(url: &ModelUrl, options: TtsOptions) -> Result<TtsC
 
 /// Constructs a transcription client for an explicitly supported Fal endpoint.
 pub(crate) fn new_stt_client(url: &ModelUrl, options: SttOptions) -> Result<SttClient, RathError> {
-    validate_stt_model(&url.model)?;
+    validate_stt_model(url.contract_model())?;
     Ok(SttClient::from_backend(audio_client(
         url,
         options.provider_config,
@@ -78,7 +79,7 @@ impl TtsBackend for FalClient {
         request: &TtsRequest,
         headers: &::http::HeaderMap,
     ) -> Result<Submission<TtsResponse>, RathError> {
-        let payload = tts_payload(&self.model, &self.provider_config, request)?;
+        let payload = tts_payload(self.contract_model(), &self.provider_config, request)?;
         queue::submit(
             self,
             headers,
@@ -127,7 +128,7 @@ impl SttBackend for FalClient {
         request: &SttRequest,
         headers: &::http::HeaderMap,
     ) -> Result<Submission<SttResponse>, RathError> {
-        let payload = stt_payload(&self.model, &self.provider_config, request)?;
+        let payload = stt_payload(self.contract_model(), &self.provider_config, request)?;
         queue::submit(
             self,
             headers,
@@ -183,6 +184,9 @@ fn tts_payload(
     }
     let mut payload = merged_config(config, &request.provider_config);
     payload.insert(input_field.into(), Value::String(request.input.clone()));
+    if model == MINIMAX_SPEECH {
+        payload.insert("output_format".into(), Value::String("url".into()));
+    }
     super::voice::condition(model, request, &mut payload)?;
     Ok(payload)
 }
@@ -190,7 +194,7 @@ fn tts_payload(
 /// Maps text only for endpoints with verified synthesis input/output contracts.
 fn tts_input_field(model: &str) -> Result<&'static str, RathError> {
     match model {
-        KOKORO => Ok("prompt"),
+        KOKORO | MINIMAX_SPEECH => Ok("prompt"),
         ELEVENLABS | ELEVENLABS_V3 | super::voice::SPEECH => Ok("text"),
         _ => Err(unsupported("text-to-speech")),
     }

@@ -77,6 +77,8 @@ pub struct ModelUrl {
     pub(crate) provider: Provider,
     /// Provider-native model id or endpoint slug.
     pub(crate) model: String,
+    /// Reference model used only for request and response compatibility.
+    pub(crate) compatibility_model: Option<String>,
     /// API key resolved from `api_key_env` at parse time, or `None`.
     pub(crate) api_key: Option<String>,
     /// Custom endpoint URL. `None` means use the provider default.
@@ -144,6 +146,7 @@ pub(crate) fn parse_parts(provider: Provider, rest: &str, s: &str) -> Result<Mod
     let url = ModelUrl {
         provider,
         model,
+        compatibility_model: None,
         api_key,
         base_url,
         temperature,
@@ -335,6 +338,11 @@ fn invalid_url(message: String) -> RathError {
 mod tests;
 
 impl ModelUrl {
+    /// Returns the reference contract model, or the bound model for ordinary locators.
+    pub(crate) fn contract_model(&self) -> &str {
+        self.compatibility_model.as_deref().unwrap_or(&self.model)
+    }
+
     /// Provider identity resolved by the locator.
     pub fn provider(&self) -> &Provider {
         &self.provider

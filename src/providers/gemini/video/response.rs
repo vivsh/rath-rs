@@ -6,7 +6,7 @@ use serde_json::Value;
 
 /// Validates a provider operation name before constructing an authenticated polling URL.
 pub(super) fn operation_url(url: &ModelUrl, name: &str) -> Result<String, RathError> {
-    let prefix = format!("models/{}/operations/", request::model(&url.model)?);
+    let prefix = format!("models/{}/operations/", request::target_model(url));
     let id = name
         .strip_prefix(&prefix)
         .ok_or_else(|| media::invalid("Veo operation does not match the bound model"))?;
@@ -33,7 +33,7 @@ pub(super) fn job(url: &ModelUrl, raw: Value) -> Result<JobReceipt, RathError> {
     let mut job = JobReceipt::new(
         id.into(),
         Provider::Gemini,
-        request::model(&url.model)?.into(),
+        request::target_model(url).into(),
         JobOperation::Video,
     );
     job.status_url = Some(location);

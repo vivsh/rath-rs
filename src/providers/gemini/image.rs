@@ -20,8 +20,8 @@ pub(crate) fn new_image_client(
     url: &ModelUrl,
     options: ImageOptions,
 ) -> Result<ImageClient, RathError> {
-    request::model(&url.model)?;
-    request::config(&url.model, options.provider_config.as_ref(), None)?;
+    request::model(url.contract_model())?;
+    request::config(url.contract_model(), options.provider_config.as_ref(), None)?;
     Ok(ImageClient::from_backend(GeminiImageBackend {
         http: media::transport()?,
         url: media::resolved_url(url)?,

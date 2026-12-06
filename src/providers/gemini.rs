@@ -453,7 +453,7 @@ impl LlmBackend for GeminiClient {
     ) -> Result<LlmResponse, RathError> {
         let body = request::build_request(
             &self.client,
-            &self.url.model,
+            self.url.contract_model(),
             &self.options,
             messages,
             false,
@@ -558,7 +558,7 @@ impl LlmBackend for GeminiClient {
         let wants_json_output = wants_json_output(&self.options);
         let response = request::build_request(
             &self.client,
-            &self.url.model,
+            self.url.contract_model(),
             &self.options,
             messages,
             false,
@@ -588,7 +588,7 @@ pub fn new_client(url: &ModelUrl, options: LlmOptions) -> Result<LlmClient, Rath
     let mut url = url.clone();
     url.api_key = Some(crate::llm::required_api_key(&url, "GEMINI_API_KEY")?);
     let client = build_client(&url)?;
-    crate::llm::output::prepare(url.provider.clone(), &url.model, &options)?;
+    crate::llm::output::prepare(url.provider.clone(), url.contract_model(), &options)?;
     Ok(LlmClient::from_backend(GeminiClient {
         client,
         options,

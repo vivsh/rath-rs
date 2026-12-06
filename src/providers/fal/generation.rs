@@ -10,11 +10,12 @@ use serde_json::{Map, Value};
 use std::time::Duration;
 
 const MUSIC: &str = "fal-ai/elevenlabs/music";
+const MUSIC_V2: &str = "elevenlabs/music/v2";
 const SOUND: &str = "fal-ai/elevenlabs/sound-effects/v2";
 
 /// Constructs the supported model with redirects disabled and bounded requests.
 pub(crate) fn new_sound(url: &ModelUrl, options: SoundOptions) -> Result<SoundClient, RathError> {
-    if url.model != SOUND {
+    if url.contract_model() != SOUND {
         return Err(RathError::unsupported(Provider::Fal, "sound model"));
     }
     Ok(SoundClient::from_backend(client(
@@ -23,9 +24,9 @@ pub(crate) fn new_sound(url: &ModelUrl, options: SoundOptions) -> Result<SoundCl
     )?))
 }
 
-/// Constructs the supported music model without submitting work.
+/// Constructs a supported prompt-based music model without submitting work.
 pub(crate) fn new_music(url: &ModelUrl, options: MusicOptions) -> Result<MusicClient, RathError> {
-    if url.model != MUSIC {
+    if !matches!(url.contract_model(), MUSIC | MUSIC_V2) {
         return Err(RathError::unsupported(Provider::Fal, "music model"));
     }
     Ok(MusicClient::from_backend(client(
@@ -119,6 +120,11 @@ impl MusicBackend for FalClient {
             return Err(invalid(
                 "composition_plan is incompatible with prompt-based music",
             ));
+        }
+        if self.contract_model() == MUSIC_V2
+            && payload.get("seed").is_some_and(|seed| !seed.is_null())
+        {
+            return Err(invalid("Eleven Music v2 seed requires a composition plan"));
         }
         payload.insert("prompt".into(), Value::String(request.prompt.clone()));
         if let Some(seconds) = request.duration_seconds {
