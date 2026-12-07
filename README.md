@@ -14,7 +14,7 @@ Add Rath to your project. The Rust crate is imported as `rath`. Projects upgradi
 
 ```toml
 [dependencies]
-rath = { package = "rath-rs", version = "0.3.11" }
+rath = { package = "rath-rs", version = "0.3.12" }
 ```
 
 Start with the options for the capability you need. Calling `create` binds the model and prepares a reusable client. For remote providers, the first generation happens when you invoke the client.
@@ -49,9 +49,9 @@ Options hold settings you want to reuse, such as an LLM's output budget. Request
 | --- | --- | --- |
 | [Language models](#language-models) | OpenAI, Anthropic, Gemini, OpenRouter, Ollama | `execute` or `execute_stream` |
 | [Embeddings](#embeddings) | OpenAI, Gemini, Ollama, optional local FastEmbed | `embed` returns vectors |
-| [Images](#images) | Fal, Gemini | `generate_image` returns images |
+| [Images](#images) | Fal, Gemini, OpenRouter | `generate_image` returns images |
 | [Video](#video) | Fal, Gemini Veo | `submit` returns a receipt |
-| [Speech synthesis](#speech-synthesis) | OpenAI, Gemini, ElevenLabs, Fal | `submit` returns audio or a receipt |
+| [Speech synthesis](#speech-synthesis) | OpenAI, Gemini, ElevenLabs, Fal, OpenRouter | `submit` returns audio or a receipt |
 | [Transcription](#transcription) | OpenAI, Gemini, Fal | `submit` returns text or a receipt |
 | [Voice design](#voice-design) and [voice cloning](#voice-cloning) | ElevenLabs, Fal | Each client's `submit` returns its typed output or a receipt |
 | [Sound effects](#sound-effects) and [music](#music) | Fal | Each client's `submit` returns a receipt |
@@ -198,6 +198,8 @@ Dimensions, retrieval tasks, titles, and instructions depend on the adapter. For
 
 Size values are endpoint-specific. Fal Flux accepts presets such as `landscape_4_3`. Supported Gemini image models use resolution labels such as `1K` and can take an aspect ratio in native configuration. [Gemini media example](examples/gemini_media.rs)
 
+For OpenRouter, select a model on its Images API, such as `openrouter:///qwen/qwen-image-3-pro`. Supply model-supported settings like `aspect_ratio` or `input_references` through `provider_config`. Set `response_format` to `"url"` to request signed download URLs. Rath accepts inline output as well and preserves provider-reported usage and cost in `raw_metadata`. [OpenRouter Images API](https://openrouter.ai/docs/guides/overview/multimodal/image-generation)
+
 ### Video
 
 `rath::video::VideoClient` takes a prompt and a `VideoInput`. Use `TextToVideo` for a prompt alone or `ImageToVideo` to supply a starting frame and an optional ending frame. Fal also maps motion transfer and lip sync on compatible endpoints. `VideoInput::Native` accepts a provider payload on adapters that support it.
@@ -223,9 +225,11 @@ For a typed `VideoEvent`, pass the original headers and body to `VideoClient::pa
 
 ### Speech synthesis
 
-`rath::audio::tts::TtsClient` turns text and an optional `Voice` into `TtsResponse { data, mime_type, .. }`. Store or play the returned bytes according to the MIME type. OpenAI, Gemini, and native ElevenLabs deliver audio directly. Fal delivers a receipt and downloads the audio when a poll observes completion.
+`rath::audio::tts::TtsClient` turns text and an optional `Voice` into `TtsResponse { data, mime_type, .. }`. Store or play the returned bytes according to the MIME type. OpenAI, Gemini, native ElevenLabs, and OpenRouter deliver audio directly. Fal delivers a receipt and downloads the audio when a poll observes completion.
 
 For OpenAI, select `openai:///tts-1` and supply a voice such as `Voice::id("openai", "alloy")`. For Gemini speech, a preset such as `Voice::id("gemini", "Kore")` can be combined with supported language and delivery instructions. A voice belongs to a provider or model family. Use its original scope when passing it to synthesis.
+
+For OpenRouter speech, select a catalog model such as `openrouter:///hexgrad/kokoro-82m` and supply a voice such as `Voice::id("openrouter/hexgrad/kokoro-82m", "af_alloy")`. Use `.with_format("mp3".into())` when the model supports MP3. The adapter returns buffered audio through `Submission::Complete`. [OpenRouter Kokoro API](https://openrouter.ai/hexgrad/kokoro-82m)
 
 For MiniMax Speech 2.8 HD, select `fal:///fal-ai/minimax/speech-2.8-hd` and use a preset such as `Voice::id("fal/minimax/speech-2.8-hd", "Wise_Woman")`. MiniMax uses its default voice when the request omits a voice and native voice settings. Pass options such as `language_boost` and `voice_setting.speed` through `provider_config`. [MiniMax API](https://fal.ai/models/fal-ai/minimax/speech-2.8-hd/api)
 

@@ -80,6 +80,7 @@ pub(crate) fn create_image_client(
     match url.provider {
         Provider::Gemini => gemini::new_image_client(url, options),
         Provider::Fal => fal::new_image_client(url, options),
+        Provider::OpenRouter => openrouter::new_image_client(url, options),
         _ => Err(RathError::unsupported(url.provider.clone(), "image")),
     }
     .map_err(|error| construction_error(error, url))
@@ -95,6 +96,7 @@ pub(crate) fn create_tts_client(
         Provider::OpenAi => openai::new_tts_client(url, options),
         Provider::Fal => fal::new_tts_client(url, options),
         Provider::ElevenLabs => elevenlabs::new_tts(url, options),
+        Provider::OpenRouter => openrouter::new_tts_client(url, options),
         _ => Err(RathError::unsupported(
             url.provider.clone(),
             "text-to-speech",

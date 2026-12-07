@@ -272,77 +272,28 @@ impl TtsBackend for OpenAiClient {
         request: &TtsRequest,
         headers: &::http::HeaderMap,
     ) -> Result<crate::Submission<TtsResponse>, RathError> {
-        let payload = speech_payload(self, request)?;
+        let payload = super::speech::payload(
+            Provider::OpenAi,
+            &self.model,
+            "openai",
+            self.provider_config.as_ref(),
+            request,
+        )?;
         let response = http::send(
             crate::provider_call::without_redirects(
                 self.http
                     .post(speech_endpoint(&self.base_url))
                     .bearer_auth(&self.api_key)
-                    .json(&Value::Object(payload)),
+                    .json(&payload),
                 headers,
             )?,
             Provider::OpenAi,
-            "speech synthesis",
+            super::speech::OPERATION,
             &[&self.api_key],
         )
         .await?;
-        let mime_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("audio/mpeg")
-            .to_string();
-        let data = http::read(
-            response,
-            Provider::OpenAi,
-            "speech synthesis",
-            &[&self.api_key],
-        )
-        .await?;
-        Ok(crate::Submission::Complete(TtsResponse {
-            mime_type,
-            data,
-            raw_metadata: None,
-        }))
+        super::speech::read_audio(response, Provider::OpenAi, &self.api_key, None).await
     }
-}
-
-/// Preserves preset synthesis while rejecting incompatible custom voices and unsupported controls.
-fn speech_payload(
-    client: &OpenAiClient,
-    request: &TtsRequest,
-) -> Result<serde_json::Map<String, Value>, RathError> {
-    crate::audio::voice::validate_config(client.provider_config.as_ref())?;
-    crate::audio::voice::validate_config(request.provider_config.as_ref())?;
-    if request.input.trim().is_empty() {
-        return Err(crate::audio::voice::invalid(
-            "speech input must not be blank",
-        ));
-    }
-    if request.language.is_some() || request.instructions.is_some() {
-        return Err(RathError::unsupported(
-            Provider::OpenAi,
-            "typed TTS language/instructions",
-        ));
-    }
-    let mut payload = json_object_from(&client.provider_config);
-    merge_json_object(&mut payload, &request.provider_config);
-    payload.insert("model".into(), json!(&client.model));
-    payload.insert("input".into(), json!(request.input));
-    if let Some(voice) = &request.voice {
-        voice.validate("openai")?;
-        let crate::audio::voice::VoiceData::Id(id) = &voice.data else {
-            return Err(RathError::unsupported(
-                Provider::OpenAi,
-                "selected voice representation",
-            ));
-        };
-        payload.insert("voice".into(), json!(id));
-    }
-    if let Some(format) = &request.format {
-        payload.insert("response_format".into(), json!(format));
-    }
-    Ok(payload)
 }
 
 impl SttBackend for OpenAiClient {

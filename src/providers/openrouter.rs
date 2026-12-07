@@ -1,7 +1,9 @@
 use crate::core::error::http;
 use crate::llm::LlmBackend;
 mod measurement;
+mod media;
 mod streaming;
+pub(crate) use media::{new_image_client, new_tts_client};
 
 use reqwest::Client as HttpClient;
 use serde_json::{Value, json};
@@ -13,6 +15,7 @@ use crate::llm::{
 };
 
 const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
+const DEFAULT_API_KEY_ENV: &str = "OPENROUTER_API_KEY";
 
 struct OpenRouterClient {
     http: HttpClient,
@@ -26,7 +29,7 @@ struct OpenRouterClient {
 /// Creates an LLM client after validating output caps and resolving credentials.
 pub fn new_client(url: &ModelUrl, options: LlmOptions) -> Result<LlmClient, RathError> {
     crate::llm::counting::validate_options(Provider::OpenRouter, &options)?;
-    let api_key = required_api_key(url, "OPENROUTER_API_KEY")?;
+    let api_key = required_api_key(url, DEFAULT_API_KEY_ENV)?;
     Ok(LlmClient::from_backend(OpenRouterClient {
         http: HttpClient::new(),
         api_key,
