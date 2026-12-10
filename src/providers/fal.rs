@@ -1,7 +1,9 @@
 use crate::core::error::http;
 use crate::images::ImageBackend;
 mod audio;
+pub(crate) mod billing;
 pub(super) mod generation;
+mod image;
 mod queue;
 mod video;
 mod video_input;
@@ -87,7 +89,7 @@ impl FalClient {
         self.compatibility_model.as_deref().unwrap_or(&self.model)
     }
 
-    async fn post<T>(
+    async fn post<T: crate::core::HttpGeneration>(
         &self,
         headers: &::http::HeaderMap,
         endpoint: &str,
@@ -95,7 +97,7 @@ impl FalClient {
         operation: &'static str,
         decode: impl FnOnce(Value) -> Result<T, RathError>,
     ) -> Result<T, RathError> {
-        http::mapped(
+        http::mapped_generation(
             crate::provider_call::without_redirects(
                 self.http
                     .post(endpoint)
@@ -113,6 +115,13 @@ impl FalClient {
 }
 
 impl ImageBackend for FalClient {
+    fn validate_plan(
+        &self,
+        request: &ImageRequest,
+        reference_count: usize,
+    ) -> Result<(), RathError> {
+        image::validate(self, request, reference_count)
+    }
     async fn generate_image(&self, request: &ImageRequest) -> Result<ImageResponse, RathError> {
         ImageBackend::generate_image_with_headers(self, request, &::http::HeaderMap::new()).await
     }
@@ -122,8 +131,9 @@ impl ImageBackend for FalClient {
         headers: &::http::HeaderMap,
     ) -> Result<ImageResponse, RathError> {
         crate::registry::prepare::native(self.provider_config.as_ref())?;
-        crate::registry::prepare::native(request.provider_config.as_ref())?;
-        let payload = image_payload(&self.model, &self.provider_config, request);
+        crate::registry::prepare::native(request.provider_config())?;
+        let mut payload = image_payload(&self.model, &self.provider_config, request);
+        image::apply(self.contract_model(), request, &mut payload)?;
         self.post(
             headers,
             &self.endpoint,
@@ -137,10 +147,10 @@ impl ImageBackend for FalClient {
                         &raw,
                     ));
                 }
-                Ok(ImageResponse {
-                    images,
-                    raw_metadata: Some(raw),
-                })
+                ImageResponse::new(images)
+                    .with_provider(crate::Provider::Fal)
+                    .with_raw_metadata(raw)
+                    .checked(request.settings())
             },
         )
         .await
@@ -168,33 +178,36 @@ fn image_payload(
     options_config: &Option<Value>,
     request: &ImageRequest,
 ) -> Map<String, Value> {
-    let mut payload = merged_config(options_config, &request.provider_config);
-    if !request.prompt.is_empty() {
-        payload.insert("prompt".to_string(), Value::String(request.prompt.clone()));
+    let mut payload = merged_config(options_config, request.provider_config());
+    if !request.prompt().is_empty() {
+        payload.insert(
+            "prompt".to_string(),
+            Value::String(request.prompt().to_owned()),
+        );
     }
-    if let Some(size) = &request.size {
-        payload.insert("image_size".to_string(), Value::String(size.clone()));
+    if let Some(size) = request.size() {
+        payload.insert("image_size".to_string(), Value::String(size.to_owned()));
     }
     payload.insert("model".into(), Value::String(model.into()));
     payload
 }
 
-fn merged_config(
+/// Merges native defaults and overrides, copying only their object fields into the payload.
+fn merged_config<'a>(
     options_config: &Option<Value>,
-    request_config: &Option<Value>,
+    request_config: impl Into<Option<&'a Value>>,
 ) -> Map<String, Value> {
     let mut payload = Map::new();
-    merge_object(&mut payload, options_config);
-    merge_object(&mut payload, request_config);
-    payload
-}
-
-fn merge_object(payload: &mut Map<String, Value>, value: &Option<Value>) {
-    if let Some(Value::Object(map)) = value {
-        for (key, value) in map {
+    for object in [options_config.as_ref(), request_config.into()]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+    {
+        for (key, value) in object {
             payload.insert(key.clone(), value.clone());
         }
     }
+    payload
 }
 
 fn extract_images(raw: &Value) -> Vec<ImageData> {

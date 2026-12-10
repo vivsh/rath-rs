@@ -47,7 +47,7 @@ impl EmbeddingBackend for GeminiEmbeddingBackend {
         let config = native_config(request)?;
         let requests: Vec<_> = request.input.iter().map(|text| json!({"model":model,"content":{"parts":[{"text":text}]},"embedContentConfig":config})).collect();
         let key = self.url.api_key.as_deref().unwrap_or_default();
-        http::mapped(
+        http::mapped_generation(
             crate::provider_call::without_redirects(
                 self.http
                     .post(endpoint)

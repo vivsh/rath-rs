@@ -25,11 +25,146 @@ impl ImageOptions {
 #[non_exhaustive]
 pub struct ImageRequest {
     /// Generation or editing instructions.
-    pub prompt: String,
+    prompt: String,
+    /// Reference images in prompt order. Rath never downloads them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    references: Vec<ImageData>,
+    /// Source and equal-size binary mask for region-guided editing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    masked_edit: Option<MaskedEdit>,
+    /// Portable output requirements for this call.
+    #[serde(default, skip_serializing_if = "ImageSettings::is_empty")]
+    settings: ImageSettings,
     /// Explicit provider-supported image size.
-    pub size: Option<String>,
+    size: Option<String>,
     /// Native settings; object-shaped defaults or request overrides.
-    pub provider_config: Option<serde_json::Value>,
+    provider_config: Option<serde_json::Value>,
+}
+
+/// Portable output requirements. Omitted controls leave the model default in effect.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageSettings {
+    /// Requested output geometry.
+    canvas: Option<Canvas>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    format: Option<ImageFormat>,
+}
+
+/// File encoding requested for each generated image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum ImageFormat {
+    /// Portable Network Graphics.
+    Png,
+    /// JPEG image.
+    Jpeg,
+    /// WebP image.
+    WebP,
+}
+
+impl ImageFormat {
+    pub(crate) fn mime_type(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::WebP => "image/webp",
+        }
+    }
+}
+
+/// The mask is a binary image the size of the source. White marks pixels to edit.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct MaskedEdit {
+    source: ImageData,
+    mask: ImageData,
+}
+
+impl ImageSettings {
+    /// Requests this many images in one generation. Zero is invalid.
+    pub fn with_count(mut self, count: u32) -> Self {
+        self.count = Some(count);
+        self
+    }
+    /// Returns the explicitly requested number of images.
+    pub fn count(&self) -> Option<u32> {
+        self.count
+    }
+    /// Requests an output file encoding.
+    pub fn with_format(mut self, format: ImageFormat) -> Self {
+        self.format = Some(format);
+        self
+    }
+    /// Returns the requested file encoding.
+    pub fn format(&self) -> Option<ImageFormat> {
+        self.format
+    }
+    /// Requests output geometry for the selected model to validate.
+    pub fn with_canvas(mut self, canvas: Canvas) -> Self {
+        self.canvas = Some(canvas);
+        self
+    }
+
+    /// Returns the requested geometry, or `None` for the model default.
+    pub fn canvas(&self) -> Option<Canvas> {
+        self.canvas
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.canvas.is_none() && self.count.is_none() && self.format.is_none()
+    }
+}
+
+/// Requested output geometry. Exact dimensions are never rounded to a preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Canvas {
+    /// Requested width-to-height ratio with model-selected resolution.
+    AspectRatio {
+        /// Positive horizontal proportion.
+        width: u32,
+        /// Positive vertical proportion.
+        height: u32,
+    },
+    /// Output dimensions in pixels. Both dimensions must be positive.
+    Exact {
+        /// Width in pixels.
+        width: u32,
+        /// Height in pixels.
+        height: u32,
+    },
+}
+
+impl Canvas {
+    /// Requests a width-to-height ratio. Equivalent fractions select the same provider setting.
+    pub const fn aspect_ratio(width: u32, height: u32) -> Self {
+        Self::AspectRatio { width, height }
+    }
+
+    /// Selects the provider's spelling for an equivalent aspect ratio.
+    pub(crate) fn ratio_label(self, labels: &[&'static str]) -> Option<&'static str> {
+        let Self::AspectRatio { width, height } = self else {
+            return None;
+        };
+        labels.iter().copied().find(|label| {
+            let Some((w, h)) = label.split_once(':') else {
+                return false;
+            };
+            match (w.parse::<u32>(), h.parse::<u32>()) {
+                (Ok(w), Ok(h)) => {
+                    u64::from(width) * u64::from(h) == u64::from(height) * u64::from(w)
+                }
+                _ => false,
+            }
+        })
+    }
+    /// Requests exact pixel dimensions, checked against the bound model before generation.
+    pub const fn exact(width: u32, height: u32) -> Self {
+        Self::Exact { width, height }
+    }
 }
 
 /// Image returned by a provider.
@@ -51,6 +186,50 @@ pub enum ImageData {
     },
 }
 
+impl ImageData {
+    /// Checks reference syntax without fetching the image or exposing its URL or contents.
+    pub(crate) fn validate_reference(&self) -> Result<(), RathError> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let valid = match self {
+            Self::Url { url } => {
+                url.trim() == url
+                    && reqwest::Url::parse(url).is_ok_and(|parsed| {
+                        matches!(parsed.scheme(), "http" | "https")
+                            && parsed.host_str().is_some()
+                            && parsed.username().is_empty()
+                            && parsed.password().is_none()
+                            && parsed.fragment().is_none()
+                    })
+            }
+            Self::Base64 { mime_type, data } => {
+                mime_type.strip_prefix("image/").is_some_and(|subtype| {
+                    !subtype.is_empty()
+                        && subtype
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&b))
+                }) && !data.is_empty()
+                    && STANDARD.decode(data).is_ok()
+            }
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err(RathError::new(
+                crate::ErrorKind::Validation,
+                "image references require an HTTP(S) URL without credentials or fragment, or MIME-labelled base64 image data",
+            ))
+        }
+    }
+
+    /// Copies a previously validated reference into its HTTP request representation.
+    pub(crate) fn reference_uri(&self) -> String {
+        match self {
+            Self::Url { url } => url.clone(),
+            Self::Base64 { mime_type, data } => format!("data:{mime_type};base64,{data}"),
+        }
+    }
+}
+
 /// Image generation or editing response.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[non_exhaustive]
@@ -59,6 +238,16 @@ pub struct ImageResponse {
     pub images: Vec<ImageData>,
     /// Native response evidence, potentially containing private data.
     pub raw_metadata: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider: Option<crate::Provider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) usage: Option<crate::TokenUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_cost: Option<crate::ProviderCost>,
 }
 
 use super::ImageClient;
@@ -72,14 +261,62 @@ impl ImageOptions {
 }
 
 impl ImageRequest {
+    /// Replaces the source image and its same-size binary mask. White marks the edit region.
+    pub fn with_masked_edit(mut self, source: ImageData, mask: ImageData) -> Self {
+        self.masked_edit = Some(MaskedEdit { source, mask });
+        self
+    }
+
+    /// Borrows the edit source and mask, in that order. References remain separate.
+    pub fn masked_edit(&self) -> Option<(&ImageData, &ImageData)> {
+        self.masked_edit
+            .as_ref()
+            .map(|edit| (&edit.source, &edit.mask))
+    }
     /// Constructs required values; optional controls start unset.
     pub fn new(prompt: String) -> Self {
         Self {
             prompt,
-            size: None,
-            provider_config: None,
+            ..Self::default()
         }
     }
+    /// Borrows the generation or editing instructions.
+    pub fn prompt(&self) -> &str {
+        &self.prompt
+    }
+
+    /// Replaces all reference images, preserving their supplied order.
+    pub fn with_references(mut self, references: impl Into<Vec<ImageData>>) -> Self {
+        self.references = references.into();
+        self
+    }
+
+    /// Borrows the reference images in prompt order.
+    pub fn references(&self) -> &[ImageData] {
+        &self.references
+    }
+
+    /// Replaces the portable output settings for this request.
+    pub fn with_settings(mut self, settings: ImageSettings) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    /// Borrows the portable output settings.
+    pub fn settings(&self) -> &ImageSettings {
+        &self.settings
+    }
+
+    /// Borrows the optional provider-specific size label.
+    pub fn size(&self) -> Option<&str> {
+        self.size.as_deref()
+    }
+
+    /// Borrows this request's native configuration overrides.
+    pub fn provider_config(&self) -> Option<&Value> {
+        self.provider_config.as_ref()
+    }
+
     /// Sets `size` for this value.
     pub fn with_size(mut self, value: String) -> Self {
         self.size = Some(value);
@@ -93,10 +330,42 @@ impl ImageRequest {
 }
 
 impl ImageResponse {
+    /// Verify the output count and any inline MIME types while HTTP adapters still own wire evidence.
+    pub(crate) fn checked(self, settings: &ImageSettings) -> Result<Self, RathError> {
+        let message = if let Some(count) = settings.count()
+            && self.images.len() != count as usize
+        {
+            format!("requested {count} images, received {}", self.images.len())
+        } else if let Some(format) = settings.format()
+            && self.images.iter().any(|image| matches!(image, ImageData::Base64 { mime_type, .. } if !mime_type.eq_ignore_ascii_case(format.mime_type())))
+        {
+            format!("inline image does not have the requested {} encoding", format.mime_type())
+        } else {
+            return Ok(self);
+        };
+
+        let mut error = RathError::new(crate::ErrorKind::InvalidResponse, message);
+        if let Some(provider) = self.provider {
+            error = error.with_context(provider, "image generation");
+        }
+        if let Some(id) = self.provider_request_id {
+            error = error.with_request_id(&id, &[]);
+        }
+        if let Some(body) = self.raw_metadata {
+            error = error.with_response(&body);
+        }
+        Err(error)
+    }
+
     /// Constructs required values; optional controls start unset.
     pub fn new(images: Vec<ImageData>) -> Self {
         Self {
             images,
+            provider: None,
+            provider_model: None,
+            usage: None,
+            provider_request_id: None,
+            provider_cost: None,
             raw_metadata: None,
         }
     }

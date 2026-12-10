@@ -375,3 +375,23 @@ fn lip_sync_serialization() {
     let roundtrip: VideoRequest = serde_json::from_value(raw.clone()).unwrap();
     assert_eq!(serde_json::to_value(roundtrip).unwrap(), raw);
 }
+
+/// Each frame route encodes whole seconds and boundary images with its documented field names.
+#[test]
+fn portable_frame_controls_use_route_specific_wire_types() {
+    use crate::video::VideoSettings;
+    for (model, wire_duration, key) in [
+        (KLING_I2V, json!("8"), "start_image_url"),
+        (VEO_START, json!("8s"), "image_url"),
+        (LTX, json!(8), "image_url"),
+        (H3, json!(8), "image_url"),
+        (SEED_FRAMES, json!("8"), "image_url"),
+    ] {
+        let req = i2v().with_settings(VideoSettings::default().with_duration_seconds(8));
+        let fields = payload(model, &Some(json!({"seed":37})), &req).unwrap();
+        assert_eq!(fields["duration"], wire_duration, "{model}");
+        assert_eq!(fields[key], "https://assets.example/start.png", "{model}");
+        assert_eq!(fields["seed"], 37);
+        assert!(!fields.contains_key("end_image_url"));
+    }
+}

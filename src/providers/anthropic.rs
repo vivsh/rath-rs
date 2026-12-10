@@ -161,7 +161,7 @@ impl LlmBackend for AnthropicClient {
             !self.options.tools.is_empty() && self.options.tool_choice != ToolChoice::Disabled;
         let wants_json_output = self.options.wants_json_output();
         let payload = build_payload(&self.model, &self.options, messages, tools_enabled);
-        crate::core::error::http::mapped(
+        crate::core::error::http::mapped_generation(
             crate::provider_call::without_redirects(
                 self.http
                     .post(messages_endpoint(&self.base_url))

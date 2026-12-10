@@ -3,6 +3,10 @@ use crate::{JobReceipt, JobStatus, Submission};
 use std::{future::Future, pin::Pin};
 /// Model-bound provider operations with borrowing, Send futures.
 pub trait VoiceDesignBackend: Send + Sync {
+    /// Checks provider-specific design constraints without performing I/O.
+    fn validate(&self, _request: &VoiceDesignRequest) -> Result<(), RathError> {
+        Ok(())
+    }
     /// Whether submissions honor the request's completion webhook URL. Opt in only when supported.
     fn supports_webhook_url(&self) -> bool {
         false
@@ -67,6 +71,7 @@ pub trait VoiceDesignBackend: Send + Sync {
 }
 type ErasedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 trait ErasedVoiceDesignBackend: Send + Sync {
+    fn validate(&self, request: &VoiceDesignRequest) -> Result<(), RathError>;
     fn supports_webhook_url(&self) -> bool;
     fn submit<'a>(
         &'a self,
@@ -87,6 +92,12 @@ trait ErasedVoiceDesignBackend: Send + Sync {
     ) -> ErasedFuture<'a, Result<Voice, RathError>>;
 }
 impl<B: VoiceDesignBackend> ErasedVoiceDesignBackend for B {
+    fn validate(&self, request: &VoiceDesignRequest) -> Result<(), RathError> {
+        if let Some(url) = &request.webhook_url {
+            crate::jobs::check_webhook_url(url, VoiceDesignBackend::supports_webhook_url(self))?;
+        }
+        VoiceDesignBackend::validate(self, request)
+    }
     fn supports_webhook_url(&self) -> bool {
         VoiceDesignBackend::supports_webhook_url(self)
     }
@@ -95,10 +106,7 @@ impl<B: VoiceDesignBackend> ErasedVoiceDesignBackend for B {
         request: &'a VoiceDesignRequest,
         headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<Submission<VoiceDesignResponse>, RathError>> {
-        if let Some(url) = &request.webhook_url
-            && let Err(error) =
-                crate::jobs::check_webhook_url(url, VoiceDesignBackend::supports_webhook_url(self))
-        {
+        if let Err(error) = ErasedVoiceDesignBackend::validate(self, request) {
             return Box::pin(async move { Err(error) });
         }
         match headers {
@@ -149,6 +157,11 @@ pub struct VoiceDesignClient {
     inner: Box<dyn ErasedVoiceDesignBackend>,
 }
 impl VoiceDesignClient {
+    /// Checks the model's request and callback requirements locally. Submission performs the same checks.
+    pub fn validate(&self, request: &VoiceDesignRequest) -> Result<(), RathError> {
+        self.inner.validate(request)
+    }
+
     /// Prepares a one-use call. Invalid, duplicate and transport-managed headers are rejected.
     pub fn with_provider_header(
         &self,
@@ -229,6 +242,10 @@ impl<'a> crate::ProviderCall<'a, VoiceDesignClient> {
     }
 }
 impl VoiceDesignBackend for VoiceDesignClient {
+    fn validate(&self, request: &VoiceDesignRequest) -> Result<(), RathError> {
+        VoiceDesignClient::validate(self, request)
+    }
+
     fn supports_webhook_url(&self) -> bool {
         self.inner.supports_webhook_url()
     }

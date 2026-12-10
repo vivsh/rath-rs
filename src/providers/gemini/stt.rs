@@ -23,6 +23,16 @@ pub(crate) fn new_stt_client(url: &ModelUrl, options: SttOptions) -> Result<SttC
 }
 
 impl SttBackend for GeminiSttBackend {
+    fn validate(&self, request: &SttRequest) -> Result<(), RathError> {
+        validate_input(&self.options, request)
+            .map(drop)
+            .map_err(|error| {
+                error
+                    .with_context(Provider::Gemini, "speech-to-text")
+                    .sanitized(&[self.url.api_key.as_deref().unwrap_or_default()])
+            })
+    }
+
     async fn submit(
         &self,
         request: &SttRequest,
@@ -39,7 +49,7 @@ impl SttBackend for GeminiSttBackend {
             e.with_context(Provider::Gemini, "speech-to-text")
                 .sanitized(&[key])
         })?;
-        http::mapped(
+        http::mapped_generation(
             crate::provider_call::attach(
                 self.http
                     .post(media::endpoint(&self.url))
@@ -59,6 +69,24 @@ impl SttBackend for GeminiSttBackend {
 
 /// Uses inline audio only and caps the encoded request below the documented 20 MB boundary.
 fn payload(options: &SttOptions, request: &SttRequest) -> Result<Value, RathError> {
+    let mime = validate_input(options, request)?;
+    Ok(json!({
+        "contents":[{"role":"user", "parts":[
+            {"text":"Transcribe the speech in this audio verbatim in its original language. Return only the transcript, without commentary, translation, timestamps, speaker labels or Markdown."},
+            {"inlineData":{"mimeType":mime, "data":STANDARD.encode(&request.data)}}
+        ]}],
+        "generationConfig":{"responseModalities":["TEXT"]}
+    }))
+}
+
+/// Checks Gemini's text-only contract without allocating encoded audio in preflight.
+fn validate_input(options: &SttOptions, request: &SttRequest) -> Result<String, RathError> {
+    if request.settings().language().is_some() {
+        return Err(RathError::unsupported(
+            Provider::Gemini,
+            "portable transcription input language",
+        ));
+    }
     media::config(
         options.provider_config.as_ref(),
         request.provider_config.as_ref(),
@@ -75,13 +103,7 @@ fn payload(options: &SttOptions, request: &SttRequest) -> Result<Value, RathErro
             "Gemini inline transcription supports at most 14,000,000 audio bytes; Files API uploads are not supported",
         ));
     }
-    Ok(json!({
-        "contents":[{"role":"user", "parts":[
-            {"text":"Transcribe the speech in this audio verbatim in its original language. Return only the transcript, without commentary, translation, timestamps, speaker labels or Markdown."},
-            {"inlineData":{"mimeType":mime, "data":STANDARD.encode(&request.data)}}
-        ]}],
-        "generationConfig":{"responseModalities":["TEXT"]}
-    }))
+    Ok(mime)
 }
 
 /// Canonicalizes encoded-file MIME aliases and browser codec parameters without guessing bytes.
@@ -166,7 +188,10 @@ fn decode(raw: Value) -> Result<SttResponse, RathError> {
             &raw,
         ));
     }
-    Ok(SttResponse::new(text).with_raw_metadata(raw))
+    let mut output = SttResponse::new(text).with_provider(crate::Provider::Gemini);
+    output.provider_model = raw["modelVersion"].as_str().map(str::to_owned);
+    output.usage = media::token_usage(&raw)?;
+    Ok(output.with_raw_metadata(raw))
 }
 
 #[cfg(test)]

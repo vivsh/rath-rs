@@ -59,6 +59,8 @@ pub struct EmbedResponse {
     pub provider_model: Option<String>,
     /// Original response, potentially containing private data.
     pub raw_metadata: Option<Value>,
+    pub(crate) provider_request_id: Option<String>,
+    pub(crate) provider_cost: Option<crate::ProviderCost>,
 }
 
 impl EmbedRequest {
@@ -82,6 +84,8 @@ impl EmbedResponse {
             provider,
             usage: None,
             provider_model: None,
+            provider_request_id: None,
+            provider_cost: None,
             raw_metadata: None,
         }
     }

@@ -1,12 +1,12 @@
 //! OpenRouter's normalized typed video requests and native escape hatch.
 
 use crate::images::ImageData;
-use crate::video::{VideoInput, VideoRequest};
+use crate::video::{VideoData, VideoInput, VideoReference, VideoRequest};
 use crate::{ErrorKind, Provider, RathError};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
-fn invalid(message: &str) -> RathError {
+pub(super) fn invalid(message: &str) -> RathError {
     RathError::new(ErrorKind::Validation, message)
 }
 
@@ -23,8 +23,8 @@ pub(super) fn validate_config(config: Option<&Value>) -> Result<(), RathError> {
 }
 
 /// Merges native controls while keeping model, callback and typed media bound by Rath.
-pub(super) fn payload(
-    model: &str,
+pub(super) fn prepare(
+    contract: &str,
     defaults: Option<&Value>,
     request: &VideoRequest,
 ) -> Result<Value, RathError> {
@@ -33,37 +33,62 @@ pub(super) fn payload(
         request.provider_config.clone().unwrap_or_else(|| json!({})),
         defaults,
     );
+    super::settings::apply(contract, request, &mut payload)?;
+    if let VideoInput::Native { payload: native } = request.input() {
+        if !request.prompt.is_empty() {
+            return Err(invalid(
+                "Native video input requires an empty top-level prompt",
+            ));
+        }
+        if !native.is_object() {
+            return Err(invalid("Native video payload must be an object"));
+        }
+        validate_config(Some(native))?;
+    } else {
+        if request.prompt().trim().is_empty() {
+            return Err(invalid("typed video requires a nonblank prompt"));
+        }
+        if [
+            "frame_images",
+            "input_references",
+            "task",
+            "previous_job_id",
+        ]
+        .iter()
+        .any(|key| payload.get(key).is_some())
+        {
+            return Err(invalid(
+                "native media or task fields require Native video input",
+            ));
+        }
+    }
+    Ok(payload)
+}
+
+/// Encodes typed inputs on the target model after applying its selected compatibility contract.
+pub(super) fn payload(
+    model: &str,
+    contract: &str,
+    defaults: Option<&Value>,
+    request: &VideoRequest,
+) -> Result<Value, RathError> {
+    let mut payload = prepare(contract, defaults, request)?;
     match &request.input {
         VideoInput::Native { payload: native } => {
-            if !request.prompt.is_empty() {
-                return Err(invalid(
-                    "Native video input requires an empty top-level prompt",
-                ));
-            }
-            if !native.is_object() {
-                return Err(invalid("Native video payload must be an object"));
-            }
-            validate_config(Some(native))?;
             payload = crate::llm::native_defaults(native.clone(), Some(&payload));
         }
-        VideoInput::TextToVideo | VideoInput::ImageToVideo { .. } => {
-            if request.prompt.trim().is_empty() {
-                return Err(invalid("typed video requires a nonblank prompt"));
-            }
-            if [
-                "frame_images",
-                "input_references",
-                "task",
-                "previous_job_id",
-            ]
-            .iter()
-            .any(|key| payload.get(key).is_some())
-            {
-                return Err(invalid(
-                    "native media or task fields require Native video input",
-                ));
-            }
+        VideoInput::TextToVideo
+        | VideoInput::ImageToVideo { .. }
+        | VideoInput::ReferenceToVideo { .. } => {
             payload["prompt"] = json!(request.prompt);
+            if let VideoInput::ReferenceToVideo { references } = request.input() {
+                let assets = references
+                    .iter()
+                    .map(reference)
+                    .collect::<Result<Vec<_>, _>>()?;
+                payload["input_references"] = json!(assets);
+                payload["task"] = json!("generate");
+            }
             if let VideoInput::ImageToVideo {
                 start_image,
                 end_image,
@@ -93,6 +118,29 @@ pub(super) fn payload(
 
 /// Converts typed image data into a documented first- or last-frame reference.
 fn frame(image: &ImageData, role: &str) -> Result<Value, RathError> {
+    Ok(json!({"type":"image_url","image_url":{"url":image_location(image)?},"frame_type":role}))
+}
+
+/// Keeps visual references in caller order and never substitutes a frame or edit source.
+fn reference(asset: &VideoReference) -> Result<Value, RathError> {
+    match asset {
+        VideoReference::Image(image) => {
+            Ok(json!({"type":"image_url","image_url":{"url":image_location(image)?}}))
+        }
+        VideoReference::Video(VideoData::Url { url }) => {
+            crate::jobs::webhook_url(url)
+                .map_err(|_| invalid("video guidance requires an absolute HTTPS URL"))?;
+            Ok(json!({"type":"video_url","video_url":{"url":url}}))
+        }
+        _ => Err(RathError::unsupported(
+            Provider::OpenRouter,
+            "inline video reference",
+        )),
+    }
+}
+
+/// Encodes a validated frame or image reference without fetching it.
+fn image_location(image: &ImageData) -> Result<String, RathError> {
     let location = match image {
         ImageData::Url { url } => {
             crate::jobs::webhook_url(url).map_err(|_| invalid(
@@ -115,5 +163,5 @@ fn frame(image: &ImageData, role: &str) -> Result<Value, RathError> {
             format!("data:{mime_type};base64,{data}")
         }
     };
-    Ok(json!({"type":"image_url","image_url":{"url":location},"frame_type":role}))
+    Ok(location)
 }

@@ -30,3 +30,36 @@ async fn injected_music_backend() {
         JobStatus::Running { .. }
     ));
 }
+
+/// Existing custom backends accept legacy requests and reject unimplemented portable settings before dispatch.
+#[tokio::test]
+async fn portable_controls_require_custom_backend_support() {
+    let client = MusicClient::from_backend(Fake);
+    let request = MusicRequest::new("rain".into()).with_instrumental(true);
+    client.validate(&request).unwrap();
+    let request = request
+        .with_settings(MusicSettings::default().with_duration(MusicDuration::TargetSeconds(12.0)));
+    assert_eq!(
+        client.validate(&request).unwrap_err().kind(),
+        crate::ErrorKind::UnsupportedCapability
+    );
+    assert_eq!(
+        client.submit(&request).await.unwrap_err().kind(),
+        crate::ErrorKind::UnsupportedCapability
+    );
+}
+
+/// Nonfinite durations cannot turn into a different setting when saved and restored.
+#[test]
+fn duration_serialization_rejects_nonfinite_seconds() {
+    for seconds in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let request = MusicRequest::new("score".into()).with_settings(
+            MusicSettings::default().with_duration(MusicDuration::TargetSeconds(seconds)),
+        );
+        assert!(serde_json::to_value(&request).is_err());
+        assert_eq!(
+            request.validate_settings().unwrap_err().kind(),
+            crate::ErrorKind::Validation
+        );
+    }
+}

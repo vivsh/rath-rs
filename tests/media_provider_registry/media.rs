@@ -56,7 +56,7 @@ impl ImageBackend for Client {
                 url: "https://example.test/image.png".into(),
             }]);
             value.raw_metadata = Some(
-                json!({"model":self.url.model(),"config":self.config,"prompt":request.prompt}),
+                json!({"model":self.url.model(),"config":self.config,"prompt":request.prompt()}),
             );
             value
         })
@@ -144,11 +144,7 @@ async fn image_and_stt_extensions_preserve_options() {
         .unwrap();
     drop(registry);
     let result = image
-        .generate_image(&{
-            let mut value = ImageRequest::default();
-            value.prompt = "hello".into();
-            value
-        })
+        .generate_image(&ImageRequest::new("hello".into()))
         .await
         .unwrap();
     assert_eq!(
@@ -207,14 +203,19 @@ async fn voice_extensions_keep_preview_and_identity_contracts() {
         .await
         .unwrap_err();
     assert_eq!(error.kind(), rath::ErrorKind::UnsupportedCapability);
-    let voice = clone
-        .finish_clone(&{
-            let mut value = VoiceCloneRequest::default();
-            value.samples = vec![result.previews[0].sample.clone()];
-            value
-        })
-        .await
-        .unwrap();
+    let request = VoiceCloneRequest::new(vec![result.previews[0].sample.clone()]);
+    clone.validate(&request).unwrap();
+    let voice = clone.finish_clone(&request).await.unwrap();
+    let unsupported =
+        request.with_settings(VoiceCloneSettings::default().with_noise_reduction(false));
+    assert_eq!(
+        clone.validate(&unsupported).unwrap_err().kind(),
+        rath::ErrorKind::UnsupportedCapability
+    );
+    assert_eq!(
+        clone.submit(&unsupported).await.unwrap_err().kind(),
+        rath::ErrorKind::UnsupportedCapability
+    );
     voice.validate("acme").unwrap();
     assert!(matches!(voice.data, VoiceData::ReferenceAudio { samples } if samples.len()==1));
 }

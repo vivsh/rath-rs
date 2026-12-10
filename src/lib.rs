@@ -45,11 +45,17 @@ pub mod fal {
 }
 pub mod images;
 pub mod llm;
+/// Single-step native still-image processing and FFmpeg-backed audio and video processing.
+#[cfg(feature = "local-media")]
+pub mod local;
 mod providers;
 pub mod registry;
 pub mod video;
 
-pub use core::{ErrorBody, ErrorKind, ModelUrl, Provider, RathError, TokenUsage};
+pub use core::{
+    ErrorBody, ErrorKind, GenerationMetadata, ModelUrl, Provider, ProviderCost, RathError,
+    TokenUsage,
+};
 
 pub mod jobs;
 pub use jobs::{JobOperation, JobReceipt, JobStatus, Submission};

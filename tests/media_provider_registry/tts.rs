@@ -30,7 +30,7 @@ impl TtsBackend for SpeechClient {
         let response = self
             .http
             .post(self.url.base_url().unwrap())
-            .json(&json!({"model":self.url.model(),"input":request.input}))
+            .json(&json!({"model":self.url.model(),"input":request.input()}))
             .send()
             .await
             .map_err(|e| RathError::from_error(ErrorKind::Transport, &e, &secrets))?;
@@ -86,11 +86,7 @@ async fn external_tts_executes_after_registry_is_dropped() {
     assert!(requests.try_recv().is_err());
     drop(registry);
     let response = client
-        .finish_speech(&{
-            let mut value = TtsRequest::default();
-            value.input = "hello".into();
-            value
-        })
+        .finish_speech(&TtsRequest::new("hello".into()))
         .await
         .unwrap();
     assert_eq!(response.data, [1, 2, 3]);
@@ -157,3 +153,30 @@ async fn unsupported_constructor_is_informative() {
 }
 
 use crate::media_jobs::SpeechFixture as _;
+
+/// A third-party backend automatically rejects portable controls until it implements their contract.
+#[tokio::test]
+async fn external_tts_requires_portable_settings_support() {
+    use rath::audio::tts::TtsSettings;
+    let (base, requests) = serve(200, "{}");
+    let client = ProviderRegistry::new()
+        .register("acme", SpeechProvider)
+        .unwrap()
+        .tts(
+            &format!("acme:///speech?base_url={base}"),
+            TtsOptions::default(),
+        )
+        .await
+        .unwrap();
+    let request =
+        TtsRequest::new("Hello".into()).with_settings(TtsSettings::default().with_speed(1.0));
+    assert_eq!(
+        client.validate(&request).unwrap_err().kind(),
+        ErrorKind::UnsupportedCapability
+    );
+    assert_eq!(
+        client.submit(&request).await.unwrap_err().kind(),
+        ErrorKind::UnsupportedCapability
+    );
+    assert!(requests.try_recv().is_err());
+}

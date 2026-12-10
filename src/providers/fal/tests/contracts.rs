@@ -20,12 +20,9 @@ fn builds_fal_endpoint() {
 #[test]
 fn builds_image_payload() {
     let options = Some(json!({"num_images": 2, "guidance_scale": 3.5}));
-    let request = ImageRequest {
-        prompt: "a brass astrolabe".to_string(),
-        size: Some("landscape_4_3".to_string()),
-        provider_config: Some(json!({"num_images": 1})),
-        ..ImageRequest::default()
-    };
+    let request = ImageRequest::new("a brass astrolabe".into())
+        .with_size("landscape_4_3".into())
+        .with_provider_config(json!({"num_images": 1}));
     let payload = image_payload("fal-ai/flux/schnell", &options, &request);
     assert_eq!(payload["prompt"], "a brass astrolabe");
     assert_eq!(payload["image_size"], "landscape_4_3");

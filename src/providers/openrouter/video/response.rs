@@ -164,7 +164,12 @@ pub(super) fn completed(
         .into_iter()
         .map(|url| VideoData::Url { url })
         .collect();
-    let mut output = VideoResponse::new(videos);
+    let mut output = VideoResponse::new(videos).with_provider(Provider::OpenRouter);
+    output.usage = super::super::reported_tokens(data)?;
+    output.provider_model = data["model"]
+        .as_str()
+        .filter(|model| !contains_secret(model, secrets))
+        .map(str::to_owned);
     output.raw_metadata = metadata(envelope, secrets);
     Ok(output)
 }

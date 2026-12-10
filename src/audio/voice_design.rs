@@ -58,6 +58,16 @@ pub struct VoiceDesignResponse {
     pub previews: Vec<VoicePreview>,
     /// Original provider output; may contain private text and audio.
     pub raw_metadata: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider: Option<crate::Provider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) usage: Option<crate::TokenUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_cost: Option<crate::ProviderCost>,
 }
 
 /// Voice design capability, independent of cloning and speech synthesis.
@@ -122,6 +132,11 @@ impl VoiceDesignResponse {
     pub fn new(previews: Vec<VoicePreview>) -> Self {
         Self {
             previews,
+            provider: None,
+            provider_model: None,
+            usage: None,
+            provider_request_id: None,
+            provider_cost: None,
             raw_metadata: None,
         }
     }

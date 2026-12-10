@@ -16,6 +16,13 @@ const KOKORO: &str = "fal-ai/kokoro/american-english";
 const ELEVENLABS: &str = "fal-ai/elevenlabs/tts/turbo-v2.5";
 const ELEVENLABS_V3: &str = "fal-ai/elevenlabs/tts/eleven-v3";
 pub(super) const MINIMAX_SPEECH: &str = "fal-ai/minimax/speech-2.8-hd";
+pub(super) const MINIMAX_TURBO: &str = "fal-ai/minimax/speech-2.8-turbo";
+pub(super) const CHATTERBOX: &str = "fal-ai/chatterbox/text-to-speech";
+pub(super) const CHATTERBOX_TURBO: &str = "fal-ai/chatterbox/text-to-speech/turbo";
+pub(super) const F5_TTS: &str = "fal-ai/f5-tts";
+pub(super) const GEMINI_SPEECH: &str = "google/gemini-3.8-flash-tts";
+pub(super) const GEMINI_LITE: &str = "google/gemini-3.8-flash-lite-tts";
+pub(super) const SEED_AUDIO: &str = "bytedance/seed-audio-1.5/text-to-audio";
 const WIZPER: &str = "fal-ai/wizper";
 const SCRIBE: &str = "fal-ai/elevenlabs/speech-to-text/scribe-v2";
 
@@ -67,6 +74,9 @@ pub(super) fn audio_client(url: &ModelUrl, config: Option<Value>) -> Result<FalC
 }
 
 impl TtsBackend for FalClient {
+    fn validate(&self, request: &TtsRequest) -> Result<(), RathError> {
+        prepare_tts(self.contract_model(), &self.provider_config, request).map(drop)
+    }
     fn supports_webhook_url(&self) -> bool {
         true
     }
@@ -99,23 +109,28 @@ impl TtsBackend for FalClient {
         headers: &::http::HeaderMap,
     ) -> Result<JobStatus<TtsResponse>, RathError> {
         queue::poll(self, headers, job, &JobOperation::Speech, |raw| {
-            audio_url(&raw)?;
+            speech_audio(self.contract_model(), &raw)?;
             Ok(raw)
         })
         .await?
         .finish(|raw| async move {
             let (mime_type, data) = download(self, &raw).await?;
-            Ok(TtsResponse {
-                mime_type,
-                data,
-                raw_metadata: Some(raw),
-            })
+            Ok(TtsResponse::new(mime_type, data)
+                .with_provider(crate::Provider::Fal)
+                .with_provider_request_id(&job.id)
+                .with_raw_metadata(raw))
         })
         .await
     }
 }
 
 impl SttBackend for FalClient {
+    fn validate(&self, request: &SttRequest) -> Result<(), RathError> {
+        stt_input_mime(request)?;
+        stt_language(self.contract_model(), &self.provider_config, request)?;
+        Ok(())
+    }
+
     fn supports_webhook_url(&self) -> bool {
         true
     }
@@ -152,10 +167,10 @@ impl SttBackend for FalClient {
                 .as_str()
                 .ok_or_else(|| RathError::invalid("missing text (transcript decoding)", &raw))?
                 .to_owned();
-            Ok(SttResponse {
-                text,
-                raw_metadata: Some(raw),
-            })
+            Ok(SttResponse::new(text)
+                .with_provider(crate::Provider::Fal)
+                .with_provider_request_id(&job.id)
+                .with_raw_metadata(raw))
         })
         .await
     }
@@ -163,6 +178,19 @@ impl SttBackend for FalClient {
 
 /// Builds a verified endpoint payload; typed fields override provider configuration.
 fn tts_payload(
+    model: &str,
+    config: &Option<Value>,
+    request: &TtsRequest,
+) -> Result<Map<String, Value>, RathError> {
+    let mut payload = prepare_tts(model, config, request)?;
+    if let Some(voice) = request.voice() {
+        super::voice::encode_speech_media(model, voice, &mut payload);
+    }
+    Ok(payload)
+}
+
+/// Validates synthesis input and native overrides without encoding potentially large voice samples.
+fn prepare_tts(
     model: &str,
     config: &Option<Value>,
     request: &TtsRequest,
@@ -179,23 +207,96 @@ fn tts_payload(
     if request.format.is_some() {
         return Err(RathError::new(
             crate::core::ErrorKind::Validation,
-            "this Fal endpoint does not support selecting an audio format",
+            "legacy Fal format selector is unsupported; use portable settings on a compatible model",
         ));
     }
     let mut payload = merged_config(config, &request.provider_config);
     payload.insert(input_field.into(), Value::String(request.input.clone()));
-    if model == MINIMAX_SPEECH {
+    if matches!(model, MINIMAX_SPEECH | MINIMAX_TURBO) {
         payload.insert("output_format".into(), Value::String("url".into()));
     }
+    if matches!(model, GEMINI_SPEECH | GEMINI_LITE)
+        && ["speakers", "turns"]
+            .iter()
+            .any(|key| payload.get(*key).is_some_and(|value| !value.is_null()))
+    {
+        return Err(RathError::new(
+            ErrorKind::Validation,
+            "single-speaker Gemini TTS cannot send dialogue fields",
+        ));
+    }
+    apply_tts_settings(model, config.as_ref(), request, &mut payload)?;
     super::voice::condition(model, request, &mut payload)?;
     Ok(payload)
+}
+
+/// Maps verified portable controls into the provider payload while preserving native siblings.
+fn apply_tts_settings(
+    model: &str,
+    defaults: Option<&Value>,
+    request: &TtsRequest,
+    payload: &mut Map<String, Value>,
+) -> Result<(), RathError> {
+    use crate::audio::tts::TtsFormat;
+    let settings = request.settings();
+    let minimax = matches!(model, MINIMAX_SPEECH | MINIMAX_TURBO);
+    if settings.language().is_some() && model == super::voice::SPEECH {
+        request.check_native(defaults, "/language")?;
+    }
+    if let Some(speed) = settings.speed() {
+        let range = match model {
+            MINIMAX_SPEECH | MINIMAX_TURBO | SEED_AUDIO => 0.5..=2.0,
+            KOKORO => 0.1..=5.0,
+            ELEVENLABS => 0.7..=1.2,
+            _ => return Err(unsupported("portable speech speed")),
+        };
+        if !range.contains(&speed) {
+            return Err(unsupported("requested speech speed"));
+        }
+        if minimax {
+            request.check_native(defaults, "/voice_setting/speed")?;
+            super::super::speech::set_field(payload, "voice_setting", "speed", Value::from(speed))?;
+        } else {
+            request.check_native(defaults, "/speed")?;
+            payload.insert("speed".into(), Value::from(speed));
+        }
+    }
+    if let Some(format) = settings.format() {
+        match (model, format) {
+            (MINIMAX_SPEECH | MINIMAX_TURBO, TtsFormat::Mp3 | TtsFormat::Flac) => {
+                request.check_native(defaults, "/audio_setting/format")?;
+                super::super::speech::set_field(
+                    payload,
+                    "audio_setting",
+                    "format",
+                    Value::from(format.as_str()),
+                )?;
+            }
+            (SEED_AUDIO, TtsFormat::Mp3 | TtsFormat::Wav) | (ELEVENLABS_V3, TtsFormat::Mp3) => {
+                request.check_native(defaults, "/output_format")?;
+                let preset = if model == ELEVENLABS_V3 {
+                    "mp3_44100_128"
+                } else {
+                    format.as_str()
+                };
+                payload.insert("output_format".into(), Value::from(preset));
+            }
+            _ => return Err(unsupported("portable speech encoding")),
+        }
+    }
+    Ok(())
 }
 
 /// Maps text only for endpoints with verified synthesis input/output contracts.
 fn tts_input_field(model: &str) -> Result<&'static str, RathError> {
     match model {
-        KOKORO | MINIMAX_SPEECH => Ok("prompt"),
-        ELEVENLABS | ELEVENLABS_V3 | super::voice::SPEECH => Ok("text"),
+        KOKORO | MINIMAX_SPEECH | MINIMAX_TURBO | GEMINI_SPEECH | GEMINI_LITE | SEED_AUDIO => {
+            Ok("prompt")
+        }
+        ELEVENLABS | ELEVENLABS_V3 | super::voice::SPEECH | CHATTERBOX | CHATTERBOX_TURBO => {
+            Ok("text")
+        }
+        F5_TTS => Ok("gen_text"),
         _ => Err(unsupported("text-to-speech")),
     }
 }
@@ -219,30 +320,63 @@ fn stt_payload(
     config: &Option<Value>,
     request: &SttRequest,
 ) -> Result<Map<String, Value>, RathError> {
+    let mime = stt_input_mime(request)?;
+    let language = stt_language(model, config, request)?;
+    let mut payload = merged_config(config, &request.provider_config);
+    if let Some((field, code)) = language {
+        payload.insert(field.into(), Value::String(code.into()));
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&request.data);
+    payload.insert(
+        "audio_url".into(),
+        Value::String(format!("data:{mime};base64,{encoded}")),
+    );
+    Ok(payload)
+}
+
+/// Checks native configuration and resolves the input-language field without encoding the recording.
+fn stt_language<'a>(
+    model: &str,
+    defaults: &Option<Value>,
+    request: &'a SttRequest,
+) -> Result<Option<(&'static str, &'a str)>, RathError> {
     validate_stt_model(model)?;
-    validate_config(config)?;
+    validate_config(defaults)?;
     validate_config(&request.provider_config)?;
+    let Some(language) = request.settings().language() else {
+        return Ok(None);
+    };
+    let (field, code) = if model == WIZPER {
+        (
+            "language",
+            crate::providers::transcription::whisper_language(language, Provider::Fal)?,
+        )
+    } else {
+        (
+            "language_code",
+            crate::providers::transcription::scribe_language(language)?,
+        )
+    };
+    request.check_language_field(defaults.as_ref(), field)?;
+    Ok(Some((field, code)))
+}
+
+/// Validates the audio input before encoding bytes or submitting a job.
+fn stt_input_mime(request: &SttRequest) -> Result<String, RathError> {
     if request.data.is_empty() {
         return Err(RathError::new(
             crate::core::ErrorKind::Validation,
             "Fal transcription audio must not be empty",
         ));
     }
-    let mime = audio_mime(&request.mime_type)
+    audio_mime(&request.mime_type)
         .filter(|_| !request.mime_type.contains(';'))
         .ok_or_else(|| {
             RathError::new(
                 crate::core::ErrorKind::Validation,
                 "Fal transcription requires an audio MIME type without parameters",
             )
-        })?;
-    let encoded = base64::engine::general_purpose::STANDARD.encode(&request.data);
-    let mut payload = merged_config(config, &request.provider_config);
-    payload.insert(
-        "audio_url".into(),
-        Value::String(format!("data:{mime};base64,{encoded}")),
-    );
-    Ok(payload)
+        })
 }
 
 /// Rejects non-object configuration rather than silently discarding it.
@@ -268,12 +402,32 @@ pub(super) fn audio_url(raw: &Value) -> Result<&str, RathError> {
         .ok_or_else(|| RathError::invalid("missing audio.url (audio URL)", raw))
 }
 
+/// Resolves endpoint-specific result envelopes and retains metadata for MIME validation.
+fn speech_audio<'a>(model: &str, raw: &'a Value) -> Result<(&'a str, &'a Value), RathError> {
+    let (field, allow_string) = match model {
+        F5_TTS => ("audio_url", false),
+        CHATTERBOX_TURBO => ("audio", true),
+        _ => return Ok((audio_url(raw)?, &raw["audio"])),
+    };
+    let audio = raw
+        .get(field)
+        .ok_or_else(|| RathError::invalid("missing audio result", raw))?;
+    let url = if allow_string && audio.is_string() {
+        audio.as_str()
+    } else {
+        audio.get("url").and_then(Value::as_str)
+    }
+    .ok_or_else(|| RathError::invalid("missing audio result URL", raw))?;
+    Ok((url, audio))
+}
+
 /// Downloads output without authorization headers and requires an identifiable audio MIME type.
 pub(super) async fn download(
     client: &FalClient,
     raw: &Value,
 ) -> Result<(String, Vec<u8>), RathError> {
-    let url = audio_url(raw).map_err(|error| error.sanitized(&[&client.api_key]))?;
+    let (url, audio) = speech_audio(client.contract_model(), raw)
+        .map_err(|error| error.sanitized(&[&client.api_key]))?;
     let response = http::send(
         client.http.get(
             queue::parse_url(url, "audio URL")
@@ -285,7 +439,7 @@ pub(super) async fn download(
     )
     .await?;
 
-    let mime_type = response_mime(&response, &raw["audio"]);
+    let mime_type = response_mime(&response, audio);
     let mut normalized_mime = String::new();
     let data = http::read_checked(
         response,

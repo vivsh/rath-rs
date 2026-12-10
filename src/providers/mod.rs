@@ -9,6 +9,7 @@ mod openrouter;
 pub(crate) use openrouter::verify_openrouter_video_webhook;
 mod speech;
 mod streaming;
+mod transcription;
 
 mod factory;
 pub(crate) use factory::*;

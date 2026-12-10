@@ -3,6 +3,16 @@ use crate::{JobReceipt, JobStatus, Submission};
 use std::{future::Future, pin::Pin};
 /// Model-bound provider operations with borrowing, Send futures.
 pub trait VoiceCloneBackend: Send + Sync {
+    /// Checks optional processing locally. Custom backends opt in to noise reduction here.
+    fn validate(&self, request: &VoiceCloneRequest) -> Result<(), RathError> {
+        if request.settings().noise_reduction().is_some() {
+            return Err(RathError::new(
+                crate::ErrorKind::UnsupportedCapability,
+                "noise reduction is unsupported by this voice cloning backend",
+            ));
+        }
+        Ok(())
+    }
     /// Whether submissions honor the request's completion webhook URL. Opt in only when supported.
     fn supports_webhook_url(&self) -> bool {
         false
@@ -43,6 +53,7 @@ pub trait VoiceCloneBackend: Send + Sync {
 }
 type ErasedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 trait ErasedVoiceCloneBackend: Send + Sync {
+    fn validate(&self, request: &VoiceCloneRequest) -> Result<(), RathError>;
     fn supports_webhook_url(&self) -> bool;
     fn submit<'a>(
         &'a self,
@@ -56,6 +67,12 @@ trait ErasedVoiceCloneBackend: Send + Sync {
     ) -> ErasedFuture<'a, Result<JobStatus<Voice>, RathError>>;
 }
 impl<B: VoiceCloneBackend> ErasedVoiceCloneBackend for B {
+    fn validate(&self, request: &VoiceCloneRequest) -> Result<(), RathError> {
+        if let Some(url) = &request.webhook_url {
+            crate::jobs::check_webhook_url(url, VoiceCloneBackend::supports_webhook_url(self))?;
+        }
+        VoiceCloneBackend::validate(self, request)
+    }
     fn supports_webhook_url(&self) -> bool {
         VoiceCloneBackend::supports_webhook_url(self)
     }
@@ -64,10 +81,7 @@ impl<B: VoiceCloneBackend> ErasedVoiceCloneBackend for B {
         request: &'a VoiceCloneRequest,
         headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<Submission<Voice>, RathError>> {
-        if let Some(url) = &request.webhook_url
-            && let Err(error) =
-                crate::jobs::check_webhook_url(url, VoiceCloneBackend::supports_webhook_url(self))
-        {
+        if let Err(error) = ErasedVoiceCloneBackend::validate(self, request) {
             return Box::pin(async move { Err(error) });
         }
         match headers {
@@ -93,6 +107,11 @@ pub struct VoiceCloneClient {
     inner: Box<dyn ErasedVoiceCloneBackend>,
 }
 impl VoiceCloneClient {
+    /// Checks the model's request and callback requirements locally. Submission performs the same checks.
+    pub fn validate(&self, request: &VoiceCloneRequest) -> Result<(), RathError> {
+        self.inner.validate(request)
+    }
+
     /// Prepares a one-use call. Invalid, duplicate and transport-managed headers are rejected.
     pub fn with_provider_header(
         &self,
@@ -140,6 +159,10 @@ impl<'a> crate::ProviderCall<'a, VoiceCloneClient> {
     }
 }
 impl VoiceCloneBackend for VoiceCloneClient {
+    fn validate(&self, request: &VoiceCloneRequest) -> Result<(), RathError> {
+        VoiceCloneClient::validate(self, request)
+    }
+
     fn supports_webhook_url(&self) -> bool {
         self.inner.supports_webhook_url()
     }

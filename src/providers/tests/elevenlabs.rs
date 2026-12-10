@@ -10,16 +10,13 @@ fn url(base: String, model: &str) -> ModelUrl {
 }
 
 fn request() -> VoiceCloneRequest {
-    VoiceCloneRequest {
-        webhook_url: None,
-        samples: vec![VoiceSample {
-            mime_type: "audio/wav".into(),
-            data: b"reference-audio".to_vec(),
-            transcript: None,
-        }],
-        name: Some("Nadia".into()),
-        provider_config: Some(json!({"remove_background_noise":false})),
-    }
+    VoiceCloneRequest::new(vec![VoiceSample {
+        mime_type: "audio/wav".into(),
+        data: b"reference-audio".to_vec(),
+        transcript: None,
+    }])
+    .with_name("Nadia".into())
+    .with_provider_config(json!({"remove_background_noise":false}))
 }
 
 /// Public cloning factory returns a scoped remote ID and submits audio as multipart once.

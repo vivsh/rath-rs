@@ -80,3 +80,19 @@ async fn lip_sync_uses_existing_backend() {
         JobStatus::Running { .. }
     ));
 }
+
+/// Existing serialized requests retain their defaults and custom backends explicitly opt into portable settings.
+#[test]
+fn custom_backends_accept_legacy_video_requests() {
+    use crate::video::{VideoClient, VideoSettings};
+    let legacy = serde_json::json!({"prompt":"Pan","input":{"type":"text_to_video"},"webhook_url":null,"provider_config":{"seed":9}});
+    let request: VideoRequest = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&request).unwrap(), legacy);
+    let client = VideoClient::from_backend(OriginalClient);
+    client.validate(&request).unwrap();
+    let timed = request.with_settings(VideoSettings::default().with_duration_seconds(8));
+    assert_eq!(
+        client.validate(&timed).unwrap_err().kind(),
+        ErrorKind::UnsupportedCapability
+    );
+}

@@ -195,3 +195,50 @@ fn native_json_routing_controls_reach_request_unchanged() {
         .is_none()
     );
 }
+
+/// The direct LLM client uses the echoed model and correlation ID and bills only explicit usage.cost.
+#[tokio::test]
+async fn reported_zero_and_missing_chat_cost() {
+    use crate::providers::fal::tests::http::{json as reply, serve};
+    use crate::{GenerationMetadata, ProviderCost};
+    let replies = [
+        json!({"cost":0.0075,"prompt_tokens":8}),
+        json!({"cost":0}),
+        json!({}),
+    ]
+    .map(|usage| {
+        let mut body = envelope(json!("hello"));
+        body["usage"] = usage;
+        body["model"] = json!("served-model");
+        body["id"] = json!("gen-output-id");
+        body["request_id"] = json!("request-correlation-id");
+        reply(body)
+    });
+    let (base, requests) = serve(replies.into());
+    let client = client(base, LlmOptions::default());
+    for amount in [Some("0.0075"), Some("0"), None] {
+        let output = client.execute(&[Message::user("hello")]).await.unwrap();
+        let expected = amount.map(|n| ProviderCost::new(n, "USD").unwrap());
+        assert_eq!(output.provider_cost(), expected.as_ref());
+        assert_eq!(output.provider_model(), Some("served-model"));
+        assert_eq!(output.provider_request_id(), Some("request-correlation-id"));
+    }
+    assert_eq!(requests.try_iter().count(), 3);
+}
+
+/// A charge beyond binary floating-point precision is read from its original JSON token.
+#[tokio::test]
+async fn exact_chat_charge_uses_billing_field_only() {
+    use crate::{GenerationMetadata, ProviderCost};
+    let wire = r#"{"choices":[{"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"extra":{"usage":{"cost":15}},"usage":{"cost":1.234567890123456789012345678e-1}}"#;
+    let (base, _calls) =
+        crate::providers::fal::tests::http::serve(vec![(200, "application/json", wire.into())]);
+    let result = client(base, LlmOptions::default())
+        .execute(&[Message::user("hello")])
+        .await
+        .unwrap();
+    assert_eq!(
+        result.provider_cost(),
+        Some(&ProviderCost::new("0.1234567890123456789012345678", "USD").unwrap())
+    );
+}

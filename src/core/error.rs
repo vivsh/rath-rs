@@ -68,6 +68,8 @@ struct ErrorDetails {
     request_id: Option<String>,
     retry_after: Option<String>,
     response_body: Option<ErrorBody>,
+    #[cfg(feature = "local-media")]
+    local: Option<Box<crate::local::LocalMediaDiagnostic>>,
     #[source]
     source: Option<RathError>,
 }
@@ -86,6 +88,8 @@ impl RathError {
                 request_id: None,
                 retry_after: None,
                 response_body: None,
+                #[cfg(feature = "local-media")]
+                local: None,
                 source: None,
             }),
         }
@@ -118,6 +122,27 @@ impl RathError {
         }
         *tail = Some(source);
         self
+    }
+
+    /// Attaches local tool evidence, preserving any previous operation and its causes.
+    #[cfg(feature = "local-media")]
+    pub fn with_local_media(
+        mut self,
+        operation: &'static str,
+        diagnostic: crate::local::LocalMediaDiagnostic,
+    ) -> Self {
+        if self.inner.operation.is_some() || self.inner.provider.is_some() {
+            self = Self::new(self.kind(), "local media operation failed").with_source(self);
+        }
+        self.inner.operation = Some(operation);
+        self.inner.local = Some(Box::new(diagnostic));
+        self
+    }
+
+    /// Borrows local media evidence for this level of the error chain.
+    #[cfg(feature = "local-media")]
+    pub fn local_media(&self) -> Option<&crate::local::LocalMediaDiagnostic> {
+        self.inner.local.as_deref()
     }
 
     /// Returns the stable failure classification.

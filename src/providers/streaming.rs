@@ -7,7 +7,6 @@ use reqwest::{RequestBuilder, Response};
 use serde_json::Value;
 
 type Frame = (Option<String>, String);
-type Decoder = fn(&str, &str, &mut Value, &LlmOptions) -> Result<Vec<LlmEvent>, RathError>;
 pub(super) mod compatible;
 
 /// Rejects native transport overrides before one model-bound streaming request.
@@ -32,7 +31,9 @@ pub(super) async fn open<'a>(
     options: &'a LlmOptions,
     credential: Option<&'a str>,
     initial: Value,
-    decode: Decoder,
+    decode: impl FnMut(&str, &str, &mut Value, &LlmOptions) -> Result<Vec<LlmEvent>, RathError>
+    + Send
+    + 'a,
 ) -> Result<LlmStream<'a>, RathError> {
     let secrets: Vec<_> = credential.into_iter().collect();
     let response = http::send(
@@ -101,7 +102,9 @@ fn run<'a>(
     options: &'a LlmOptions,
     credential: Option<&'a str>,
     mut assembled: Value,
-    decode: Decoder,
+    mut decode: impl FnMut(&str, &str, &mut Value, &LlmOptions) -> Result<Vec<LlmEvent>, RathError>
+    + Send
+    + 'a,
 ) -> LlmStream<'a> {
     Box::pin(async_stream::try_stream! {
         let meta = http::metadata(&response);
@@ -122,7 +125,10 @@ fn run<'a>(
             })?;
             let events = decode(frame.0.as_deref().unwrap_or(""), &frame.1, &mut assembled, options)
                 .map_err(|error| failure(error, url, &secrets, meta.clone(), std::mem::take(&mut wire), complete))?;
-            for event in events {
+            for mut event in events {
+                if let LlmEvent::Completed { response: result } = &mut event {
+                    result.provider_request_id = http::request_id(&response, &secrets);
+                }
                 let done = matches!(event, LlmEvent::Completed { .. });
                 yield event;
                 if done { return; }

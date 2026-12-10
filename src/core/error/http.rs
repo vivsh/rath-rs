@@ -94,7 +94,16 @@ pub(crate) async fn read_checked(
 
 /// Borrows/clones only selected headers; no error snapshot is allocated on successful responses.
 pub(crate) fn metadata(response: &Response) -> (u16, Option<HeaderValue>, Option<HeaderValue>) {
-    let request_id = [
+    let request_id = request_id_header(response).cloned();
+    (
+        response.status().as_u16(),
+        request_id,
+        response.headers().get("retry-after").cloned(),
+    )
+}
+
+fn request_id_header(response: &Response) -> Option<&HeaderValue> {
+    [
         "request-id",
         "x-request-id",
         "x-goog-request-id",
@@ -102,12 +111,11 @@ pub(crate) fn metadata(response: &Response) -> (u16, Option<HeaderValue>, Option
     ]
     .into_iter()
     .find_map(|name| response.headers().get(name))
-    .cloned();
-    (
-        response.status().as_u16(),
-        request_id,
-        response.headers().get("retry-after").cloned(),
-    )
+}
+
+/// Copies only the selected correlation header and redacts bound credentials.
+pub(crate) fn request_id(response: &Response, secrets: &[&str]) -> Option<String> {
+    request_id_header(response).map(|v| super::redact::text(&header_text(v), secrets))
 }
 
 /// Keeps non-text metadata losslessly inspectable using byte escapes rather than dropping it.
@@ -145,15 +153,84 @@ pub(crate) async fn mapped<T>(
     decode: impl FnOnce(Value) -> Result<T, RathError>,
 ) -> Result<T, RathError> {
     let response = send(request, provider.clone(), operation, secrets).await?;
-    mapped_response(response, provider.clone(), operation, secrets, |value| {
-        if value.get("error").is_some_and(|e| !e.is_null()) {
-            Err(super::provider_failure(
-                provider, operation, &value, secrets,
-            ))
-        } else {
-            decode(value)
-        }
+    decode_success(response, provider, operation, secrets, |value, _| {
+        decode(value)
     })
+    .await
+}
+
+/// Attaches a successful generation's request ID while preserving the normal error path.
+pub(crate) async fn mapped_generation<T: crate::core::HttpGeneration>(
+    request: RequestBuilder,
+    provider: Provider,
+    operation: &'static str,
+    secrets: &[&str],
+    decode: impl FnOnce(Value) -> Result<T, RathError>,
+) -> Result<T, RathError> {
+    mapped_generation_raw(request, provider, operation, secrets, |value, _| {
+        decode(value)
+    })
+    .await
+}
+
+/// Makes original wire bytes available to adapters that report exact decimal charges.
+pub(crate) async fn mapped_generation_raw<T: crate::core::HttpGeneration>(
+    request: RequestBuilder,
+    provider: Provider,
+    operation: &'static str,
+    secrets: &[&str],
+    decode: impl FnOnce(Value, &[u8]) -> Result<T, RathError>,
+) -> Result<T, RathError> {
+    let response = send(request, provider.clone(), operation, secrets).await?;
+    let id = if provider == Provider::Fal {
+        response
+            .headers()
+            .get("x-fal-request-id")
+            .map(|v| super::redact::text(&header_text(v), secrets))
+    } else {
+        request_id(&response, secrets)
+    };
+    decode_success(response, provider, operation, secrets, |body, wire| {
+        let id = id.or_else(|| {
+            body.get("request_id")
+                .and_then(Value::as_str)
+                .map(|value| super::redact::text(value, secrets))
+        });
+        let mut result = decode(body, wire).map_err(|error| match id.as_deref() {
+            Some(id) => error.with_request_id(id, secrets),
+            None => error,
+        })?;
+        if let Some(id) = id {
+            result.set_request_id(id);
+        }
+        Ok(result)
+    })
+    .await
+}
+
+/// Rejects provider failures inside an otherwise successful HTTP response.
+pub(crate) async fn decode_success<T>(
+    response: Response,
+    provider: Provider,
+    operation: &'static str,
+    secrets: &[&str],
+    decode: impl FnOnce(Value, &[u8]) -> Result<T, RathError>,
+) -> Result<T, RathError> {
+    mapped_response_raw(
+        response,
+        provider.clone(),
+        operation,
+        secrets,
+        |value, wire| {
+            if value.get("error").is_some_and(|e| !e.is_null()) {
+                Err(super::provider_failure(
+                    provider, operation, &value, secrets,
+                ))
+            } else {
+                decode(value, wire)
+            }
+        },
+    )
     .await
 }
 
@@ -165,6 +242,20 @@ pub(crate) async fn mapped_response<T>(
     secrets: &[&str],
     decode: impl FnOnce(Value) -> Result<T, RathError>,
 ) -> Result<T, RathError> {
+    mapped_response_raw(response, provider, operation, secrets, |value, _| {
+        decode(value)
+    })
+    .await
+}
+
+/// Keeps the received bytes alive through semantic validation and diagnostic enrichment.
+pub(crate) async fn mapped_response_raw<T>(
+    response: Response,
+    provider: Provider,
+    operation: &'static str,
+    secrets: &[&str],
+    decode: impl FnOnce(Value, &[u8]) -> Result<T, RathError>,
+) -> Result<T, RathError> {
     let meta = metadata(&response);
     let bytes = read(response, provider.clone(), operation, secrets).await?;
     let result = serde_json::from_slice::<Value>(&bytes)
@@ -175,7 +266,7 @@ pub(crate) async fn mapped_response<T>(
             )
             .with_source(RathError::from_native_error(ErrorKind::Deserialize, &cause))
         })
-        .and_then(decode);
+        .and_then(|value| decode(value, &bytes));
     result.map_err(|error| {
         enrich(
             error.with_context(provider, operation),

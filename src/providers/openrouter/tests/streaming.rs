@@ -92,14 +92,10 @@ async fn completes_text_with_reported_usage() {
     let body = format!(
         "{}{}data: [DONE]\n\n",
         frame(json!({"content":"Hello"}), json!("stop"), Value::Null),
-        frame(
-            json!({}),
-            json!("stop"),
-            json!({"prompt_tokens":7,"completion_tokens":3})
-        )
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3,\"cost\":0.0012000000000000000000000001}}\n\n"
     );
     let (base, _requests) =
-        crate::providers::tests::http::serve_content(200, "text/event-stream", body);
+        crate::providers::tests::http::serve_stream(vec![(body, std::time::Duration::ZERO)], 0);
     let client = client(base, LlmOptions::default());
     let mut stream = client
         .execute_stream(&[Message::user("hello")])
@@ -109,8 +105,16 @@ async fn completes_text_with_reported_usage() {
     let LlmEvent::Completed { response } = stream.next().await.unwrap().unwrap() else {
         panic!("expected completed")
     };
-    let expected = map_response(json!({"id":"r", "model":"echo", "object":"chat.completion.chunk", "choices":[{"message":{"content":"Hello"},"finish_reason":"stop"}], "usage":{"prompt_tokens":7,"completion_tokens":3}}), false).unwrap();
+    let expected = map_response(json!({"id":"r", "model":"echo", "object":"chat.completion.chunk", "choices":[{"message":{"content":"Hello"},"finish_reason":"stop"}], "usage":{"prompt_tokens":7,"completion_tokens":3,"cost":0.0012}}), false).unwrap();
     crate::providers::tests::http::assert_response_eq(&response, &expected);
+    assert_eq!(
+        crate::GenerationMetadata::provider_cost(&response),
+        Some(&crate::ProviderCost::new("0.0012000000000000000000000001", "USD").unwrap())
+    );
+    assert_eq!(
+        crate::GenerationMetadata::provider_request_id(&response),
+        Some("mock-stream")
+    );
     assert!(matches!(response.output, LlmOutput::Output(text) if text == "Hello"));
     assert_eq!(response.usage.unwrap().output, Some(3));
     assert_eq!(response.provider_model.as_deref(), Some("echo"));

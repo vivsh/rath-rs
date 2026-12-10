@@ -3,8 +3,9 @@ use crate::llm::LlmBackend;
 mod measurement;
 mod media;
 mod streaming;
+mod usage;
 mod video;
-pub(crate) use media::{new_image_client, new_tts_client};
+pub(crate) use media::{new_image_client, new_sound_client, new_tts_client};
 pub(crate) use video::{new_video_client, verify_openrouter_video_webhook};
 
 use reqwest::Client as HttpClient;
@@ -120,7 +121,7 @@ impl LlmBackend for OpenRouterClient {
         let wants_json_output = self.options.wants_json_output();
         let payload = build_payload(&self.model, &self.options, messages, tools_enabled);
 
-        http::mapped(
+        http::mapped_generation_raw(
             crate::provider_call::without_redirects(
                 self.http
                     .post(chat_completions_endpoint(&self.base_url))
@@ -131,7 +132,11 @@ impl LlmBackend for OpenRouterClient {
             Provider::OpenRouter,
             "generation",
             &[&self.api_key],
-            |response| map_response(response, wants_json_output),
+            |response, wire| {
+                let mut result = map_response(response, wants_json_output)?;
+                result.provider_cost = usage::cost(wire)?;
+                Ok(result)
+            },
         )
         .await
     }
@@ -337,7 +342,7 @@ fn build_tools(tools: &[ToolDefinition]) -> Vec<Value> {
 fn map_response(response: Value, wants_json_output: bool) -> Result<LlmResponse, RathError> {
     crate::llm::counting::check_output_limit(Provider::OpenRouter, &response)?;
     check_response_failure(&response, "generation")?;
-    let usage = response.get("usage").map(usage_from_value);
+    let usage = reported_tokens(&response)?;
     let provider_model = response
         .get("model")
         .and_then(Value::as_str)
@@ -351,36 +356,30 @@ fn map_response(response: Value, wants_json_output: bool) -> Result<LlmResponse,
         .ok_or_else(|| RathError::invalid("missing choices[0].message", &response))?;
 
     let calls = collect_tool_calls(message)?;
-    if !calls.is_empty() {
-        return Ok(LlmResponse::new(
-            Provider::OpenRouter,
-            LlmOutput::ToolCalls {
-                text: message
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                calls,
-            },
-        )
+    let output = if calls.is_empty() {
+        let text = message
+            .get("content")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                RathError::new(
+                    crate::ErrorKind::InvalidResponse,
+                    "missing choices[0].message.content or tool_calls",
+                )
+            })?;
+        LlmOutput::Output(decode_response_text(text, wants_json_output)?)
+    } else {
+        LlmOutput::ToolCalls {
+            text: message
+                .get("content")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            calls,
+        }
+    };
+    Ok(LlmResponse::new(Provider::OpenRouter, output)
         .with_usage(usage)
         .with_provider_model(provider_model)
-        .with_raw_metadata(metadata));
-    }
-
-    let text = message
-        .get("content")
-        .and_then(Value::as_str)
-        .ok_or(RathError::new(
-            crate::core::ErrorKind::InvalidResponse,
-            "missing choices[0].message.content or tool_calls",
-        ))?;
-    Ok(LlmResponse::new(
-        Provider::OpenRouter,
-        LlmOutput::Output(decode_response_text(text, wants_json_output)?),
-    )
-    .with_usage(usage)
-    .with_provider_model(provider_model)
-    .with_raw_metadata(metadata))
+        .with_raw_metadata(metadata))
 }
 
 /// Distinguishes generated JSON decoding failures from malformed HTTP/SSE envelopes.
@@ -493,18 +492,32 @@ fn parse_tool_call(call: &Value) -> Result<ToolCall, RathError> {
     })
 }
 
-/// Extracts provider-reported input/output usage when present.
-fn usage_from_value(value: &Value) -> TokenUsage {
-    TokenUsage {
-        input: value
-            .get("prompt_tokens")
-            .and_then(Value::as_u64)
-            .map(|v| v as u32),
-        output: value
-            .get("completion_tokens")
-            .and_then(Value::as_u64)
-            .map(|v| v as u32),
+/// Reads the provider's optional counts from the decoded usage object.
+fn reported_tokens(raw: &Value) -> Result<Option<TokenUsage>, RathError> {
+    let Some(usage) = raw.get("usage").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    if !usage.is_object() {
+        return Err(RathError::invalid("invalid OpenRouter usage object", raw));
     }
+    let count = |key: &str| {
+        usage
+            .get(key)
+            .filter(|v| !v.is_null())
+            .map(|v| {
+                v.as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| {
+                        RathError::invalid(format!("invalid OpenRouter usage.{key}"), raw)
+                    })
+            })
+            .transpose()
+    };
+    let tokens = TokenUsage {
+        input: count("prompt_tokens")?,
+        output: count("completion_tokens")?,
+    };
+    Ok((tokens.input.is_some() || tokens.output.is_some()).then_some(tokens))
 }
 
 #[cfg(test)]

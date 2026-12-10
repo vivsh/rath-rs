@@ -1,4 +1,7 @@
 pub(crate) mod error;
+mod generation;
+pub(crate) use generation::HttpGeneration;
+pub use generation::{GenerationMetadata, ProviderCost};
 mod provider;
 pub(crate) use provider::builtin;
 /// Model locators and explicit language-model URL controls.

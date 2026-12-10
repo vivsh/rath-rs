@@ -1,0 +1,24 @@
+name: Local media
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  media:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux media tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install macOS media tools
+        if: runner.os == 'macOS'
+        run: command -v ffmpeg && command -v ffprobe || brew install ffmpeg
+      - name: Run mocked local operations and provisioning tests
+        run: cargo test --features local-media-install --lib local::
+      - name: Run public API and real media tests
+        run: cargo test --features local-media --test local_media -- --include-ignored
+      - name: Verify managed installation on a clean PATH
+        run: cargo test --features local-media-install --test local_media_provisioning -- --ignored

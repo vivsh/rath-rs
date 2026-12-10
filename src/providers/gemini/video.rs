@@ -33,6 +33,14 @@ pub(crate) fn new_video_client(
 }
 
 impl VideoBackend for GeminiVideoBackend {
+    fn validate(&self, request: &VideoRequest) -> Result<(), RathError> {
+        request::prepare(&self.url, &self.options, request)
+            .map(|_| ())
+            .map_err(|e| {
+                e.with_context(Provider::Gemini, "video submit")
+                    .sanitized(&[self.url.api_key.as_deref().unwrap_or_default()])
+            })
+    }
     async fn submit(&self, request: &VideoRequest) -> Result<JobReceipt, RathError> {
         VideoBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
     }

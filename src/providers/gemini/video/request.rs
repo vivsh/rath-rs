@@ -1,6 +1,6 @@
 //! Validated Veo inputs and native parameter controls; no input URLs are fetched.
 use super::super::media;
-use crate::video::{VideoInput, VideoOptions, VideoRequest};
+use crate::video::{Canvas, VideoInput, VideoOptions, VideoReference, VideoRequest};
 use crate::{ModelUrl, Provider, RathError, images::ImageData};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
@@ -65,15 +65,7 @@ pub(super) fn payload(
     options: &VideoOptions,
     request: &VideoRequest,
 ) -> Result<Value, RathError> {
-    if request.webhook_url.is_some() {
-        return Err(RathError::unsupported(
-            Provider::Gemini,
-            "dynamic video webhooks; register a project webhook",
-        ));
-    }
-    if request.prompt.trim().is_empty() {
-        return Err(media::invalid("Veo requires a nonblank prompt"));
-    }
+    let mut config = prepare(url, options, request)?;
     let mut instance = Map::from_iter([("prompt".into(), json!(request.prompt))]);
     match &request.input {
         VideoInput::TextToVideo => {}
@@ -86,20 +78,144 @@ pub(super) fn payload(
                 instance.insert("lastFrame".into(), image(image_data)?);
             }
         }
+        VideoInput::ReferenceToVideo { references } => {
+            let mut assets = Vec::with_capacity(references.len());
+            for reference in references {
+                let VideoReference::Image(asset) = reference else {
+                    return Err(unsupported("Veo video guidance"));
+                };
+                let (mime, data) = checked_image(asset)?;
+                assets.push(json!({"image":{"inlineData":{"mimeType":mime,"data":data}},"referenceType":"asset"}));
+            }
+            instance.insert("referenceImages".into(), Value::Array(assets));
+        }
         _ => return Err(RathError::unsupported(Provider::Gemini, "video input")),
     }
-    let mut config = config(
-        options.provider_config.as_ref(),
-        request.provider_config.as_ref(),
-    )?;
-    let parameters = config.entry("parameters").or_insert_with(|| json!({}));
-    controls::validate(model(url.contract_model())?, parameters, &request.input)?;
     config.insert("instances".into(), json!([instance]));
     Ok(Value::Object(config))
 }
 
-/// Encodes validated inline image bytes in the official SDK's Veo REST shape.
-fn image(value: &ImageData) -> Result<Value, RathError> {
+fn unsupported(detail: &str) -> RathError {
+    RathError::unsupported(Provider::Gemini, detail)
+}
+
+/// Checks media roles and composes the actual Veo parameters without copying any media.
+pub(super) fn prepare(
+    url: &ModelUrl,
+    options: &VideoOptions,
+    request: &VideoRequest,
+) -> Result<Map<String, Value>, RathError> {
+    if request.webhook_url().is_some() {
+        return Err(unsupported(
+            "dynamic video webhooks; register a project webhook",
+        ));
+    }
+    if request.prompt().trim().is_empty() {
+        return Err(media::invalid("Veo requires a nonblank prompt"));
+    }
+    let model = model(url.contract_model())?;
+    validate_roles(model, request.input())?;
+    let mut config = config(options.provider_config.as_ref(), request.provider_config())?;
+    let parameters = config.entry("parameters").or_insert_with(|| json!({}));
+    let settings = request.settings();
+    for (used, key) in [
+        (settings.duration_seconds().is_some(), "durationSeconds"),
+        (settings.canvas().is_some(), "aspectRatio"),
+        (
+            matches!(settings.canvas(), Some(Canvas::Exact { .. })),
+            "resolution",
+        ),
+        (settings.generate_audio().is_some(), "generateAudio"),
+    ] {
+        if used
+            && [options.provider_config.as_ref(), request.provider_config()]
+                .into_iter()
+                .flatten()
+                .any(|v| v.get("parameters").and_then(|p| p.get(key)).is_some())
+        {
+            return Err(media::invalid(format!(
+                "portable video setting conflicts with native {key}"
+            )));
+        }
+    }
+    if let Some(s) = settings.duration_seconds() {
+        if !matches!(s, 4 | 6 | 8) {
+            return Err(unsupported("requested Veo duration"));
+        }
+        parameters["durationSeconds"] = json!(s);
+    }
+    if settings.generate_audio() == Some(false) {
+        return Err(unsupported("silent output on Veo with native audio"));
+    }
+    if let Some(canvas) = settings.canvas() {
+        let ratio = if let Canvas::Exact { width, height } = canvas {
+            let resolution = match (width.max(height), width.min(height)) {
+                (1280, 720) => "720p",
+                (1920, 1080) => "1080p",
+                (3840, 2160) if model != "veo-3.1-lite-generate-preview" => "4k",
+                _ => return Err(unsupported("requested Veo dimensions")),
+            };
+            parameters["resolution"] = json!(resolution);
+            if width > height { "16:9" } else { "9:16" }
+        } else {
+            canvas
+                .ratio_label(&["16:9", "9:16"])
+                .ok_or_else(|| unsupported("requested Veo aspect ratio"))?
+        };
+        parameters["aspectRatio"] = json!(ratio);
+    }
+    if parameters["durationSeconds"]
+        .as_u64()
+        .is_some_and(|d| d != 8)
+        && (matches!(request.input(), VideoInput::ReferenceToVideo { .. })
+            || (!settings.is_empty()
+                && matches!(parameters["resolution"].as_str(), Some("1080p" | "4k"))))
+    {
+        return Err(unsupported("this Veo configuration requires eight seconds"));
+    }
+    controls::validate(model, parameters, request.input())?;
+    Ok(config)
+}
+
+/// Preflights the media kinds and reference count for the selected Veo variant.
+fn validate_roles(model: &str, input: &VideoInput) -> Result<(), RathError> {
+    match input {
+        VideoInput::TextToVideo => {}
+        VideoInput::ImageToVideo {
+            start_image,
+            end_image,
+        } => {
+            inline(start_image)?;
+            if let Some(end) = end_image {
+                inline(end)?;
+            }
+        }
+        VideoInput::ReferenceToVideo { references } => {
+            if model == "veo-3.1-lite-generate-preview" || references.len() > 3 {
+                return Err(unsupported("Veo reference images for this model or count"));
+            }
+            for r in references {
+                let VideoReference::Image(asset) = r else {
+                    return Err(unsupported("Veo video guidance"));
+                };
+                inline(asset)?;
+            }
+        }
+        _ => return Err(unsupported("video input")),
+    }
+    Ok(())
+}
+
+/// Checks the media representation without decoding or fetching it.
+fn inline(value: &ImageData) -> Result<(), RathError> {
+    match value {
+        ImageData::Base64 { .. } => Ok(()),
+        _ => Err(unsupported("Veo requires inline base64 images")),
+    }
+}
+
+/// Validates the caller's encoded image for use in either Gemini wire representation.
+fn checked_image(value: &ImageData) -> Result<(&str, &str), RathError> {
     let ImageData::Base64 { mime_type, data } = value else {
         return Err(RathError::unsupported(
             Provider::Gemini,
@@ -119,5 +235,11 @@ fn image(value: &ImageData) -> Result<Value, RathError> {
     STANDARD
         .decode(data)
         .map_err(|_| media::invalid("invalid Veo image base64"))?;
+    Ok((mime_type, data))
+}
+
+/// Encodes a boundary frame in the existing Veo image representation.
+fn image(value: &ImageData) -> Result<Value, RathError> {
+    let (mime_type, data) = checked_image(value)?;
     Ok(json!({"bytesBase64Encoded":data, "mimeType":mime_type}))
 }

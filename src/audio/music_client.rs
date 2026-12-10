@@ -4,6 +4,16 @@ use crate::{JobReceipt, JobStatus};
 use std::{future::Future, pin::Pin};
 /// Model-bound provider operations with borrowing, Send futures.
 pub trait MusicBackend: Send + Sync {
+    /// Checks model compatibility locally. Custom backends opt into portable controls here.
+    fn validate(&self, request: &MusicRequest) -> Result<(), RathError> {
+        if !request.settings().is_empty() {
+            return Err(RathError::new(
+                crate::ErrorKind::UnsupportedCapability,
+                "portable settings are unsupported by this music backend",
+            ));
+        }
+        Ok(())
+    }
     /// Whether submissions honor the request's completion webhook URL. Opt in only when supported.
     fn supports_webhook_url(&self) -> bool {
         false
@@ -37,6 +47,7 @@ pub trait MusicBackend: Send + Sync {
 }
 type ErasedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 trait ErasedMusicBackend: Send + Sync {
+    fn validate(&self, request: &MusicRequest) -> Result<(), RathError>;
     fn supports_webhook_url(&self) -> bool;
     fn submit<'a>(
         &'a self,
@@ -50,6 +61,13 @@ trait ErasedMusicBackend: Send + Sync {
     ) -> ErasedFuture<'a, Result<JobStatus<AudioResponse>, RathError>>;
 }
 impl<B: MusicBackend> ErasedMusicBackend for B {
+    fn validate(&self, request: &MusicRequest) -> Result<(), RathError> {
+        if let Some(url) = &request.webhook_url {
+            crate::jobs::check_webhook_url(url, MusicBackend::supports_webhook_url(self))?;
+        }
+        request.validate_settings()?;
+        MusicBackend::validate(self, request)
+    }
     fn supports_webhook_url(&self) -> bool {
         MusicBackend::supports_webhook_url(self)
     }
@@ -58,10 +76,7 @@ impl<B: MusicBackend> ErasedMusicBackend for B {
         request: &'a MusicRequest,
         headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<JobReceipt, RathError>> {
-        if let Some(url) = &request.webhook_url
-            && let Err(error) =
-                crate::jobs::check_webhook_url(url, MusicBackend::supports_webhook_url(self))
-        {
+        if let Err(error) = ErasedMusicBackend::validate(self, request) {
             return Box::pin(async move { Err(error) });
         }
         match headers {
@@ -85,6 +100,11 @@ pub struct MusicClient {
     inner: Box<dyn ErasedMusicBackend>,
 }
 impl MusicClient {
+    /// Checks the bound model, portable controls and callback locally. Submission enforces the same checks.
+    pub fn validate(&self, request: &MusicRequest) -> Result<(), RathError> {
+        self.inner.validate(request)
+    }
+
     /// Prepares a one-use call. Invalid, duplicate and transport-managed headers are rejected.
     pub fn with_provider_header(
         &self,
@@ -129,6 +149,10 @@ impl<'a> crate::ProviderCall<'a, MusicClient> {
     }
 }
 impl MusicBackend for MusicClient {
+    fn validate(&self, request: &MusicRequest) -> Result<(), RathError> {
+        MusicClient::validate(self, request)
+    }
+
     fn supports_webhook_url(&self) -> bool {
         self.inner.supports_webhook_url()
     }

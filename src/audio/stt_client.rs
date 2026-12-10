@@ -3,6 +3,16 @@ use crate::{JobReceipt, JobStatus, Submission};
 use std::{future::Future, pin::Pin};
 /// Model-bound provider operations with borrowing, Send futures.
 pub trait SttBackend: Send + Sync {
+    /// Checks a model's local transcription contract. Custom backends opt into portable settings here.
+    fn validate(&self, request: &SttRequest) -> Result<(), RathError> {
+        if !request.settings().is_empty() {
+            return Err(RathError::new(
+                crate::ErrorKind::UnsupportedCapability,
+                "portable settings are unsupported by this transcription backend",
+            ));
+        }
+        Ok(())
+    }
     /// Whether submissions honor the request's completion webhook URL. Opt in only when supported.
     fn supports_webhook_url(&self) -> bool {
         false
@@ -43,6 +53,7 @@ pub trait SttBackend: Send + Sync {
 }
 type ErasedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 trait ErasedSttBackend: Send + Sync {
+    fn validate(&self, request: &SttRequest) -> Result<(), RathError>;
     fn supports_webhook_url(&self) -> bool;
     fn submit<'a>(
         &'a self,
@@ -56,6 +67,13 @@ trait ErasedSttBackend: Send + Sync {
     ) -> ErasedFuture<'a, Result<JobStatus<SttResponse>, RathError>>;
 }
 impl<B: SttBackend> ErasedSttBackend for B {
+    fn validate(&self, request: &SttRequest) -> Result<(), RathError> {
+        if let Some(url) = request.webhook_url.as_deref() {
+            crate::jobs::check_webhook_url(url, SttBackend::supports_webhook_url(self))?;
+        }
+        request.validate_settings()?;
+        SttBackend::validate(self, request)
+    }
     fn supports_webhook_url(&self) -> bool {
         SttBackend::supports_webhook_url(self)
     }
@@ -64,10 +82,7 @@ impl<B: SttBackend> ErasedSttBackend for B {
         request: &'a SttRequest,
         headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<Submission<SttResponse>, RathError>> {
-        if let Some(url) = &request.webhook_url
-            && let Err(error) =
-                crate::jobs::check_webhook_url(url, SttBackend::supports_webhook_url(self))
-        {
+        if let Err(error) = ErasedSttBackend::validate(self, request) {
             return Box::pin(async move { Err(error) });
         }
         match headers {
@@ -91,6 +106,11 @@ pub struct SttClient {
     inner: Box<dyn ErasedSttBackend>,
 }
 impl SttClient {
+    /// Checks portable settings and webhook compatibility locally. Submission enforces these checks automatically.
+    pub fn validate(&self, request: &SttRequest) -> Result<(), RathError> {
+        self.inner.validate(request)
+    }
+
     /// Prepares a one-use call. Invalid, duplicate and transport-managed headers are rejected.
     pub fn with_provider_header(
         &self,
@@ -135,6 +155,10 @@ impl<'a> crate::ProviderCall<'a, SttClient> {
     }
 }
 impl SttBackend for SttClient {
+    fn validate(&self, request: &SttRequest) -> Result<(), RathError> {
+        SttClient::validate(self, request)
+    }
+
     fn supports_webhook_url(&self) -> bool {
         self.inner.supports_webhook_url()
     }

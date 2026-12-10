@@ -79,6 +79,10 @@ async fn signed_event_fetches_keys_without_credentials() {
     let VideoJobStatus::Succeeded { response } = event.status else {
         panic!("expected success")
     };
+    assert_eq!(
+        crate::GenerationMetadata::provider_request_id(&response),
+        Some("stable-job")
+    );
     assert_eq!(response.videos.len(), 1);
     assert_eq!(
         response.raw_metadata.unwrap()["gateway_request_id"],

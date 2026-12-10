@@ -24,7 +24,60 @@ impl SoundOptions {
         self
     }
 }
-/// Caller-owned generation settings; typed fields override native settings.
+
+/// Portable controls for one sound effect. Unset controls defer to native options or model defaults.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct SoundSettings {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_duration"
+    )]
+    duration_seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    looped: Option<bool>,
+}
+
+impl SoundSettings {
+    /// Requests a target duration in seconds. The model must support the positive finite value.
+    pub fn with_duration_seconds(mut self, seconds: f64) -> Self {
+        self.duration_seconds = Some(seconds);
+        self
+    }
+
+    /// Returns the requested target duration.
+    pub fn duration_seconds(&self) -> Option<f64> {
+        self.duration_seconds
+    }
+
+    /// Requires a seamless loop when true. False allows an ordinary effect.
+    pub fn with_looped(mut self, looped: bool) -> Self {
+        self.looped = Some(looped);
+        self
+    }
+
+    /// Returns the explicit looping preference, if supplied.
+    pub fn looped(&self) -> Option<bool> {
+        self.looped
+    }
+
+    fn is_empty(&self) -> bool {
+        self.duration_seconds.is_none() && self.looped.is_none()
+    }
+}
+
+// A nonfinite float in JSON would restore as an omitted duration.
+fn serialize_duration<S: serde::Serializer>(
+    seconds: &Option<f64>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if seconds.is_some_and(|seconds| !seconds.is_finite()) {
+        return Err(serde::ser::Error::custom("sound duration must be finite"));
+    }
+    seconds.serialize(serializer)
+}
+
+/// Caller-owned sound description, portable controls and native overrides.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SoundRequest {
@@ -33,12 +86,14 @@ pub struct SoundRequest {
     pub webhook_url: Option<String>,
     /// Nonblank description.
     pub prompt: String,
-    /// Optional duration in seconds.
+    /// Legacy target duration in seconds, taking precedence over native options.
     pub duration_seconds: Option<f64>,
-    /// Optional looped control.
+    /// Legacy looping preference, taking precedence over native options.
     pub looped: Option<bool>,
     /// Object-shaped native request overrides.
     pub provider_config: Option<Value>,
+    #[serde(default, skip_serializing_if = "SoundSettings::is_empty")]
+    settings: SoundSettings,
 }
 impl SoundRequest {
     /// Creates a request with all optional controls unset.
@@ -48,7 +103,50 @@ impl SoundRequest {
             ..Self::default()
         }
     }
-    /// Sets duration in seconds.
+    /// Replaces the portable controls for this request.
+    pub fn with_settings(mut self, settings: SoundSettings) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    /// Borrows the portable controls. Pre-settings saved requests have empty settings.
+    pub fn settings(&self) -> &SoundSettings {
+        &self.settings
+    }
+
+    /// Rejects invalid portable durations and overlapping legacy controls before dispatch.
+    fn validate_settings(&self) -> Result<(), RathError> {
+        if self
+            .settings
+            .duration_seconds
+            .is_some_and(|s| !s.is_finite() || s <= 0.0)
+        {
+            return Err(RathError::new(
+                crate::ErrorKind::Validation,
+                "sound duration must be positive and finite",
+            ));
+        }
+        for (duplicate, field) in [
+            (
+                self.duration_seconds.is_some() && self.settings.duration_seconds.is_some(),
+                "duration_seconds",
+            ),
+            (
+                self.looped.is_some() && self.settings.looped.is_some(),
+                "looped",
+            ),
+        ] {
+            if duplicate {
+                return Err(RathError::new(
+                    crate::ErrorKind::Validation,
+                    format!("portable sound setting conflicts with legacy {field}"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets the legacy duration in seconds.
     pub fn with_duration_seconds(mut self, value: f64) -> Self {
         self.duration_seconds = Some(value);
         self

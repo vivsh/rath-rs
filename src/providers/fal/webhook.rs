@@ -225,7 +225,7 @@ fn decode(client: &FalClient, job_id: String, raw: Value) -> Result<VideoEvent, 
         ));
     }
     let status = match raw.get("status").and_then(Value::as_str) {
-        Some("OK") => success(client, raw)?,
+        Some("OK") => success(client, &job_id, raw)?,
         Some("ERROR") => video::video_failure(&raw, client)
             .ok_or_else(|| RathError::invalid("webhook ERROR is missing error details", &raw))?,
         _ => return Err(RathError::invalid("unknown webhook status", &raw)),
@@ -234,7 +234,7 @@ fn decode(client: &FalClient, job_id: String, raw: Value) -> Result<VideoEvent, 
 }
 
 /// Shares polling's media decoder but retains the complete authenticated notification as metadata.
-fn success(client: &FalClient, raw: Value) -> Result<VideoJobStatus, RathError> {
+fn success(client: &FalClient, request_id: &str, raw: Value) -> Result<VideoJobStatus, RathError> {
     if raw.get("error").is_some_and(|value| !value.is_null()) {
         return Err(RathError::invalid(
             "webhook OK contains contradictory error details",
@@ -253,6 +253,7 @@ fn success(client: &FalClient, raw: Value) -> Result<VideoJobStatus, RathError> 
     }
     let mut status = video::completed_video(payload.clone(), client)?;
     if let VideoJobStatus::Succeeded { response } = &mut status {
+        response.provider_request_id = Some(request_id.to_owned());
         response.raw_metadata = Some(raw);
     }
     Ok(status)

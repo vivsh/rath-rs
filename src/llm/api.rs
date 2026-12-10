@@ -230,6 +230,8 @@ pub struct LlmResponse {
     pub provider_model: Option<String>,
     /// Raw provider-specific metadata (e.g. finish reason, safety ratings).
     pub raw_metadata: Option<Value>,
+    pub(crate) provider_request_id: Option<String>,
+    pub(crate) provider_cost: Option<crate::ProviderCost>,
 }
 
 impl LlmResponse {
@@ -240,6 +242,8 @@ impl LlmResponse {
             usage: None,
             provider,
             provider_model: None,
+            provider_request_id: None,
+            provider_cost: None,
             raw_metadata: None,
         }
     }

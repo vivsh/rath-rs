@@ -30,6 +30,7 @@ pub(super) async fn start<'a>(
         }),
         &client.options,
         credential,
+        None,
     ))
 }
 
@@ -59,6 +60,7 @@ pub(super) async fn start_with_headers<'a>(
         crate::core::error::http::send(request, Provider::Gemini, "streaming generation", &secrets)
             .await?;
     let response = wire::validate_response(response, &client.url, &secrets).await?;
+    let request_id = crate::core::error::http::request_id(&response, &secrets);
     let bytes = futures_util::stream::try_unfold(response, |mut r| async move {
         Ok::<_, reqwest::Error>(r.chunk().await?.map(|chunk| (chunk, r)))
     });
@@ -80,7 +82,7 @@ pub(super) async fn start_with_headers<'a>(
             serde_json::from_str::<GenerationResponse>(&event.data)
                 .map_err(|e| RathError::from_native_error(crate::ErrorKind::Deserialize, &e))
         });
-    Ok(run(chunks, &client.options, credential))
+    Ok(run(chunks, &client.options, credential, request_id))
 }
 
 /// Owns SDK consumption and one native assembly until final validation or drop.
@@ -88,6 +90,7 @@ fn run<'a>(
     stream: impl futures_core::Stream<Item = Result<GenerationResponse, RathError>> + Send + 'a,
     options: &'a LlmOptions,
     credential: Option<&'a str>,
+    request_id: Option<String>,
 ) -> LlmStream<'a> {
     Box::pin(async_stream::try_stream! {
         futures_util::pin_mut!(stream);
@@ -102,9 +105,10 @@ fn run<'a>(
             })?;
             for event in events { yield event; }
         }
-        let response = complete(&assembled, options).map_err(|e| {
+        let mut response = complete(&assembled, options).map_err(|e| {
             errors::context(errors::with_response(e, &assembled), "streaming generation", credential)
         })?;
+        response.provider_request_id = request_id;
         yield LlmEvent::Completed { response };
     })
 }

@@ -9,29 +9,17 @@ pub(super) async fn generate(
     request: &VoiceDesignRequest,
     headers: &::http::HeaderMap,
 ) -> Result<VoiceDesignResponse, RathError> {
-    if !(20..=1000).contains(&request.description.chars().count())
-        || !(100..=1000).contains(&request.text.chars().count())
-        || request.description.trim().is_empty()
-        || request.text.trim().is_empty()
-    {
-        return Err(invalid(
-            "ElevenLabs requires a 20-1000 character description and 100-1000 character sample text",
-        ));
-    }
-    if request.language.is_some() {
-        return Err(unsupported("explicit design language"));
-    }
     let mut payload = client.config(request.provider_config.as_ref())?;
     payload.insert("voice_description".into(), json!(request.description));
     payload.insert("text".into(), json!(request.text));
-    payload.insert("model_id".into(), json!(client.model));
+    payload.insert("model_id".into(), json!(client.url.model()));
     payload.insert("auto_generate_text".into(), json!(false));
     payload.insert("stream_previews".into(), json!(false));
-    http::mapped(
+    http::mapped_generation(
         crate::provider_call::attach(client.post("text-to-voice/design").json(&payload), headers)?,
         Provider::ElevenLabs,
         "voice design",
-        &[&client.api_key],
+        &[client.api_key()],
         decode_previews,
     )
     .await
@@ -69,7 +57,7 @@ pub(super) async fn register(
         crate::provider_call::attach(client.post("text-to-voice").json(&payload), headers)?,
         Provider::ElevenLabs,
         "voice registration; remote resource may be created",
-        &[&client.api_key],
+        &[client.api_key()],
         decode_registered,
     )
     .await
@@ -103,10 +91,9 @@ fn decode_previews(raw: Value) -> Result<VoiceDesignResponse, RathError> {
         .iter()
         .map(|candidate| decode_preview(candidate, transcript, &raw))
         .collect::<Result<_, _>>()?;
-    Ok(VoiceDesignResponse {
-        previews,
-        raw_metadata: Some(raw),
-    })
+    Ok(VoiceDesignResponse::new(previews)
+        .with_provider(crate::Provider::ElevenLabs)
+        .with_raw_metadata(raw))
 }
 
 /// Validates a preview token and encoded audio without confusing it with a registered voice.

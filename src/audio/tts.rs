@@ -20,25 +20,110 @@ impl TtsOptions {
     }
 }
 
+/// Encoded output requested from a compatible speech model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum TtsFormat {
+    /// MPEG Layer III audio.
+    Mp3,
+    /// Audio in a WAV container.
+    Wav,
+    /// Lossless FLAC audio.
+    Flac,
+}
+
+impl TtsFormat {
+    /// Returns the lowercase audio format name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mp3 => "mp3",
+            Self::Wav => "wav",
+            Self::Flac => "flac",
+        }
+    }
+}
+
+/// Optional output and language requirements for one utterance.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TtsSettings {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_speed"
+    )]
+    speed: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    format: Option<TtsFormat>,
+}
+
+// JSON encodes non-finite floats as null, which would silently drop a requirement on restore.
+fn serialize_speed<S: serde::Serializer>(
+    value: &Option<f64>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if value.is_some_and(|s| !s.is_finite()) {
+        return Err(serde::ser::Error::custom("speech speed must be finite"));
+    }
+    value.serialize(serializer)
+}
+
+impl TtsSettings {
+    /// Requests a positive, finite speaking-rate multiplier. Each model has its own range.
+    pub fn with_speed(mut self, speed: f64) -> Self {
+        self.speed = Some(speed);
+        self
+    }
+    /// Returns the requested speaking-rate multiplier.
+    pub fn speed(&self) -> Option<f64> {
+        self.speed
+    }
+    /// Requires the model to synthesize speech in the given language.
+    pub fn with_language(mut self, language: impl Into<String>) -> Self {
+        self.language = Some(language.into());
+        self
+    }
+    /// Borrows the requested language tag.
+    pub fn language(&self) -> Option<&str> {
+        self.language.as_deref()
+    }
+    /// Requests the specified audio encoding.
+    pub fn with_format(mut self, format: TtsFormat) -> Self {
+        self.format = Some(format);
+        self
+    }
+    /// Returns the requested encoding.
+    pub fn format(&self) -> Option<TtsFormat> {
+        self.format
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.speed.is_none() && self.language.is_none() && self.format.is_none()
+    }
+}
+
 /// Text-to-speech request.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[non_exhaustive]
 pub struct TtsRequest {
     /// Per-request HTTPS completion callback for supported queued providers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub webhook_url: Option<String>,
+    pub(crate) webhook_url: Option<String>,
     /// Text to synthesize; Fal rejects empty or whitespace-only input.
-    pub input: String,
+    pub(crate) input: String,
     /// Scoped voice identity; omission uses a provider default only where supported.
-    pub voice: Option<super::voice::Voice>,
-    /// Requested output format; Fal adapters use endpoint-native configuration for format controls.
-    pub format: Option<String>,
-    /// Optional BCP-47 language tag; unsupported explicit selections fail.
-    pub language: Option<String>,
+    pub(crate) voice: Option<super::voice::Voice>,
+    /// Original string format selector, retained for existing saved requests and native presets.
+    pub(crate) format: Option<String>,
+    /// Original top-level language selector with its existing provider-specific precedence.
+    pub(crate) language: Option<String>,
     /// Per-utterance delivery instructions; unsupported explicit controls fail.
-    pub instructions: Option<String>,
+    pub(crate) instructions: Option<String>,
     /// Native request settings, overriding client defaults; supplied typed fields take precedence.
-    pub provider_config: Option<serde_json::Value>,
+    pub(crate) provider_config: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "TtsSettings::is_empty")]
+    pub(crate) settings: TtsSettings,
 }
 
 /// Text-to-speech response.
@@ -51,6 +136,16 @@ pub struct TtsResponse {
     pub data: Vec<u8>,
     /// Original provider result when available, including model-specific metadata.
     pub raw_metadata: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider: Option<crate::Provider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) usage: Option<crate::TokenUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_cost: Option<crate::ProviderCost>,
 }
 
 /// Provider-agnostic text-to-speech client.
@@ -77,19 +172,104 @@ impl TtsRequest {
             instructions: None,
             provider_config: None,
             webhook_url: None,
+            settings: TtsSettings::default(),
         }
+    }
+    /// Replaces the request's portable settings. Legacy format and language may coexist only for distinct controls.
+    pub fn with_settings(mut self, settings: TtsSettings) -> Self {
+        self.settings = settings;
+        self
+    }
+    /// Borrows this utterance's portable settings.
+    pub fn settings(&self) -> &TtsSettings {
+        &self.settings
+    }
+    /// Borrows the text to synthesize.
+    pub fn input(&self) -> &str {
+        &self.input
+    }
+    /// Borrows the scoped speaker identity.
+    pub fn voice(&self) -> Option<&super::voice::Voice> {
+        self.voice.as_ref()
+    }
+    /// Returns the portable or legacy output format name.
+    pub fn format(&self) -> Option<&str> {
+        self.settings
+            .format
+            .map(TtsFormat::as_str)
+            .or(self.format.as_deref())
+    }
+    /// Returns the portable or legacy spoken-language tag.
+    pub fn language(&self) -> Option<&str> {
+        self.settings.language().or(self.language.as_deref())
+    }
+    /// Borrows the per-utterance delivery instructions.
+    pub fn instructions(&self) -> Option<&str> {
+        self.instructions.as_deref()
+    }
+    /// Borrows the optional submission callback URL.
+    pub fn webhook_url(&self) -> Option<&str> {
+        self.webhook_url.as_deref()
+    }
+    /// Borrows the native request options.
+    pub fn provider_config(&self) -> Option<&Value> {
+        self.provider_config.as_ref()
+    }
+
+    /// Checks portable values and ambiguous combinations with pre-settings request fields.
+    fn validate_settings(&self) -> Result<(), RathError> {
+        use super::voice::invalid;
+        if self
+            .settings
+            .speed
+            .is_some_and(|s| !s.is_finite() || s <= 0.0)
+        {
+            return Err(invalid("speech speed must be positive and finite"));
+        }
+        if self
+            .settings
+            .language()
+            .is_some_and(|l| l.trim().is_empty())
+        {
+            return Err(invalid("speech language cannot be blank"));
+        }
+        if (self.settings.format.is_some() && self.format.is_some())
+            || (self.settings.language.is_some() && self.language.is_some())
+        {
+            return Err(invalid(
+                "portable speech setting conflicts with legacy request field",
+            ));
+        }
+        Ok(())
+    }
+    /// Checks both native layers before an adapter writes a portable control.
+    pub(crate) fn check_native(
+        &self,
+        defaults: Option<&Value>,
+        path: &str,
+    ) -> Result<(), RathError> {
+        if [defaults, self.provider_config()]
+            .into_iter()
+            .flatten()
+            .any(|v| v.pointer(path).is_some())
+        {
+            return Err(super::voice::invalid(&format!(
+                "portable speech setting conflicts with native {path}"
+            )));
+        }
+        Ok(())
     }
     /// Sets `voice` for this value.
     pub fn with_voice(mut self, value: super::voice::Voice) -> Self {
         self.voice = Some(value);
         self
     }
-    /// Sets `format` for this value.
+    /// Requests a legacy format or native preset. Use TtsSettings for portable encodings.
     pub fn with_format(mut self, value: String) -> Self {
         self.format = Some(value);
         self
     }
-    /// Sets `language` for this value.
+    /// Sets the legacy top-level language selector, retaining its native override behavior.
     pub fn with_language(mut self, value: String) -> Self {
         self.language = Some(value);
         self
@@ -117,6 +297,11 @@ impl TtsResponse {
         Self {
             mime_type,
             data,
+            provider: None,
+            provider_model: None,
+            usage: None,
+            provider_request_id: None,
+            provider_cost: None,
             raw_metadata: None,
         }
     }

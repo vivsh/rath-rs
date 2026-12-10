@@ -3,6 +3,16 @@ use crate::{JobReceipt, JobStatus, Submission};
 use std::{future::Future, pin::Pin};
 /// Model-bound provider operations with borrowing, Send futures.
 pub trait TtsBackend: Send + Sync {
+    /// Checks a model's local synthesis contract. Custom backends opt into portable settings here.
+    fn validate(&self, request: &TtsRequest) -> Result<(), RathError> {
+        if !request.settings().is_empty() {
+            return Err(RathError::new(
+                crate::ErrorKind::UnsupportedCapability,
+                "portable settings are unsupported by this speech backend",
+            ));
+        }
+        Ok(())
+    }
     /// Whether submissions honor the request's completion webhook URL. Opt in only when supported.
     fn supports_webhook_url(&self) -> bool {
         false
@@ -43,6 +53,7 @@ pub trait TtsBackend: Send + Sync {
 }
 type ErasedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 trait ErasedTtsBackend: Send + Sync {
+    fn validate(&self, request: &TtsRequest) -> Result<(), RathError>;
     fn supports_webhook_url(&self) -> bool;
     fn submit<'a>(
         &'a self,
@@ -56,6 +67,13 @@ trait ErasedTtsBackend: Send + Sync {
     ) -> ErasedFuture<'a, Result<JobStatus<TtsResponse>, RathError>>;
 }
 impl<B: TtsBackend> ErasedTtsBackend for B {
+    fn validate(&self, request: &TtsRequest) -> Result<(), RathError> {
+        if let Some(url) = request.webhook_url() {
+            crate::jobs::check_webhook_url(url, TtsBackend::supports_webhook_url(self))?;
+        }
+        request.validate_settings()?;
+        TtsBackend::validate(self, request)
+    }
     fn supports_webhook_url(&self) -> bool {
         TtsBackend::supports_webhook_url(self)
     }
@@ -64,10 +82,7 @@ impl<B: TtsBackend> ErasedTtsBackend for B {
         request: &'a TtsRequest,
         headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<Submission<TtsResponse>, RathError>> {
-        if let Some(url) = &request.webhook_url
-            && let Err(error) =
-                crate::jobs::check_webhook_url(url, TtsBackend::supports_webhook_url(self))
-        {
+        if let Err(error) = ErasedTtsBackend::validate(self, request) {
             return Box::pin(async move { Err(error) });
         }
         match headers {
@@ -91,6 +106,11 @@ pub struct TtsClient {
     inner: Box<dyn ErasedTtsBackend>,
 }
 impl TtsClient {
+    /// Checks the bound model and request locally. Submission applies the same checks before dispatch.
+    pub fn validate(&self, request: &TtsRequest) -> Result<(), RathError> {
+        self.inner.validate(request)
+    }
+
     /// Prepares a one-use call. Invalid, duplicate and transport-managed headers are rejected.
     pub fn with_provider_header(
         &self,
@@ -135,6 +155,10 @@ impl<'a> crate::ProviderCall<'a, TtsClient> {
     }
 }
 impl TtsBackend for TtsClient {
+    fn validate(&self, request: &TtsRequest) -> Result<(), RathError> {
+        TtsClient::validate(self, request)
+    }
+
     fn supports_webhook_url(&self) -> bool {
         self.inner.supports_webhook_url()
     }

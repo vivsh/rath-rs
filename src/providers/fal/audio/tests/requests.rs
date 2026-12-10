@@ -26,12 +26,10 @@ async fn transcribes_both_models_and_keeps_metadata() {
         ]);
         let client = client(base, model);
         let response = client
-            .finish_transcription(&SttRequest {
-                webhook_url: None,
-                mime_type: "audio/wav".into(),
-                data: vec![0, 255],
-                provider_config: Some(json!({"language_code":"hi"})),
-            })
+            .finish_transcription(
+                &SttRequest::new("audio/wav".into(), vec![0, 255])
+                    .with_provider_config(json!({"language_code":"hi"})),
+            )
             .await
             .unwrap();
         assert_eq!(response.text, "");
@@ -80,13 +78,7 @@ async fn missing_transcript_is_redacted_error() {
         reply(json!({"private":"DISTINCTIVE_SECRET"})),
     ]);
     let error = client(base, WIZPER)
-        .finish_transcription(&SttRequest {
-            webhook_url: None,
-            mime_type: "audio/wav".into(),
-            data: vec![1],
-
-            provider_config: None,
-        })
+        .finish_transcription(&SttRequest::new("audio/wav".into(), vec![1]))
         .await
         .unwrap_err();
     assert!(error.to_string().contains("transcript decoding"));

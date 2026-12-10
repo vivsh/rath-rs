@@ -148,3 +148,61 @@ async fn non_text_metadata_is_preserved() {
     .unwrap_err();
     assert_eq!(error.request_id(), Some(r"req-\xc3\xbf"));
 }
+
+/// A fal image's billing units and a model's native usage object cannot establish a USD charge.
+#[tokio::test]
+async fn fal_image_keeps_units_distinct_from_money() {
+    use crate::images::{ImageOptions, ImageRequest};
+    use crate::{GenerationMetadata, ModelUrl};
+
+    let body = json!({"images":[{"url":"https://example.org/image.png"}], "usage":{"cost":7}});
+    let base = serve(
+        200,
+        "Content-Type: application/json\r\nX-Fal-Billable-Units: 2.5\r\nX-Request-Id: proxy-1\r\nX-Fal-Request-Id: fal-generation-42\r\n",
+        body.to_string().into_bytes(),
+        None,
+    );
+    let mut url = ModelUrl::parse("fal:///fal-ai/flux/schnell").unwrap();
+    url.base_url = Some(base);
+    url.api_key = Some("test-key".into());
+    let client = crate::providers::create_image_client(&url, ImageOptions::default()).unwrap();
+    let response = client
+        .generate_image(&ImageRequest::new("garden".into()))
+        .await
+        .unwrap();
+    assert_eq!(response.provider_request_id(), Some("fal-generation-42"));
+    assert!(response.provider_cost().is_none());
+}
+
+/// ElevenLabs' character charge is a metering quantity, even when explicitly zero.
+#[tokio::test]
+async fn elevenlabs_character_cost_is_not_money() {
+    use crate::audio::{
+        tts::{TtsOptions, TtsRequest},
+        voice::Voice,
+    };
+    use crate::{GenerationMetadata, ModelUrl};
+
+    for credits in [0, 42] {
+        let base = serve(
+            200,
+            &format!("Content-Type: audio/mpeg\r\ncharacter-cost: {credits}\r\n"),
+            b"speech".to_vec(),
+            None,
+        );
+        let mut url = ModelUrl::parse("elevenlabs:///eleven_v3").unwrap();
+        url.base_url = Some(base);
+        url.api_key = Some("test-key".into());
+        let client = crate::providers::create_tts_client(&url, TtsOptions::default()).unwrap();
+        let crate::Submission::Complete(response) = client
+            .submit(
+                &TtsRequest::new("Hello".into()).with_voice(Voice::id("elevenlabs", "voice123")),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected direct ElevenLabs speech")
+        };
+        assert!(response.provider_cost().is_none());
+    }
+}

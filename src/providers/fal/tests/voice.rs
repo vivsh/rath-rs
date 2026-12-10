@@ -123,27 +123,13 @@ async fn cloning_validates_all_typed_fields() {
         transcript: Some("Hello".into()),
     };
     for request in [
-        VoiceCloneRequest {
-            samples: vec![sample.clone()],
-            name: Some("Nadia".into()),
-            ..Default::default()
-        },
-        VoiceCloneRequest {
-            samples: vec![sample.clone(), sample.clone()],
-            ..Default::default()
-        },
-        VoiceCloneRequest {
-            samples: vec![VoiceSample {
-                transcript: None,
-                ..sample.clone()
-            }],
-            ..Default::default()
-        },
-        VoiceCloneRequest {
-            samples: vec![sample],
-            provider_config: Some(json!([])),
-            ..Default::default()
-        },
+        VoiceCloneRequest::new(vec![sample.clone()]).with_name("Nadia".into()),
+        VoiceCloneRequest::new(vec![sample.clone(), sample.clone()]),
+        VoiceCloneRequest::new(vec![VoiceSample {
+            transcript: None,
+            ..sample.clone()
+        }]),
+        VoiceCloneRequest::new(vec![sample]).with_provider_config(json!([])),
     ] {
         assert_eq!(
             client.finish_clone(&request).await.unwrap_err().kind(),

@@ -5,7 +5,7 @@ use crate::audio::voice::{VoiceData, invalid, valid_audio_mime, validate_config}
 use crate::core::error::http;
 use crate::llm::native_defaults;
 use crate::{ErrorKind, Provider, RathError, Submission};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 pub(super) const OPERATION: &str = "speech synthesis";
 
@@ -13,6 +13,7 @@ pub(super) const OPERATION: &str = "speech synthesis";
 pub(super) fn payload(
     provider: Provider,
     model: &str,
+    contract: &str,
     scope: &str,
     defaults: Option<&Value>,
     request: &TtsRequest,
@@ -22,7 +23,7 @@ pub(super) fn payload(
     if request.input.trim().is_empty() {
         return Err(invalid("speech input must not be blank"));
     }
-    if request.language.is_some()
+    if request.language().is_some()
         || (provider == Provider::OpenAi && request.instructions.is_some())
     {
         return Err(RathError::unsupported(
@@ -47,7 +48,8 @@ pub(super) fn payload(
         };
         payload["voice"] = json!(id);
     }
-    if let Some(format) = &request.format {
+    apply_settings(&provider, contract, defaults, request, &mut payload)?;
+    if let Some(format) = request.format() {
         payload["response_format"] = json!(format);
     }
     if let Some(instructions) = &request.instructions {
@@ -69,6 +71,67 @@ pub(super) fn payload(
     Ok(payload)
 }
 
+/// Adds an adapter-owned leaf to a native control object without replacing adjacent overrides.
+pub(super) fn set_field(
+    payload: &mut Map<String, Value>,
+    parent: &str,
+    key: &str,
+    value: Value,
+) -> Result<(), RathError> {
+    let object = payload
+        .entry(parent)
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| {
+            RathError::new(ErrorKind::Validation, format!("{parent} must be an object"))
+        })?;
+    object.insert(key.into(), value);
+    Ok(())
+}
+
+/// Verifies portable controls against the selected OpenAI or OpenRouter model contract.
+fn apply_settings(
+    provider: &Provider,
+    contract: &str,
+    defaults: Option<&Value>,
+    request: &TtsRequest,
+    payload: &mut Value,
+) -> Result<(), RathError> {
+    let settings = request.settings();
+    if settings.is_empty() {
+        return Ok(());
+    }
+    let openai = provider == &Provider::OpenAi
+        && matches!(contract, "tts-1" | "tts-1-hd" | "gpt-4o-mini-tts");
+    let kokoro = provider == &Provider::OpenRouter && contract == "hexgrad/kokoro-82m";
+    if !openai && !kokoro {
+        return Err(RathError::unsupported(
+            provider.clone(),
+            "portable settings for selected speech model",
+        ));
+    }
+    if let Some(speed) = settings.speed() {
+        request.check_native(defaults, "/speed")?;
+        if !(0.25..=4.0).contains(&speed) {
+            return Err(RathError::unsupported(
+                provider.clone(),
+                "requested speech speed",
+            ));
+        }
+        payload["speed"] = json!(speed);
+    }
+    if let Some(format) = settings.format() {
+        request.check_native(defaults, "/response_format")?;
+        if kokoro && format != crate::audio::tts::TtsFormat::Mp3 {
+            return Err(RathError::unsupported(
+                provider.clone(),
+                "requested Kokoro speech encoding",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Reads complete audio with the provider's MIME fallback and preserves failed wire responses.
 pub(super) async fn read_audio(
     response: reqwest::Response,
@@ -76,12 +139,28 @@ pub(super) async fn read_audio(
     api_key: &str,
     format: Option<&str>,
 ) -> Result<Submission<TtsResponse>, RathError> {
+    let request_id = http::request_id(&response, &[api_key]);
+    let (mime_type, bytes) =
+        read_buffered_audio(response, provider.clone(), OPERATION, api_key, format).await?;
+    let mut output = TtsResponse::new(mime_type, bytes).with_provider(provider);
+    output.provider_request_id = request_id;
+    Ok(Submission::Complete(output))
+}
+
+/// Reads a direct audio response with format-aware MIME fallback and operation-specific diagnostics.
+pub(super) async fn read_buffered_audio(
+    response: reqwest::Response,
+    provider: Provider,
+    operation: &'static str,
+    api_key: &str,
+    format: Option<&str>,
+) -> Result<(String, Vec<u8>), RathError> {
     let openrouter = provider == Provider::OpenRouter;
     let content_type = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok());
-    let mime_type = if openrouter {
+    let mime_type = if openrouter || format.is_some() {
         let fallback = match format.unwrap_or("pcm") {
             "pcm" => "audio/pcm",
             "mp3" => "audio/mpeg",
@@ -99,7 +178,7 @@ pub(super) async fn read_audio(
     }
     .to_owned();
     let bytes = if openrouter {
-        http::read_checked(response, provider.clone(), OPERATION, &[api_key], |bytes| {
+        http::read_checked(response, provider.clone(), operation, &[api_key], |bytes| {
             let mime = mime_type
                 .split(';')
                 .next()
@@ -109,15 +188,15 @@ pub(super) async fn read_audio(
             if bytes.is_empty() || !valid_audio_mime(&mime) {
                 return Err(RathError::new(
                     ErrorKind::InvalidResponse,
-                    "OpenRouter speech response must contain audio",
+                    "OpenRouter response must contain audio",
                 )
-                .with_context(provider, OPERATION));
+                .with_context(provider, operation));
             }
             Ok(())
         })
         .await?
     } else {
-        http::read(response, provider, OPERATION, &[api_key]).await?
+        http::read(response, provider, operation, &[api_key]).await?
     };
-    Ok(Submission::Complete(TtsResponse::new(mime_type, bytes)))
+    Ok((mime_type, bytes))
 }

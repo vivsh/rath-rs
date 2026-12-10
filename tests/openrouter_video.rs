@@ -7,7 +7,7 @@ use http::{json as reply, serve};
 use rath::images::ImageData;
 use rath::registry::{ProviderRegistry, WebhookBinding};
 use rath::video::{VideoClient, VideoData, VideoInput, VideoJobStatus, VideoOptions, VideoRequest};
-use rath::{ErrorKind, JobReceipt, JobStatus};
+use rath::{ErrorKind, GenerationMetadata, JobReceipt, JobStatus, Provider, ProviderCost};
 use serde_json::{Value, json};
 
 const KEY_ENV: &str = "RATH_OPENROUTER_VIDEO_TEST_KEY";
@@ -73,11 +73,11 @@ async fn restores_openrouter_video_receipt() {
             json!({"id":"job-1","status":"pending"}).to_string(),
         ),
         reply(json!({"id":"job-1","status":"in_progress"})),
-        reply(json!({
-            "id":"job-1","status":"completed","usage":{"cost":0.45},
+        (200, "application/json", r#"{
+            "id":"job-1","status":"completed","usage":{"cost":0.4500000000000000000000000001},
             "urls":["https://media.example/video?sig=private","https://media.example/video-2?sig=private"],
             "unsigned_urls":["BASE/api/v1/videos/job-1/content?index=0","BASE/api/v1/videos/job-1/content?index=1"]
-        })),
+        }"#.to_owned()),
     ]);
     let first = ProviderRegistry::with_builtins()
         .video(
@@ -132,6 +132,12 @@ async fn restores_openrouter_video_receipt() {
     assert!(
         matches!(&output.videos[1], VideoData::Url { url } if url == "https://media.example/video-2?sig=private")
     );
+    assert_eq!(
+        output.provider_cost(),
+        Some(&ProviderCost::new("0.4500000000000000000000000001", "USD").unwrap())
+    );
+    assert_eq!(output.provider(), Some(&Provider::OpenRouter));
+    assert_eq!(output.provider_request_id(), None);
     assert_eq!(output.raw_metadata.unwrap()["usage"]["cost"], 0.45);
 
     let wires: Vec<_> = wires.try_iter().collect();
@@ -431,7 +437,7 @@ async fn verifies_and_parses_signed_video_webhooks() {
         .await
         .unwrap();
     let route = "openrouter-video";
-    let done = br#"{"type":"video.generation.completed","data":{"id":"job-1","status":"completed","model":"google/veo-3.1","urls":["https://media.example/clip?sig=opaque"]}}"#;
+    let done = br#"{"type":"video.generation.completed","data":{"id":"job-1","status":"completed","model":"google/veo-3.1","usage":{"cost":2.50000000000000000000000001e-2},"urls":["https://media.example/clip?sig=opaque"]}}"#;
     let failed = br#"{"type":"video.generation.failed","data":{"id":"job-1","status":"failed","model":null,"error":"fixture-video-key refused"}}"#;
     let no_media =
         br#"{"type":"video.generation.completed","data":{"id":"job-1","status":"completed"}}"#;
@@ -449,8 +455,14 @@ async fn verifies_and_parses_signed_video_webhooks() {
         .await
         .unwrap();
     assert_eq!(event.job_id, "job-1");
-    assert!(
-        matches!(event.status, VideoJobStatus::Succeeded { response } if response.videos.len() == 1)
+    let VideoJobStatus::Succeeded { response } = event.status else {
+        panic!("expected completed webhook");
+    };
+    assert_eq!(response.videos.len(), 1);
+    assert_eq!(response.provider_model(), Some(MODEL));
+    assert_eq!(
+        response.provider_cost(),
+        Some(&ProviderCost::new("0.0250000000000000000000000001", "USD").unwrap())
     );
     let event = client
         .parse_webhook(&signed_headers(failed, 0), failed)

@@ -111,13 +111,8 @@ fn rejects_invalid_tts_requests() {
 /// Encodes binary bytes faithfully and keeps language settings in the selected native schema.
 #[test]
 fn stt_data_uri_and_precedence() {
-    let request = SttRequest {
-        webhook_url: None,
-        mime_type: "audio/wav".into(),
-        data: vec![0, 255, 1, 128],
-
-        provider_config: Some(json!({"audio_url":"untrusted", "language":null})),
-    };
+    let request = SttRequest::new("audio/wav".into(), vec![0, 255, 1, 128])
+        .with_provider_config(json!({"audio_url":"untrusted", "language":null}));
     for model in [WIZPER, SCRIBE] {
         let payload = stt_payload(model, &Some(json!({"language":"en"})), &request).unwrap();
         assert_eq!(payload["audio_url"], "data:audio/wav;base64,AP8BgA==");
@@ -128,13 +123,7 @@ fn stt_data_uri_and_precedence() {
 /// Rejects invalid MIME syntax, empty audio, unsupported models and non-object settings.
 #[test]
 fn rejects_invalid_stt_requests() {
-    let mut request = SttRequest {
-        webhook_url: None,
-        mime_type: "audio/wav".into(),
-        data: vec![1],
-
-        provider_config: None,
-    };
+    let mut request = SttRequest::new("audio/wav".into(), vec![1]);
     assert!(stt_payload("unknown", &None, &request).is_err());
     assert!(stt_payload(WIZPER, &Some(json!(1)), &request).is_err());
     for mime in [
@@ -165,4 +154,56 @@ fn resolves_download_mime_without_hiding_errors() {
     assert_eq!(download_mime(None, Some("audio/wav")).unwrap(), "audio/wav");
     assert!(download_mime(Some("text/html"), Some("audio/wav")).is_err());
     assert!(download_mime(None, None).is_err());
+}
+
+/// Keeps the ordered prompt and maps a scoped reference to the Seed Audio array.
+#[test]
+fn seed_audio_speech_uses_the_typed_voice_reference() {
+    use crate::audio::voice::{Voice, VoiceData, VoiceSample};
+
+    let mut request =
+        TtsRequest::new("Narrator (sad): \"Wait.\"\nNarrator (angry): \"Answer me!\"".into());
+    request.language = Some("en".into());
+    request.provider_config = Some(json!({
+        "audio_urls": ["https://example.com/unused.mp3"],
+        "image_url": "https://example.com/unused.jpg"
+    }));
+    request.voice = Some(Voice::new(
+        "fal/bytedance/seed-audio-1.5".into(),
+        VoiceData::ReferenceAudio {
+            samples: vec![VoiceSample {
+                mime_type: "audio/mpeg".into(),
+                data: vec![1, 2, 3],
+                transcript: Some("Reference words.".into()),
+            }],
+        },
+    ));
+    let payload = tts_payload(SEED_AUDIO, &None, &request).unwrap();
+    assert_eq!(
+        payload["audio_urls"],
+        json!(["data:audio/mpeg;base64,AQID"])
+    );
+    assert_eq!(
+        payload["prompt"],
+        json!(format!(
+            "[Perform the dialogue in English.]\n{}",
+            request.input
+        ))
+    );
+    assert!(!payload.contains_key("image_url"));
+    assert!(!payload.contains_key("text"));
+
+    request.language = Some("es-MX".into());
+    let payload = tts_payload(SEED_AUDIO, &None, &request).unwrap();
+    assert!(
+        payload["prompt"]
+            .as_str()
+            .unwrap()
+            .starts_with("[Perform the dialogue in Mexican Spanish.]")
+    );
+    request.language = Some("sv".into());
+    assert!(tts_payload(SEED_AUDIO, &None, &request).is_err());
+    request.language = Some("en".into());
+    request.voice = Some(Voice::id("fal/bytedance/seed-audio-1.5", "wrong-kind"));
+    assert!(tts_payload(SEED_AUDIO, &None, &request).is_err());
 }

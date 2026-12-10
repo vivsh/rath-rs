@@ -38,8 +38,10 @@ fn constraints(model: &str, parameters: &Value, input: &VideoInput) -> Result<()
             "high-resolution Veo generation requires 8 seconds",
         ));
     }
-    if matches!(input, VideoInput::ImageToVideo { .. })
-        && parameters["personGeneration"].as_str() == Some("allow_all")
+    if matches!(
+        input,
+        VideoInput::ImageToVideo { .. } | VideoInput::ReferenceToVideo { .. }
+    ) && parameters["personGeneration"].as_str() == Some("allow_all")
     {
         return Err(media::invalid(
             "Veo image-to-video requires personGeneration allow_adult when specified",

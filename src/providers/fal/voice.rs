@@ -5,7 +5,14 @@ use crate::audio::voice_design::VoiceDesignBackend;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::json;
 
-use super::{FalClient, audio::MINIMAX_SPEECH, merged_config, queue};
+use super::{
+    FalClient,
+    audio::{
+        CHATTERBOX, CHATTERBOX_TURBO, F5_TTS, GEMINI_LITE, GEMINI_SPEECH, MINIMAX_SPEECH,
+        MINIMAX_TURBO, SEED_AUDIO,
+    },
+    merged_config, queue,
+};
 use crate::audio::{
     tts::TtsRequest,
     voice::{Voice, VoiceData, VoiceSample, invalid, validate_config, validate_samples},
@@ -15,7 +22,7 @@ use crate::audio::{
         VoicePreview,
     },
 };
-use crate::core::{ErrorKind, Provider, RathError, error::http};
+use crate::core::{Provider, RathError, error::http};
 use crate::{JobOperation, JobReceipt, JobStatus, Submission};
 use serde_json::{Map, Value};
 
@@ -24,6 +31,12 @@ pub(super) const CLONE: &str = "fal-ai/qwen-3-tts/clone-voice/1.7b";
 pub(super) const SPEECH: &str = "fal-ai/qwen-3-tts/text-to-speech/1.7b";
 const SCOPE: &str = "fal/qwen3-tts-1.7b";
 const FORMAT: &str = "qwen3-tts-1.7b/safetensors";
+const MINIMAX_CLONE: &str = "fal-ai/minimax/voice-clone";
+const MINIMAX_SCOPE: &str = "fal/minimax/speech-2.8-hd";
+const CHATTERBOX_SCOPE: &str = "fal/resemble-ai/chatterbox";
+const F5_SCOPE: &str = "fal/f5-tts";
+const GEMINI_SCOPE: &str = "fal/google/gemini-3.8-tts";
+const SEED_AUDIO_SCOPE: &str = "fal/bytedance/seed-audio-1.5";
 
 /// Constructs only the verified Qwen design endpoint.
 pub(crate) fn new_design(
@@ -42,12 +55,12 @@ pub(crate) fn new_design(
     )?))
 }
 
-/// Constructs only the verified Qwen embedding-extraction endpoint.
+/// Constructs a verified Fal voice cloning client.
 pub(crate) fn new_clone(
     url: &crate::core::ModelUrl,
     options: VoiceCloneOptions,
 ) -> Result<VoiceCloneClient, RathError> {
-    if url.contract_model() != CLONE {
+    if !matches!(url.contract_model(), CLONE | MINIMAX_CLONE) {
         return Err(RathError::unsupported(
             Provider::Fal,
             "voice clone endpoint",
@@ -60,6 +73,19 @@ pub(crate) fn new_clone(
 }
 
 impl VoiceDesignBackend for FalClient {
+    fn validate(&self, request: &VoiceDesignRequest) -> Result<(), RathError> {
+        validate_config(request.provider_config.as_ref())?;
+        if request.description.trim().is_empty() || request.text.trim().is_empty() {
+            return Err(invalid(
+                "voice description and sample text must not be blank",
+            ));
+        }
+        if let Some(language) = &request.language {
+            qwen_language(language)?;
+        }
+        Ok(())
+    }
+
     fn supports_webhook_url(&self) -> bool {
         true
     }
@@ -75,12 +101,6 @@ impl VoiceDesignBackend for FalClient {
         request: &VoiceDesignRequest,
         headers: &::http::HeaderMap,
     ) -> Result<Submission<VoiceDesignResponse>, RathError> {
-        validate_config(request.provider_config.as_ref())?;
-        if request.description.trim().is_empty() || request.text.trim().is_empty() {
-            return Err(invalid(
-                "voice description and sample text must not be blank",
-            ));
-        }
         let mut payload = merged_config(&self.provider_config, &request.provider_config);
         payload.insert("prompt".into(), json!(request.description));
         payload.insert("text".into(), json!(request.text));
@@ -122,24 +142,58 @@ impl VoiceDesignBackend for FalClient {
         .await?
         .finish(|raw| async move {
             let (mime_type, data) = super::audio::download(self, &raw).await?;
-            Ok(VoiceDesignResponse {
-                previews: vec![VoicePreview {
-                    sample: VoiceSample {
-                        mime_type,
-                        data,
-                        transcript: Some(text.clone()),
-                    },
-                    scope: SCOPE.into(),
-                    registration_token: None,
-                }],
-                raw_metadata: Some(raw),
-            })
+            Ok(VoiceDesignResponse::new(vec![VoicePreview {
+                sample: VoiceSample {
+                    mime_type,
+                    data,
+                    transcript: Some(text.clone()),
+                },
+                scope: SCOPE.into(),
+                registration_token: None,
+            }])
+            .with_provider(Provider::Fal)
+            .with_provider_request_id(&job.id)
+            .with_raw_metadata(raw))
         })
         .await
     }
 }
 
+/// Both fal cloning contracts take exactly one reference recording.
+fn clone_sample(request: &VoiceCloneRequest) -> Result<&VoiceSample, RathError> {
+    match request.samples.as_slice() {
+        [sample] => Ok(sample),
+        _ => Err(invalid("Fal cloning requires exactly one reference sample")),
+    }
+}
+
 impl VoiceCloneBackend for FalClient {
+    fn validate(&self, request: &VoiceCloneRequest) -> Result<(), RathError> {
+        validate_samples(&request.samples)?;
+        validate_config(request.provider_config.as_ref())?;
+        let sample = clone_sample(request)?;
+        if request.name.is_some() {
+            return Err(invalid("this Fal cloning endpoint does not support a name"));
+        }
+        match self.contract_model() {
+            CLONE if request.settings().noise_reduction().is_some() => Err(RathError::unsupported(
+                Provider::Fal,
+                "noise reduction for Qwen voice cloning",
+            )),
+            CLONE if sample.transcript.is_none() => {
+                Err(invalid("Qwen cloning requires a transcript"))
+            }
+            CLONE => Ok(()),
+            MINIMAX_CLONE => {
+                request.check_noise_reduction(self.provider_config.as_ref(), "noise_reduction")
+            }
+            _ => Err(RathError::unsupported(
+                Provider::Fal,
+                "voice cloning for selected endpoint",
+            )),
+        }
+    }
+
     fn supports_webhook_url(&self) -> bool {
         true
     }
@@ -152,34 +206,24 @@ impl VoiceCloneBackend for FalClient {
         request: &VoiceCloneRequest,
         headers: &::http::HeaderMap,
     ) -> Result<Submission<Voice>, RathError> {
-        validate_samples(&request.samples)?;
-        validate_config(request.provider_config.as_ref())?;
-        if request.samples.len() != 1 || request.name.is_some() {
-            return Err(invalid(
-                "Qwen cloning requires one sample and does not support a name",
-            ));
-        }
-        let sample = &request.samples[0];
-        let transcript = sample
-            .transcript
-            .as_deref()
-            .ok_or_else(|| invalid("Qwen cloning requires a transcript"))?;
-        validate(self, &sample.data, &sample.mime_type, transcript)?;
+        let sample = clone_sample(request)?;
         let mut payload = merged_config(&self.provider_config, &request.provider_config);
-        payload.insert(
-            "audio_url".into(),
-            json!(format!(
-                "data:{};base64,{}",
-                sample.mime_type,
-                STANDARD.encode(&sample.data)
-            )),
-        );
-        payload.insert("reference_text".into(), json!(transcript));
+        payload.insert("audio_url".into(), sample_uri(sample));
+        if self.contract_model() == CLONE {
+            payload.insert("reference_text".into(), json!(sample.transcript));
+        } else {
+            if let Some(enabled) = request.settings().noise_reduction() {
+                payload.insert("noise_reduction".into(), json!(enabled));
+            }
+            payload
+                .entry("text")
+                .or_insert(json!("Hello, this is a preview of your cloned voice!"));
+        }
         queue::submit(
             self,
             headers,
             JobOperation::VoiceClone {
-                transcript: Some(transcript.into()),
+                transcript: sample.transcript.clone(),
             },
             payload,
             request.webhook_url.as_deref(),
@@ -195,6 +239,19 @@ impl VoiceCloneBackend for FalClient {
         job: &JobReceipt,
         headers: &::http::HeaderMap,
     ) -> Result<JobStatus<Voice>, RathError> {
+        if !matches!(job.operation, JobOperation::VoiceClone { .. }) {
+            return Err(invalid("expected voice clone receipt"));
+        }
+        if self.contract_model() == MINIMAX_CLONE {
+            return queue::poll(self, headers, job, &job.operation, |raw| {
+                let id = raw["custom_voice_id"]
+                    .as_str()
+                    .filter(|id| !id.trim().is_empty())
+                    .ok_or_else(|| RathError::invalid("missing custom_voice_id", &raw))?;
+                Ok(Voice::id(MINIMAX_SCOPE, id))
+            })
+            .await;
+        }
         let JobOperation::VoiceClone {
             transcript: Some(text),
         } = &job.operation
@@ -235,17 +292,35 @@ pub(super) fn condition(
     if let Some(voice) = &request.voice {
         apply_voice(model, voice, payload)?;
     }
-    if let Some(language) = &request.language {
+    if model == SEED_AUDIO {
+        return seed_audio_direction(request, payload);
+    }
+    if let Some(language) = request.language() {
         if model != SPEECH {
             return Err(RathError::unsupported(
                 Provider::Fal,
                 "typed language for selected model",
             ));
         }
-        payload.insert("language".into(), json!(qwen_language(language)?));
+        payload.insert(
+            "language".into(),
+            json!(speech_language(request, language, qwen_language)?),
+        );
     }
     if let Some(instructions) = &request.instructions {
-        if model != SPEECH || payload.contains_key("speaker_voice_embedding_file_url") {
+        if matches!(model, GEMINI_SPEECH | GEMINI_LITE) {
+            if instructions.trim().is_empty() {
+                return Err(invalid("instructions must not be blank"));
+            }
+            payload.insert("style_instructions".into(), json!(instructions));
+            return Ok(());
+        }
+        if model != SPEECH
+            || payload.contains_key("speaker_voice_embedding_file_url")
+            || request
+                .voice()
+                .is_some_and(|v| matches!(v.data, VoiceData::Embedding { .. }))
+        {
             return Err(RathError::unsupported(
                 Provider::Fal,
                 "delivery instructions for selected voice",
@@ -259,6 +334,85 @@ pub(super) fn condition(
     Ok(())
 }
 
+/// Places optional typed direction before the Seed Audio speech prompt.
+fn seed_audio_direction(
+    request: &TtsRequest,
+    payload: &mut Map<String, Value>,
+) -> Result<(), RathError> {
+    let language = request
+        .language()
+        .map(|tag| speech_language(request, tag, seed_audio_language))
+        .transpose()?
+        .map(|language| format!("[Perform the dialogue in {language}.]\n"))
+        .unwrap_or_default();
+    let instructions = request.instructions.as_deref().unwrap_or_default();
+    if request.instructions.is_some() && instructions.trim().is_empty() {
+        return Err(invalid("instructions must not be blank"));
+    }
+    if !language.is_empty() || !instructions.is_empty() {
+        let separator = if instructions.is_empty() { "" } else { "\n" };
+        payload.insert(
+            "prompt".into(),
+            json!(format!(
+                "{language}{instructions}{separator}{}",
+                request.input
+            )),
+        );
+    }
+    Ok(())
+}
+
+/// Preserves the historical language error for legacy requests and reports unsupported portable tags.
+fn speech_language(
+    request: &TtsRequest,
+    tag: &str,
+    map: fn(&str) -> Result<&'static str, RathError>,
+) -> Result<&'static str, RathError> {
+    map(tag).map_err(|e| {
+        if request.settings().language().is_some() {
+            RathError::unsupported(Provider::Fal, "requested speech language")
+        } else {
+            e
+        }
+    })
+}
+
+/// Maps the documented generation languages and preserves regional variants.
+fn seed_audio_language(tag: &str) -> Result<&'static str, RathError> {
+    match tag {
+        "zh" => Ok("Chinese"),
+        "en" => Ok("English"),
+        "ja" => Ok("Japanese"),
+        "ko" => Ok("Korean"),
+        "es-MX" => Ok("Mexican Spanish"),
+        "de" => Ok("German"),
+        "fr" => Ok("French"),
+        "pt-BR" => Ok("Brazilian Portuguese"),
+        "th" => Ok("Thai"),
+        "id" => Ok("Indonesian"),
+        "vi" => Ok("Vietnamese"),
+        "ms" => Ok("Malay"),
+        "ar" => Ok("Arabic"),
+        "es-ES" => Ok("European Spanish"),
+        "pt-PT" => Ok("European Portuguese"),
+        "fil" => Ok("Filipino"),
+        "it" => Ok("Italian"),
+        "ru" => Ok("Russian"),
+        "nl" => Ok("Dutch"),
+        "pl" => Ok("Polish"),
+        "tr" => Ok("Turkish"),
+        "fi" => Ok("Finnish"),
+        "da" => Ok("Danish"),
+        "no" => Ok("Norwegian"),
+        "cs" => Ok("Czech"),
+        "hu" => Ok("Hungarian"),
+        "el" => Ok("Greek"),
+        "ro" => Ok("Romanian"),
+        "hi" => Ok("Hindi"),
+        _ => Err(invalid("unsupported explicit Seed Audio language tag")),
+    }
+}
+
 /// Replaces all competing native identity fields with the explicit typed voice.
 fn apply_voice(
     model: &str,
@@ -268,7 +422,11 @@ fn apply_voice(
     let scope = match model {
         SPEECH => SCOPE,
         "fal-ai/kokoro/american-english" => "fal/kokoro/american-english",
-        MINIMAX_SPEECH => "fal/minimax/speech-2.8-hd",
+        MINIMAX_SPEECH | MINIMAX_TURBO => MINIMAX_SCOPE,
+        CHATTERBOX | CHATTERBOX_TURBO => CHATTERBOX_SCOPE,
+        F5_TTS => F5_SCOPE,
+        GEMINI_SPEECH | GEMINI_LITE => GEMINI_SCOPE,
+        SEED_AUDIO => SEED_AUDIO_SCOPE,
         _ => "fal/elevenlabs",
     };
     voice.validate(scope)?;
@@ -280,7 +438,7 @@ fn apply_voice(
         payload.remove(key);
     }
     match &voice.data {
-        VoiceData::Id(id) if model == MINIMAX_SPEECH => {
+        VoiceData::Id(id) if matches!(model, MINIMAX_SPEECH | MINIMAX_TURBO) => {
             let settings = payload
                 .entry("voice_setting")
                 .or_insert_with(|| json!({}))
@@ -288,21 +446,48 @@ fn apply_voice(
                 .ok_or_else(|| invalid("MiniMax voice_setting must be an object"))?;
             settings.insert("voice_id".into(), json!(id));
         }
-        VoiceData::Id(id) => {
+        VoiceData::ReferenceAudio { samples }
+            if matches!(model, CHATTERBOX | CHATTERBOX_TURBO | F5_TTS) =>
+        {
+            let [sample] = samples.as_slice() else {
+                return Err(invalid(
+                    "this speech model requires exactly one reference recording",
+                ));
+            };
+            if model == F5_TTS {
+                payload.remove("ref_text");
+                if let Some(text) = &sample.transcript {
+                    payload.insert("ref_text".into(), json!(text));
+                }
+            }
+        }
+        VoiceData::ReferenceAudio { samples } if model == SEED_AUDIO => {
+            let [sample] = samples.as_slice() else {
+                return Err(invalid(
+                    "Seed Audio speech requires one reference recording",
+                ));
+            };
+            if !matches!(
+                sample.mime_type.as_str(),
+                "audio/mpeg" | "audio/wav" | "audio/x-wav"
+            ) || sample.data.len() > 15_000_000
+            {
+                return Err(invalid(
+                    "Seed Audio accepts an MP3 or WAV reference up to 15 MB",
+                ));
+            }
+            payload.remove("image_url");
+        }
+        VoiceData::Id(id)
+            if !matches!(model, CHATTERBOX | CHATTERBOX_TURBO | F5_TTS | SEED_AUDIO) =>
+        {
             payload.insert("voice".into(), json!(id));
         }
         VoiceData::Embedding {
             format,
-            data,
             reference_text,
+            ..
         } if model == SPEECH && format == FORMAT => {
-            payload.insert(
-                "speaker_voice_embedding_file_url".into(),
-                json!(format!(
-                    "data:application/octet-stream;base64,{}",
-                    STANDARD.encode(data)
-                )),
-            );
             if let Some(text) = reference_text {
                 payload.insert("reference_text".into(), json!(text));
             }
@@ -315,6 +500,32 @@ fn apply_voice(
         }
     }
     Ok(())
+}
+
+/// Attaches validated voice media only when constructing the final submission body.
+pub(super) fn encode_speech_media(model: &str, voice: &Voice, payload: &mut Map<String, Value>) {
+    match &voice.data {
+        VoiceData::ReferenceAudio { samples } => {
+            if let [sample] = samples.as_slice() {
+                let value = sample_uri(sample);
+                match model {
+                    SEED_AUDIO => payload.insert("audio_urls".into(), Value::Array(vec![value])),
+                    F5_TTS => payload.insert("ref_audio_url".into(), value),
+                    _ => payload.insert("audio_url".into(), value),
+                };
+            }
+        }
+        VoiceData::Embedding { data, .. } => {
+            payload.insert(
+                "speaker_voice_embedding_file_url".into(),
+                json!(format!(
+                    "data:application/octet-stream;base64,{}",
+                    STANDARD.encode(data)
+                )),
+            );
+        }
+        VoiceData::Id(_) => {}
+    }
 }
 
 /// Maps only supported base language tags; regional accent is not inferred from a language.
@@ -334,34 +545,13 @@ fn qwen_language(tag: &str) -> Result<&'static str, RathError> {
     }
 }
 
-/// Rejects unsupported endpoints and malformed inputs before submitting a paid job.
-fn validate(
-    client: &FalClient,
-    data: &[u8],
-    mime_type: &str,
-    reference_text: &str,
-) -> Result<(), RathError> {
-    if client.contract_model() != CLONE {
-        return Err(RathError::unsupported(
-            Provider::Fal,
-            "voice cloning for selected endpoint",
-        ));
-    }
-    if data.is_empty()
-        || reference_text.trim().is_empty()
-        || !mime_type.strip_prefix("audio/").is_some_and(|subtype| {
-            !subtype.is_empty()
-                && subtype
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&b))
-        })
-    {
-        return Err(RathError::new(
-            ErrorKind::Validation,
-            "voice cloning requires audio and a transcript",
-        ));
-    }
-    Ok(())
+/// Encodes an already validated typed reference recording for Fal.
+fn sample_uri(sample: &VoiceSample) -> Value {
+    json!(format!(
+        "data:{};base64,{}",
+        sample.mime_type,
+        STANDARD.encode(&sample.data)
+    ))
 }
 
 /// Downloads opaque model data without credentials, rejecting empty or non-binary responses.

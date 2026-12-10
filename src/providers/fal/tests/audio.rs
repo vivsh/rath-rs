@@ -4,14 +4,11 @@ use super::http::{json as reply, serve};
 use crate::audio::tts::{TtsOptions, TtsRequest};
 use crate::core::ModelUrl;
 fn clone_request(data: Vec<u8>, mime: &str, text: &str) -> VoiceCloneRequest {
-    VoiceCloneRequest {
-        samples: vec![VoiceSample {
-            data,
-            mime_type: mime.into(),
-            transcript: Some(text.into()),
-        }],
-        ..Default::default()
-    }
+    VoiceCloneRequest::new(vec![VoiceSample {
+        data,
+        mime_type: mime.into(),
+        transcript: Some(text.into()),
+    }])
 }
 use crate::audio::{
     voice::{Voice, VoiceData, VoiceSample},
@@ -298,3 +295,136 @@ async fn kokoro_complete_path() {
 use crate::media_jobs::SpeechFixture as _;
 
 use crate::media_jobs::CloneFixture as _;
+
+/// Sends each typed voice and native cue through Fal's queue and downloads its exact audio result.
+#[tokio::test]
+async fn extended_speech_endpoints_use_their_own_wire_contracts() {
+    for (model, app, scope, expected, result) in [
+        (
+            "fal-ai/minimax/speech-2.8-turbo",
+            "fal-ai/minimax",
+            "fal/minimax/speech-2.8-hd",
+            json!({"prompt":"Hello", "voice_setting":{"voice_id":"Kore","emotion":"happy"},"output_format":"url"}),
+            json!({"audio":{"url":"BASE/audio"}}),
+        ),
+        (
+            "fal-ai/chatterbox/text-to-speech",
+            "fal-ai/chatterbox",
+            "fal/resemble-ai/chatterbox",
+            json!({"text":"Hello","audio_url":"data:audio/wav;base64,AQID"}),
+            json!({"audio":{"url":"BASE/audio"}}),
+        ),
+        (
+            "fal-ai/chatterbox/text-to-speech/turbo",
+            "fal-ai/chatterbox",
+            "fal/resemble-ai/chatterbox",
+            json!({"text":"Hello","audio_url":"data:audio/wav;base64,AQID"}),
+            json!({"audio":"BASE/audio"}),
+        ),
+        (
+            "fal-ai/f5-tts",
+            "fal-ai/f5-tts",
+            "fal/f5-tts",
+            json!({"gen_text":"Hello","ref_audio_url":"data:audio/wav;base64,AQID","ref_text":"Exact words"}),
+            json!({"audio_url":{"url":"BASE/audio"}}),
+        ),
+        (
+            "google/gemini-3.8-flash-tts",
+            "google/gemini-3.8-flash-tts",
+            "fal/google/gemini-3.8-tts",
+            json!({"prompt":"Hello","voice":"Kore","style_instructions":"Speak happily."}),
+            json!({"audio":{"url":"BASE/audio"}}),
+        ),
+        (
+            "google/gemini-3.8-flash-lite-tts",
+            "google/gemini-3.8-flash-lite-tts",
+            "fal/google/gemini-3.8-tts",
+            json!({"prompt":"Hello","voice":"Kore","style_instructions":"Speak happily."}),
+            json!({"audio":{"url":"BASE/audio"}}),
+        ),
+    ] {
+        let (base, requests) = serve(vec![
+            reply(super::http::ack(app)),
+            reply(json!({"status":"COMPLETED"})),
+            reply(result),
+            (200, "audio/wav", "speech".into()),
+        ]);
+        let mut url = ModelUrl::parse(&format!("fal:///{model}")).unwrap();
+        url.base_url = Some(base);
+        url.api_key = Some("test-secret".into());
+        let voice =
+            if expected.get("audio_url").is_some() || expected.get("ref_audio_url").is_some() {
+                Voice {
+                    scope: scope.into(),
+                    data: VoiceData::ReferenceAudio {
+                        samples: clone_request(vec![1, 2, 3], "audio/wav", "Exact words").samples,
+                    },
+                }
+            } else {
+                Voice::id(scope, "Kore")
+            };
+        let mut request = TtsRequest::new("Hello".into()).with_voice(voice);
+        if expected.get("voice_setting").is_some() {
+            request.provider_config =
+                Some(json!({"voice_setting":{"voice_id":"old","emotion":"happy"}}));
+        }
+        if expected.get("style_instructions").is_some() {
+            request.instructions = Some("Speak happily.".into());
+        }
+        let client = crate::providers::create_tts_client(&url, TtsOptions::default()).unwrap();
+        let audio = client.finish_speech(&request).await.unwrap();
+        assert_eq!(audio.data, b"speech");
+        assert_eq!(audio.mime_type, "audio/wav");
+        let wires: Vec<_> = requests.try_iter().collect();
+        assert!(wires[0].starts_with(&format!("POST /{model} ")));
+        let (_, body) = wires[0].split_once("\r\n\r\n").unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+            expected
+        );
+        assert!(!wires[3].to_lowercase().contains("authorization"));
+    }
+}
+
+/// Persists a MiniMax clone receipt and recovers the reusable voice ID without downloading a preview.
+#[tokio::test]
+async fn minimax_clone_returns_an_id_from_a_saved_receipt() {
+    let (base, requests) = serve(vec![
+        reply(super::http::ack("fal-ai/minimax")),
+        reply(json!({"status":"COMPLETED"})),
+        reply(json!({"custom_voice_id":"my-voice","audio":{"url":"BASE/preview"}})),
+    ]);
+    let mut url = ModelUrl::parse("fal:///fal-ai/minimax/voice-clone").unwrap();
+    url.base_url = Some(base);
+    url.api_key = Some("test-secret".into());
+    let client =
+        crate::providers::create_voice_clone_client(&url, VoiceCloneOptions::default()).unwrap();
+    let crate::Submission::Queued(job) = client
+        .submit(&clone_request(
+            vec![1, 2, 3],
+            "audio/wav",
+            "Sample transcript",
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("expected a queued clone")
+    };
+    assert!(matches!(&job.operation, crate::JobOperation::VoiceClone {
+        transcript: Some(text)
+    } if text == "Sample transcript"));
+    let job = serde_json::from_slice(&serde_json::to_vec(&job).unwrap()).unwrap();
+    let client =
+        crate::providers::create_voice_clone_client(&url, VoiceCloneOptions::default()).unwrap();
+    let crate::JobStatus::Succeeded(voice) = client.poll(&job).await.unwrap() else {
+        panic!("expected the cloned voice ID")
+    };
+    assert_eq!(voice, Voice::id("fal/minimax/speech-2.8-hd", "my-voice"));
+    let wires: Vec<_> = requests.try_iter().collect();
+    let (_, body) = wires[0].split_once("\r\n\r\n").unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(body).unwrap(),
+        json!({"audio_url":"data:audio/wav;base64,AQID", "text":"Hello, this is a preview of your cloned voice!"})
+    );
+    assert_eq!(wires.len(), 3);
+}

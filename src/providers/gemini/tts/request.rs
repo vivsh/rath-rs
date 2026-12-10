@@ -172,7 +172,7 @@ fn effective_speech(
         json!({"prebuiltVoiceConfig":{"voiceName":preset}})
     };
     speech["voiceConfig"] = voice;
-    if let Some(language) = &request.language {
+    if let Some(language) = request.language() {
         validate_language(Some(language))?;
         speech["languageCode"] = json!(language);
     }
@@ -212,6 +212,29 @@ pub(super) fn payload(
     options: &TtsOptions,
     request: &TtsRequest,
 ) -> Result<Value, RathError> {
+    let settings = request.settings();
+    if settings.speed().is_some()
+        || settings
+            .format()
+            .is_some_and(|f| f != crate::audio::tts::TtsFormat::Wav)
+    {
+        return Err(RathError::unsupported(
+            Provider::Gemini,
+            "requested speech speed or encoding",
+        ));
+    }
+    if let Some(language) = settings.language() {
+        request.check_native(
+            options.provider_config.as_ref(),
+            "/generationConfig/speechConfig/languageCode",
+        )?;
+        if !LANGUAGES.contains(&language) {
+            return Err(RathError::unsupported(
+                Provider::Gemini,
+                "requested speech language",
+            ));
+        }
+    }
     if !matches!(request.format.as_deref(), None | Some("wav" | "pcm")) {
         return Err(media::invalid(
             "Gemini speech supports only wav or pcm output",

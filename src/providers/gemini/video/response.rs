@@ -122,7 +122,9 @@ fn completed(url: &ModelUrl, raw: Value) -> Result<VideoJobStatus, RathError> {
         })
         .collect::<Result<Vec<_>, RathError>>()?;
     Ok(VideoJobStatus::Succeeded {
-        response: VideoResponse::new(videos).with_raw_metadata(raw),
+        response: VideoResponse::new(videos)
+            .with_provider(crate::Provider::Gemini)
+            .with_raw_metadata(raw),
     })
 }
 

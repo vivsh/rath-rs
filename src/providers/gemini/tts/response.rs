@@ -47,7 +47,11 @@ pub(super) fn decode(raw: Value, pcm: bool) -> Result<TtsResponse, RathError> {
         count += 1;
     }
     let (mime_type, data) = output(data, format, pcm, &raw)?;
-    Ok(TtsResponse::new(mime_type.into(), data).with_raw_metadata(raw))
+    let mut output =
+        TtsResponse::new(mime_type.into(), data).with_provider(crate::Provider::Gemini);
+    output.provider_model = raw["modelVersion"].as_str().map(str::to_owned);
+    output.usage = media::token_usage(&raw)?;
+    Ok(output.with_raw_metadata(raw))
 }
 
 /// Accepts only the documented 24 kHz mono signed little-endian PCM or complete WAV envelope.

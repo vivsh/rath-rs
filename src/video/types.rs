@@ -1,6 +1,6 @@
 use crate::audio::generation::AudioData;
 
-use crate::images::ImageData;
+use crate::images::{Canvas, ImageData};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -18,6 +18,11 @@ pub enum VideoInput {
         start_image: ImageData,
         /// Closing frame when supported by the endpoint.
         end_image: Option<ImageData>,
+    },
+    /// Guides generation with ordered visual references. These are independent of boundary frames.
+    ReferenceToVideo {
+        /// Guidance assets in prompt order; mixed media types require a compatible route.
+        references: Vec<VideoReference>,
     },
     /// Transfer a driving performance to a character image.
     MotionTransfer {
@@ -42,6 +47,17 @@ pub enum VideoInput {
         /// Object payload overriding client defaults and request configuration.
         payload: Value,
     },
+}
+
+/// One ordered visual guidance asset, with no implicit timing or frame role.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum VideoReference {
+    /// Appearance or composition guidance.
+    Image(ImageData),
+    /// Video guidance, distinct from a motion-transfer driver or an extension source.
+    Video(VideoData),
 }
 
 /// Model used by the Fal Sync Lipsync v2 endpoint.
@@ -78,13 +94,60 @@ pub enum LipSyncMode {
 #[non_exhaustive]
 pub struct VideoRequest {
     /// Required for typed T2V/I2V, optional for motion, and empty for LipSync and Native.
-    pub prompt: String,
+    pub(crate) prompt: String,
     /// Generation operation and its media.
-    pub input: VideoInput,
+    pub(crate) input: VideoInput,
     /// Optional HTTPS completion callback, transported outside model input.
-    pub webhook_url: Option<String>,
+    pub(crate) webhook_url: Option<String>,
     /// Object-shaped native controls overriding client defaults.
-    pub provider_config: Option<Value>,
+    pub(crate) provider_config: Option<Value>,
+    /// Portable output controls, absent in older saved requests.
+    #[serde(default, skip_serializing_if = "VideoSettings::is_empty")]
+    pub(crate) settings: VideoSettings,
+}
+
+/// Per-request output requirements. Omitted settings use the model defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    duration_seconds: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    canvas: Option<Canvas>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generate_audio: Option<bool>,
+}
+
+impl VideoSettings {
+    /// Requests a positive duration in whole seconds.
+    pub fn with_duration_seconds(mut self, seconds: u32) -> Self {
+        self.duration_seconds = Some(seconds);
+        self
+    }
+    /// Returns the requested duration, if set.
+    pub fn duration_seconds(&self) -> Option<u32> {
+        self.duration_seconds
+    }
+    /// Requests exact output dimensions or a width-to-height ratio.
+    pub fn with_canvas(mut self, canvas: Canvas) -> Self {
+        self.canvas = Some(canvas);
+        self
+    }
+    /// Returns the requested output geometry, if set.
+    pub fn canvas(&self) -> Option<Canvas> {
+        self.canvas
+    }
+    /// Explicitly enables or disables provider-generated audio.
+    pub fn with_generate_audio(mut self, generate: bool) -> Self {
+        self.generate_audio = Some(generate);
+        self
+    }
+    /// Returns the requested audio behavior, including explicit silence.
+    pub fn generate_audio(&self) -> Option<bool> {
+        self.generate_audio
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.duration_seconds.is_none() && self.canvas.is_none() && self.generate_audio.is_none()
+    }
 }
 
 /// Encoded video or remote location, usable as input or caller-owned output.
@@ -114,6 +177,16 @@ pub struct VideoResponse {
     pub videos: Vec<VideoData>,
     /// Native result/envelope, potentially containing private data and signed URLs.
     pub raw_metadata: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider: Option<crate::Provider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) usage: Option<crate::TokenUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_cost: Option<crate::ProviderCost>,
 }
 
 /// Remote state snapshot; the caller owns transitions and reconciliation.
@@ -158,14 +231,77 @@ pub struct VideoEvent {
 }
 
 impl VideoRequest {
+    /// Checks common portable invariants before calling a backend.
+    pub(crate) fn validate_settings(&self) -> Result<(), crate::RathError> {
+        use crate::{ErrorKind::Validation, RathError};
+        if matches!(&self.input, VideoInput::ReferenceToVideo{references} if references.is_empty())
+        {
+            return Err(RathError::new(
+                Validation,
+                "reference-to-video requires at least one visual reference",
+            ));
+        }
+        if self.settings.duration_seconds() == Some(0) {
+            return Err(RathError::new(
+                Validation,
+                "video duration must be positive",
+            ));
+        }
+        if matches!(
+            self.settings.canvas(),
+            Some(
+                Canvas::Exact { width: 0, .. }
+                    | Canvas::Exact { height: 0, .. }
+                    | Canvas::AspectRatio { width: 0, .. }
+                    | Canvas::AspectRatio { height: 0, .. }
+            )
+        ) {
+            return Err(RathError::new(
+                Validation,
+                "video canvas dimensions must be positive",
+            ));
+        }
+        if matches!(self.input, VideoInput::Native { .. }) && !self.settings.is_empty() {
+            return Err(RathError::new(
+                Validation,
+                "use native controls with a Native video input",
+            ));
+        }
+        Ok(())
+    }
+
     /// Constructs required values; optional controls start unset.
     pub fn new(prompt: String, input: VideoInput) -> Self {
         Self {
             prompt,
             input,
-            webhook_url: None,
-            provider_config: None,
+            ..Self::default()
         }
+    }
+    /// Borrows the prompt.
+    pub fn prompt(&self) -> &str {
+        &self.prompt
+    }
+    /// Borrows the operation and its media roles.
+    pub fn input(&self) -> &VideoInput {
+        &self.input
+    }
+    /// Returns the optional per-submission callback.
+    pub fn webhook_url(&self) -> Option<&str> {
+        self.webhook_url.as_deref()
+    }
+    /// Borrows the native request overrides.
+    pub fn provider_config(&self) -> Option<&Value> {
+        self.provider_config.as_ref()
+    }
+    /// Replaces the portable output requirements.
+    pub fn with_settings(mut self, settings: VideoSettings) -> Self {
+        self.settings = settings;
+        self
+    }
+    /// Borrows the portable output requirements.
+    pub fn settings(&self) -> &VideoSettings {
+        &self.settings
     }
     /// Requests a completion callback. Submission validates the URL and backend support.
     pub fn with_webhook_url(mut self, value: String) -> Self {
@@ -184,6 +320,11 @@ impl VideoResponse {
     pub fn new(videos: Vec<VideoData>) -> Self {
         Self {
             videos,
+            provider: None,
+            provider_model: None,
+            usage: None,
+            provider_request_id: None,
+            provider_cost: None,
             raw_metadata: None,
         }
     }

@@ -459,7 +459,7 @@ impl LlmBackend for GeminiClient {
             false,
         )?
         .build();
-        crate::core::error::http::mapped(
+        crate::core::error::http::mapped_generation(
             self.post("generateContent", headers)?.json(&body),
             Provider::Gemini,
             "generation",

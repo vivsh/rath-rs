@@ -30,6 +30,9 @@ pub(crate) fn new_image_client(
 }
 
 impl ImageBackend for GeminiImageBackend {
+    fn validate_plan(&self, input: &ImageRequest, count: usize) -> Result<(), RathError> {
+        request::validate_portable(self.url.contract_model(), &self.options, input, count)
+    }
     async fn generate_image(&self, request: &ImageRequest) -> Result<ImageResponse, RathError> {
         ImageBackend::generate_image_with_headers(self, request, &::http::HeaderMap::new()).await
     }
@@ -43,7 +46,7 @@ impl ImageBackend for GeminiImageBackend {
             e.with_context(Provider::Gemini, "image generation")
                 .sanitized(&[key])
         })?;
-        http::mapped(
+        http::mapped_generation(
             crate::provider_call::attach(
                 self.http
                     .post(media::endpoint(&self.url))
@@ -54,7 +57,7 @@ impl ImageBackend for GeminiImageBackend {
             Provider::Gemini,
             "image generation",
             &[key],
-            decode,
+            |raw| decode(raw)?.checked(request.settings()),
         )
         .await
     }
@@ -82,7 +85,10 @@ fn decode(raw: Value) -> Result<ImageResponse, RathError> {
     if images.is_empty() {
         return Err(RathError::invalid("missing Gemini generated image", &raw));
     }
-    Ok(ImageResponse::new(images).with_raw_metadata(raw))
+    let mut output = ImageResponse::new(images).with_provider(crate::Provider::Gemini);
+    output.provider_model = raw["modelVersion"].as_str().map(str::to_owned);
+    output.usage = media::token_usage(&raw)?;
+    Ok(output.with_raw_metadata(raw))
 }
 
 /// Checks base64, MIME and encoded-file signatures without adding a full image decoder dependency.

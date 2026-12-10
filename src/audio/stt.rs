@@ -20,6 +20,31 @@ impl SttOptions {
     }
 }
 
+/// Portable requirements for one recording. Omission preserves the selected model's defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SttSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
+}
+
+impl SttSettings {
+    /// Sets the expected spoken language using a lowercase language code, such as `hi`.
+    /// The model-bound client checks which codes it supports before submission.
+    pub fn with_language(mut self, language: impl Into<String>) -> Self {
+        self.language = Some(language.into());
+        self
+    }
+
+    /// Returns the expected input language, if supplied.
+    pub fn language(&self) -> Option<&str> {
+        self.language.as_deref()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.language.is_none()
+    }
+}
+
 /// Speech-to-text request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -33,6 +58,8 @@ pub struct SttRequest {
     pub data: Vec<u8>,
     /// Native request settings, such as language or diarization, overriding client defaults.
     pub provider_config: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "SttSettings::is_empty")]
+    settings: SttSettings,
 }
 
 /// Speech-to-text response.
@@ -43,6 +70,16 @@ pub struct SttResponse {
     pub text: String,
     /// Original provider result, including timestamps and speakers when supplied.
     pub raw_metadata: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider: Option<crate::Provider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) usage: Option<crate::TokenUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_cost: Option<crate::ProviderCost>,
 }
 
 /// Provider-agnostic speech-to-text client.
@@ -66,7 +103,50 @@ impl SttRequest {
             data,
             provider_config: None,
             webhook_url: None,
+            settings: SttSettings::default(),
         }
+    }
+    /// Replaces this recording's portable transcription settings.
+    pub fn with_settings(mut self, settings: SttSettings) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    /// Borrows the portable settings, empty for recordings saved before settings were added.
+    pub fn settings(&self) -> &SttSettings {
+        &self.settings
+    }
+
+    /// Checks the syntax independently of the bound model, including for restored requests.
+    fn validate_settings(&self) -> Result<(), RathError> {
+        if let Some(code) = self.settings.language()
+            && (!(2..=3).contains(&code.len()) || !code.bytes().all(|b| b.is_ascii_lowercase()))
+        {
+            return Err(RathError::new(
+                crate::ErrorKind::Validation,
+                "input language must be a lowercase two- or three-letter language code",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Rejects a duplicate native selector even when its value is null or matches the portable input.
+    pub(crate) fn check_language_field(
+        &self,
+        defaults: Option<&Value>,
+        field: &str,
+    ) -> Result<(), RathError> {
+        if [defaults, self.provider_config.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|v| v.get(field).is_some())
+        {
+            return Err(RathError::new(
+                crate::ErrorKind::Validation,
+                format!("portable input language conflicts with native {field}"),
+            ));
+        }
+        Ok(())
     }
     /// Sets `provider_config` for this value.
     pub fn with_provider_config(mut self, value: serde_json::Value) -> Self {
@@ -85,6 +165,11 @@ impl SttResponse {
     pub fn new(text: String) -> Self {
         Self {
             text,
+            provider: None,
+            provider_model: None,
+            usage: None,
+            provider_request_id: None,
+            provider_cost: None,
             raw_metadata: None,
         }
     }

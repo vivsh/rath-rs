@@ -112,6 +112,7 @@ pub(crate) fn create_sound_client(
 ) -> Result<SoundClient, RathError> {
     match url.provider {
         Provider::Fal => fal::generation::new_sound(url, options),
+        Provider::OpenRouter => openrouter::new_sound_client(url, options),
         _ => Err(RathError::unsupported(url.provider.clone(), "sound")),
     }
     .map_err(|error| construction_error(error, url))

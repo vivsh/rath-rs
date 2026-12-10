@@ -35,7 +35,7 @@ struct OllamaClient {
 
 impl OllamaClient {
     /// Sends JSON to the configured endpoint with optional bearer authentication.
-    async fn post_json<T: Serialize + ?Sized, R>(
+    async fn post_json<T: Serialize + ?Sized, R: crate::core::HttpGeneration>(
         &self,
         headers: &::http::HeaderMap,
         endpoint: &str,
@@ -43,7 +43,7 @@ impl OllamaClient {
         operation: &'static str,
         decode: impl FnOnce(Value) -> Result<R, RathError>,
     ) -> Result<R, RathError> {
-        http::mapped(
+        http::mapped_generation(
             crate::provider_call::without_redirects(
                 with_bearer_auth(self.http.post(endpoint), self.api_key.as_deref()).json(payload),
                 headers,

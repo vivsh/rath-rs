@@ -4,6 +4,19 @@ use crate::{JobReceipt, JobStatus};
 use std::{future::Future, pin::Pin};
 /// Model-bound provider operations with borrowing, Send futures.
 pub trait VideoBackend: Send + Sync {
+    /// Checks the input role and portable settings without I/O. Custom backends opt into portable controls here.
+    fn validate(&self, request: &VideoRequest) -> Result<(), RathError> {
+        if !request.settings().is_empty()
+            || matches!(request.input(), VideoInput::ReferenceToVideo { .. })
+        {
+            return Err(RathError::new(
+                crate::ErrorKind::UnsupportedCapability,
+                "this video backend has no portable settings contract",
+            ));
+        }
+        Ok(())
+    }
+
     /// Whether submissions honor the request's completion webhook URL. Opt in only when supported.
     fn supports_webhook_url(&self) -> bool {
         false
@@ -50,6 +63,7 @@ pub trait VideoBackend: Send + Sync {
 }
 type ErasedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 trait ErasedVideoBackend: Send + Sync {
+    fn validate(&self, request: &VideoRequest) -> Result<(), RathError>;
     fn supports_webhook_url(&self) -> bool;
     fn submit<'a>(
         &'a self,
@@ -68,6 +82,14 @@ trait ErasedVideoBackend: Send + Sync {
     ) -> ErasedFuture<'a, Result<VideoEvent, RathError>>;
 }
 impl<B: VideoBackend> ErasedVideoBackend for B {
+    fn validate(&self, request: &VideoRequest) -> Result<(), RathError> {
+        if let Some(url) = request.webhook_url() {
+            crate::jobs::check_webhook_url(url, VideoBackend::supports_webhook_url(self))?;
+        }
+        request.validate_settings()?;
+        VideoBackend::validate(self, request)
+    }
+
     fn supports_webhook_url(&self) -> bool {
         VideoBackend::supports_webhook_url(self)
     }
@@ -76,10 +98,7 @@ impl<B: VideoBackend> ErasedVideoBackend for B {
         request: &'a VideoRequest,
         headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<JobReceipt, RathError>> {
-        if let Some(url) = &request.webhook_url
-            && let Err(error) =
-                crate::jobs::check_webhook_url(url, VideoBackend::supports_webhook_url(self))
-        {
+        if let Err(error) = ErasedVideoBackend::validate(self, request) {
             return Box::pin(async move { Err(error) });
         }
         match headers {
@@ -110,6 +129,11 @@ pub struct VideoClient {
     inner: Box<dyn ErasedVideoBackend>,
 }
 impl VideoClient {
+    /// Checks portable controls, input roles and callback support locally. Media is encoded at submission.
+    pub fn validate(&self, request: &VideoRequest) -> Result<(), RathError> {
+        self.inner.validate(request)
+    }
+
     /// Prepares a one-use call. Invalid, duplicate and transport-managed headers are rejected.
     pub fn with_provider_header(
         &self,
@@ -162,6 +186,9 @@ impl<'a> crate::ProviderCall<'a, VideoClient> {
     }
 }
 impl VideoBackend for VideoClient {
+    fn validate(&self, request: &VideoRequest) -> Result<(), RathError> {
+        VideoClient::validate(self, request)
+    }
     fn supports_webhook_url(&self) -> bool {
         self.inner.supports_webhook_url()
     }

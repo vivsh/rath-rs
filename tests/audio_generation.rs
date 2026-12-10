@@ -1,4 +1,4 @@
-use rath::{JobOperation, JobReceipt, JobStatus, audio::generation::AudioResponse};
+use rath::{JobOperation, JobReceipt, JobStatus, Submission, audio::generation::AudioResponse};
 
 use rath::audio::music::{MusicBackend, MusicClient, MusicOptions, MusicRequest};
 use rath::audio::sound::{SoundBackend, SoundClient, SoundOptions, SoundRequest};
@@ -7,13 +7,13 @@ use rath::{ModelUrl, Provider, RathError};
 
 struct Fake;
 impl SoundBackend for Fake {
-    async fn submit(&self, _: &SoundRequest) -> Result<JobReceipt, RathError> {
-        Ok(JobReceipt::new(
+    async fn submit(&self, _: &SoundRequest) -> Result<Submission<AudioResponse>, RathError> {
+        Ok(Submission::Queued(JobReceipt::new(
             "sound".into(),
             Provider::External("audio-test".into()),
             "sound-model".into(),
             JobOperation::Sound,
-        ))
+        )))
     }
     async fn poll(&self, _: &JobReceipt) -> Result<JobStatus<AudioResponse>, RathError> {
         Ok(JobStatus::Running { retry_after: None })
@@ -56,10 +56,13 @@ async fn external_audio_factory() {
         .await
         .unwrap();
     drop(registry);
-    let s = sound
+    let Submission::Queued(s) = sound
         .submit(&SoundRequest::new("rain".into()))
         .await
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("expected queued sound")
+    };
     let m = music
         .submit(&MusicRequest::new("jazz".into()))
         .await

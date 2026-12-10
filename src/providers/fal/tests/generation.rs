@@ -20,24 +20,31 @@ async fn sound_receipt_survives_restart() {
         reply(json!({"status":"COMPLETED"})),
         reply(json!({"audio":{"url":"https://media.example/result.mp3"}})),
     ]);
-    let job = sound(&base)
+    let Submission::Queued(job) = sound(&base)
         .submit(
             &SoundRequest::new("rain".into())
                 .with_duration_seconds(2.0)
                 .with_looped(true),
         )
         .await
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("expected queued sound")
+    };
     let job = serde_json::from_str(&serde_json::to_string(&job).unwrap()).unwrap();
     let fresh = sound(&base);
     assert!(matches!(
         fresh.poll(&job).await.unwrap(),
         JobStatus::Queued { .. }
     ));
-    assert!(matches!(
-        fresh.poll(&job).await.unwrap(),
-        JobStatus::Succeeded(_)
-    ));
+    let JobStatus::Succeeded(result) = fresh.poll(&job).await.unwrap() else {
+        panic!("expected completed sound");
+    };
+    assert_eq!(
+        crate::GenerationMetadata::provider_request_id(&result),
+        Some("job-1")
+    );
+    assert!(crate::GenerationMetadata::provider_cost(&result).is_none());
     let calls: Vec<_> = calls.try_iter().collect();
     assert_eq!(calls.len(), 4);
     assert_eq!(calls.iter().filter(|c| c.starts_with("POST ")).count(), 1);
@@ -78,6 +85,36 @@ fn music(base: &str, options: MusicOptions) -> MusicClient {
     url.base_url = Some(base.into());
     url.api_key = Some("dummy-secret".into());
     new_music(&url, options).unwrap()
+}
+
+/// ACE-Step submits its own duration and instrumental fields through the shared queue.
+#[tokio::test]
+async fn ace_step_music_uses_its_native_controls() {
+    let (base, calls) = serve(vec![reply(
+        json!({"request_id":"job-ace","status_url":"BASE/fal-ai/ace-step/requests/job-ace/status","response_url":"BASE/fal-ai/ace-step/requests/job-ace"}),
+    )]);
+    let mut url = ModelUrl::parse(&format!("fal:///{ACE_STEP}")).unwrap();
+    url.base_url = Some(base);
+    url.api_key = Some("dummy-secret".into());
+    let client = new_music(&url, MusicOptions::default()).unwrap();
+    let request = MusicRequest::new("instrumental chamber music".into())
+        .with_duration_seconds(30.0)
+        .with_instrumental(true);
+
+    let error = client
+        .submit(&request.clone().with_duration_seconds(4.0))
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Validation);
+    let receipt = client.submit(&request).await.unwrap();
+    assert_eq!(receipt.provider_model, ACE_STEP);
+    let request = calls.recv().unwrap();
+    assert!(request.starts_with("POST /fal-ai/ace-step/prompt-to-audio "));
+    let payload: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(
+        payload,
+        json!({"prompt":"instrumental chamber music","duration":30.0,"instrumental":true})
+    );
 }
 
 /// Music applies typed settings after native defaults and survives client reconstruction.

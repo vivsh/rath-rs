@@ -41,6 +41,9 @@ pub(crate) fn new_client(url: &ModelUrl, options: VideoOptions) -> Result<VideoC
 }
 
 impl VideoBackend for FalClient {
+    fn validate(&self, request: &VideoRequest) -> Result<(), RathError> {
+        video_input::validate(self.contract_model(), &self.provider_config, request)
+    }
     fn supports_webhook_url(&self) -> bool {
         true
     }
@@ -72,7 +75,7 @@ impl VideoBackend for FalClient {
         headers: &::http::HeaderMap,
     ) -> Result<JobStatus<VideoResponse>, RathError> {
         queue::poll(self, headers, job, &JobOperation::Video, |raw| {
-            decode_video(raw, self)
+            decode_video(raw, self).map(|result| result.with_provider_request_id(&job.id))
         })
         .await
     }
@@ -129,10 +132,9 @@ fn decode_video(response_raw: Value, client: &FalClient) -> Result<VideoResponse
                 .sanitized(&[&client.api_key])
         })?;
     }
-    Ok(VideoResponse {
-        videos,
-        raw_metadata: Some(response_raw),
-    })
+    Ok(VideoResponse::new(videos)
+        .with_provider(crate::Provider::Fal)
+        .with_raw_metadata(response_raw))
 }
 
 /// Decodes a successful authenticated webhook into its serializable event payload.

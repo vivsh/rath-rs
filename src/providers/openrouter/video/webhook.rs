@@ -81,7 +81,7 @@ pub(super) fn parse(
     let secrets = [secret.as_str(), backend.api_key.as_str()];
     let raw =
         authenticate(headers, body, &secret, now()?).map_err(|error| error.sanitized(&secrets))?;
-    decode(backend, &raw, &secrets).map_err(|error| event_error(error, body, &secrets))
+    decode(backend, &raw, body, &secrets).map_err(|error| event_error(error, body, &secrets))
 }
 
 /// Verifies the MAC before reading the event from the original bytes.
@@ -177,6 +177,7 @@ fn event_fields<'a>(raw: &'a Value, secrets: &[&str]) -> Result<(&'a str, &'a st
 fn decode(
     backend: &OpenRouterVideoBackend,
     raw: &Value,
+    body: &[u8],
     secrets: &[&str],
 ) -> Result<VideoEvent, RathError> {
     let (id, state) = event_fields(raw, secrets)?;
@@ -192,9 +193,9 @@ fn decode(
             .path_segments_mut()
             .map_err(|_| super::invalid_base())?
             .push(id);
-        VideoJobStatus::Succeeded {
-            response: response::completed(&endpoint, data, raw, secrets)?,
-        }
+        let mut response = response::completed(&endpoint, data, raw, secrets)?;
+        response.provider_cost = super::super::usage::webhook_cost(body)?;
+        VideoJobStatus::Succeeded { response }
     } else {
         let failure = response::failure(OPERATION, state, data, raw, secrets);
         VideoJobStatus::Failed {

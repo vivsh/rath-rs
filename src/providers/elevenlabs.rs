@@ -29,9 +29,7 @@ const PREVIEW_SCOPE: &str = "elevenlabs/voice-design";
 /// Immutable provider connection and model selection; operation state stays local.
 struct ElevenLabsClient {
     http: Client,
-    api_key: String,
-    base_url: String,
-    model: String,
+    url: ModelUrl,
     provider_config: Option<Value>,
 }
 
@@ -90,6 +88,9 @@ fn build(url: &ModelUrl, config: Option<Value>) -> Result<ElevenLabsClient, Rath
     {
         return Err(invalid("invalid ElevenLabs API base URL"));
     }
+    let mut resolved = url.clone();
+    resolved.api_key = Some(required_api_key(url, "ELEVENLABS_API_KEY")?);
+    resolved.base_url = Some(base_url);
     Ok(ElevenLabsClient {
         http: Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -98,18 +99,27 @@ fn build(url: &ModelUrl, config: Option<Value>) -> Result<ElevenLabsClient, Rath
             .map_err(|error| {
                 http::transport(Provider::ElevenLabs, "client construction", error, &[])
             })?,
-        api_key: required_api_key(url, "ELEVENLABS_API_KEY")?,
-        base_url,
-        model: url.model.clone(),
+        url: resolved,
         provider_config: config,
     })
 }
 
 impl ElevenLabsClient {
+    fn api_key(&self) -> &str {
+        self.url.api_key.as_deref().unwrap_or_default()
+    }
+
     fn post(&self, path: &str) -> reqwest::RequestBuilder {
         self.http
-            .post(format!("{}/{path}", self.base_url.trim_end_matches('/')))
-            .header("xi-api-key", &self.api_key)
+            .post(format!(
+                "{}/{path}",
+                self.url
+                    .base_url
+                    .as_deref()
+                    .unwrap_or_default()
+                    .trim_end_matches('/')
+            ))
+            .header("xi-api-key", self.api_key())
     }
 
     /// Merges request defaults without retaining a second mutable configuration.
@@ -128,7 +138,33 @@ impl ElevenLabsClient {
     }
 }
 
+/// Native IVC needs an explicit name before it can create a remote resource.
+fn clone_name(request: &VoiceCloneRequest) -> Result<&str, RathError> {
+    request
+        .name
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| invalid("ElevenLabs cloning requires a name"))
+}
+
 impl VoiceCloneBackend for ElevenLabsClient {
+    fn validate(&self, request: &VoiceCloneRequest) -> Result<(), RathError> {
+        validate_samples(&request.samples)?;
+        clone_name(request)?;
+        validate_config(request.provider_config.as_ref())?;
+        if [
+            self.provider_config.as_ref(),
+            request.provider_config.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|config| config.get("files").is_some() || config.get("files[]").is_some())
+        {
+            return Err(invalid("reference files must be supplied through samples"));
+        }
+        request.check_noise_reduction(self.provider_config.as_ref(), "remove_background_noise")
+    }
+
     async fn submit(
         &self,
         request: &VoiceCloneRequest,
@@ -143,7 +179,7 @@ impl VoiceCloneBackend for ElevenLabsClient {
         let form = clone_form(self, request)?;
         http::mapped(
             crate::provider_call::attach(self.post("voices/add").multipart(form), headers)?, Provider::ElevenLabs,
-            "voice cloning; remote resource may be created", &[&self.api_key], |raw| {
+            "voice cloning; remote resource may be created", &[self.api_key()], |raw| {
                 match raw["requires_verification"].as_bool() {
                     Some(false) => decode_voice(&raw),
                     Some(true) => Err(RathError::new(ErrorKind::Provider,
@@ -157,16 +193,11 @@ impl VoiceCloneBackend for ElevenLabsClient {
 
 /// Encodes reference samples in memory, with explicit names overriding native defaults.
 fn clone_form(client: &ElevenLabsClient, request: &VoiceCloneRequest) -> Result<Form, RathError> {
-    validate_samples(&request.samples)?;
-    let name = request
-        .name
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| invalid("ElevenLabs cloning requires a name"))?;
+    let name = clone_name(request)?;
     let mut config = client.config(request.provider_config.as_ref())?;
     config.remove("name");
-    if config.contains_key("files") || config.contains_key("files[]") {
-        return Err(invalid("reference files must be supplied through samples"));
+    if let Some(enabled) = request.settings().noise_reduction() {
+        config.insert("remove_background_noise".into(), Value::Bool(enabled));
     }
     let mut form = Form::new().text("name", name.to_owned());
     for (key, value) in config {
@@ -187,7 +218,7 @@ fn clone_form(client: &ElevenLabsClient, request: &VoiceCloneRequest) -> Result<
                     Provider::ElevenLabs,
                     "clone audio",
                     error,
-                    &[&client.api_key],
+                    &[client.api_key()],
                 )
             })?;
         form = form.part("files", file);
@@ -196,6 +227,22 @@ fn clone_form(client: &ElevenLabsClient, request: &VoiceCloneRequest) -> Result<
 }
 
 impl VoiceDesignBackend for ElevenLabsClient {
+    fn validate(&self, request: &VoiceDesignRequest) -> Result<(), RathError> {
+        if !(20..=1000).contains(&request.description.chars().count())
+            || !(100..=1000).contains(&request.text.chars().count())
+            || request.description.trim().is_empty()
+            || request.text.trim().is_empty()
+        {
+            return Err(invalid(
+                "ElevenLabs requires a 20-1000 character description and 100-1000 character sample text",
+            ));
+        }
+        if request.language.is_some() {
+            return Err(unsupported("explicit design language"));
+        }
+        validate_config(request.provider_config.as_ref())
+    }
+
     async fn submit(
         &self,
         request: &VoiceDesignRequest,
@@ -238,7 +285,37 @@ impl VoiceDesignBackend for ElevenLabsClient {
     }
 }
 
+impl ElevenLabsClient {
+    /// Resolves the stored voice ID and verified output preset without making a request.
+    fn speech_target<'a>(&self, request: &'a TtsRequest) -> Result<(&'a str, &'a str), RathError> {
+        let voice = request
+            .voice
+            .as_ref()
+            .ok_or_else(|| invalid("ElevenLabs requires a voice"))?;
+        voice.validate(SCOPE)?;
+        let VoiceData::Id(id) = &voice.data else {
+            return Err(unsupported("selected voice representation"));
+        };
+        validate_id(id)?;
+
+        if let Some(format) = request.settings().format() {
+            request.check_native(self.provider_config.as_ref(), "/output_format")?;
+            if format != crate::audio::tts::TtsFormat::Mp3 {
+                return Err(unsupported("portable speech encoding"));
+            }
+        }
+        let format = request.format.as_deref().unwrap_or("mp3_44100_128");
+        if !matches!(format, "mp3_44100_128" | "mp3_22050_32") {
+            return Err(unsupported("selected output format"));
+        }
+        Ok((id, format))
+    }
+}
 impl TtsBackend for ElevenLabsClient {
+    fn validate(&self, request: &TtsRequest) -> Result<(), RathError> {
+        self.speech_target(request)?;
+        speech_payload(self, request).map(drop)
+    }
     async fn submit(
         &self,
         request: &TtsRequest,
@@ -250,20 +327,8 @@ impl TtsBackend for ElevenLabsClient {
         request: &TtsRequest,
         headers: &::http::HeaderMap,
     ) -> Result<crate::Submission<TtsResponse>, RathError> {
-        let voice = request
-            .voice
-            .as_ref()
-            .ok_or_else(|| invalid("ElevenLabs requires a voice"))?;
-        voice.validate(SCOPE)?;
-        let VoiceData::Id(id) = &voice.data else {
-            return Err(unsupported("selected voice representation"));
-        };
-        validate_id(id)?;
+        let (id, format) = self.speech_target(request)?;
         let payload = speech_payload(self, request)?;
-        let format = request.format.as_deref().unwrap_or("mp3_44100_128");
-        if !matches!(format, "mp3_44100_128" | "mp3_22050_32") {
-            return Err(unsupported("selected output format"));
-        }
         let response = http::send(
             crate::provider_call::attach(
                 self.post(&format!("text-to-speech/{id}?output_format={format}"))
@@ -272,7 +337,7 @@ impl TtsBackend for ElevenLabsClient {
             )?,
             Provider::ElevenLabs,
             "speech synthesis",
-            &[&self.api_key],
+            &[self.api_key()],
         )
         .await?;
         read_audio(self, response)
@@ -286,6 +351,7 @@ async fn read_audio(
     client: &ElevenLabsClient,
     response: reqwest::Response,
 ) -> Result<TtsResponse, RathError> {
+    let request_id = http::request_id(&response, &[client.api_key()]);
     let mime_type = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -300,7 +366,7 @@ async fn read_audio(
         response,
         Provider::ElevenLabs,
         "speech synthesis",
-        &[&client.api_key],
+        &[client.api_key()],
         |bytes| {
             if bytes.is_empty() || !crate::audio::voice::valid_audio_mime(&mime_type) {
                 return Err(RathError::new(
@@ -312,11 +378,9 @@ async fn read_audio(
         },
     )
     .await?;
-    Ok(TtsResponse {
-        mime_type,
-        data,
-        raw_metadata: None,
-    })
+    let mut result = TtsResponse::new(mime_type, data).with_provider(Provider::ElevenLabs);
+    result.provider_request_id = request_id;
+    Ok(result)
 }
 
 /// Applies supported typed synthesis controls; unsupported controls never disappear silently.
@@ -327,14 +391,21 @@ fn speech_payload(
     if request.input.trim().is_empty() {
         return Err(invalid("speech input must not be blank"));
     }
-    if request.instructions.is_some() || request.language.is_some() {
+    if request.instructions.is_some() || request.language().is_some() {
         return Err(unsupported(
             "explicit language or instructions; use native text/audio tags where supported",
         ));
     }
     let mut payload = client.config(request.provider_config.as_ref())?;
+    if let Some(speed) = request.settings().speed() {
+        request.check_native(client.provider_config.as_ref(), "/voice_settings/speed")?;
+        if client.url.contract_model() == "eleven_v3" || !(0.7..=1.2).contains(&speed) {
+            return Err(unsupported("requested speech speed"));
+        }
+        super::speech::set_field(&mut payload, "voice_settings", "speed", json!(speed))?;
+    }
     payload.insert("text".into(), json!(request.input));
-    payload.insert("model_id".into(), json!(client.model));
+    payload.insert("model_id".into(), json!(client.url.model()));
     Ok(payload)
 }
 

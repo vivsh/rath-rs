@@ -27,13 +27,9 @@ async fn builtin_speech_wire_matches_legacy() {
             options.create(&raw).await.unwrap()
         };
         assert!(requests.try_recv().is_err());
-        let request = {
-            let mut value = TtsRequest::default();
-            value.input = "Hello".into();
-            value.voice = Some(Voice::id("openai", "alloy"));
-            value.provider_config = Some(json!({"speed":1.0}));
-            value
-        };
+        let request = TtsRequest::new("Hello".into())
+            .with_voice(Voice::id("openai", "alloy"))
+            .with_provider_config(json!({"speed":1.0}));
         let response = client.finish_speech(&request).await.unwrap();
         assert_eq!(response.data, b"synthetic-audio");
         let wire = requests.try_recv().unwrap();
@@ -67,11 +63,7 @@ async fn builtin_speech_errors_match_legacy() {
             TtsOptions::default().create(&raw).await.unwrap()
         };
         let error = client
-            .finish_speech(&{
-                let mut value = TtsRequest::default();
-                value.input = "hello".into();
-                value
-            })
+            .finish_speech(&TtsRequest::new("hello".into()))
             .await
             .unwrap_err();
         assert_eq!(error.http_status(), Some(400));

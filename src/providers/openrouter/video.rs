@@ -14,6 +14,7 @@ use std::time::Duration;
 
 mod request;
 mod response;
+mod settings;
 mod webhook;
 pub(crate) use webhook::verify_openrouter_video_webhook;
 
@@ -25,6 +26,7 @@ struct OpenRouterVideoBackend {
     api_key: String,
     videos_endpoint: Url,
     model: String,
+    compatibility_model: Option<String>,
     provider_config: Option<Value>,
     signing_secret_env: Option<String>,
 }
@@ -63,6 +65,7 @@ pub(crate) fn new_video_client(
         api_key: required_api_key(url, DEFAULT_API_KEY_ENV)?,
         videos_endpoint: endpoint,
         model: url.model.clone(),
+        compatibility_model: url.compatibility_model.clone(),
         provider_config: options.provider_config,
         signing_secret_env,
     }))
@@ -73,6 +76,18 @@ fn invalid_base() -> RathError {
 }
 
 impl VideoBackend for OpenRouterVideoBackend {
+    fn validate(&self, request: &VideoRequest) -> Result<(), RathError> {
+        request::prepare(
+            self.compatibility_model.as_deref().unwrap_or(&self.model),
+            self.provider_config.as_ref(),
+            request,
+        )
+        .map(|_| ())
+        .map_err(|e| {
+            e.with_context(Provider::OpenRouter, SUBMIT)
+                .sanitized(&[&self.api_key])
+        })
+    }
     fn supports_webhook_url(&self) -> bool {
         true
     }
@@ -90,12 +105,17 @@ impl VideoBackend for OpenRouterVideoBackend {
             self.api_key.as_str(),
             request.webhook_url.as_deref().unwrap_or_default(),
         ];
-        let payload = request::payload(&self.model, self.provider_config.as_ref(), request)
-            .map_err(|error| {
-                error
-                    .with_context(Provider::OpenRouter, SUBMIT)
-                    .sanitized(&secrets)
-            })?;
+        let payload = request::payload(
+            &self.model,
+            self.compatibility_model.as_deref().unwrap_or(&self.model),
+            self.provider_config.as_ref(),
+            request,
+        )
+        .map_err(|error| {
+            error
+                .with_context(Provider::OpenRouter, SUBMIT)
+                .sanitized(&secrets)
+        })?;
         let post = crate::provider_call::attach(
             self.http
                 .post(self.videos_endpoint.clone())
@@ -134,10 +154,16 @@ impl VideoBackend for OpenRouterVideoBackend {
         )?;
         let reply = http::send(get, Provider::OpenRouter, POLL, &secrets).await?;
         let retry_after = http::retry_hint(&reply, &secrets);
-        let result = http::mapped_response(reply, Provider::OpenRouter, POLL, &secrets, |raw| {
-            response::poll_status(&endpoint, &receipt.id, raw, retry_after, &secrets)
-        })
-        .await;
+        let result =
+            http::mapped_response_raw(reply, Provider::OpenRouter, POLL, &secrets, |raw, wire| {
+                let mut status =
+                    response::poll_status(&endpoint, &receipt.id, raw, retry_after, &secrets)?;
+                if let JobStatus::Succeeded(output) = &mut status {
+                    output.provider_cost = super::usage::cost(wire)?;
+                }
+                Ok(status)
+            })
+            .await;
         match result {
             Err(error) if error.kind() == ErrorKind::Provider => Ok(JobStatus::Failed(error)),
             other => other,

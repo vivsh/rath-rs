@@ -6,6 +6,22 @@ use std::time::{Duration, Instant};
 
 /// Serves a bounded script of responses and captures requests, replacing BASE with its URL.
 pub(crate) fn serve(responses: Vec<(u16, &str, String)>) -> (String, Receiver<String>) {
+    serve_captured(responses, |bytes| {
+        String::from_utf8_lossy(&bytes).into_owned()
+    })
+}
+
+/// Captures complete binary requests without UTF-8 conversion, including multipart uploads.
+#[allow(dead_code)]
+pub(crate) fn serve_bytes(responses: Vec<(u16, &str, String)>) -> (String, Receiver<Vec<u8>>) {
+    serve_captured(responses, |bytes| bytes)
+}
+
+/// Serves a script and sends each complete HTTP request to the test in its selected representation.
+fn serve_captured<T: Send + 'static>(
+    responses: Vec<(u16, &str, String)>,
+    capture: fn(Vec<u8>) -> T,
+) -> (String, Receiver<T>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -28,7 +44,7 @@ pub(crate) fn serve(responses: Vec<(u16, &str, String)>) -> (String, Receiver<St
                         .set_read_timeout(Some(Duration::from_secs(3)))
                         .unwrap();
                     let request = read_request(&mut stream);
-                    if tx.send(request).is_err() {
+                    if tx.send(capture(request)).is_err() {
                         return;
                     }
                     if status == 0 {
@@ -50,15 +66,15 @@ pub(crate) fn serve(responses: Vec<(u16, &str, String)>) -> (String, Receiver<St
 }
 
 /// Reads a complete request, including GET requests without a Content-Length header.
-fn read_request(stream: &mut TcpStream) -> String {
+fn read_request(stream: &mut TcpStream) -> Vec<u8> {
     let mut bytes = Vec::new();
     loop {
         let mut chunk = [0; 4096];
         let n = stream.read(&mut chunk).unwrap();
         assert!(n > 0);
         bytes.extend_from_slice(&chunk[..n]);
-        let text = String::from_utf8_lossy(&bytes);
-        if let Some((headers, body)) = text.split_once("\r\n\r\n") {
+        if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+            let headers = String::from_utf8_lossy(&bytes[..end]);
             let length: usize = headers
                 .lines()
                 .find_map(|line| {
@@ -67,8 +83,8 @@ fn read_request(stream: &mut TcpStream) -> String {
                         .then(|| value.trim().parse().unwrap())
                 })
                 .unwrap_or(0);
-            if body.len() >= length {
-                return text.into_owned();
+            if bytes.len() - end - 4 >= length {
+                return bytes;
             }
         }
     }

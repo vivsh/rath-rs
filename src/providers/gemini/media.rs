@@ -102,3 +102,25 @@ pub(super) fn thought(part: &Value, raw: &Value) -> Result<bool, RathError> {
         _ => Err(RathError::invalid("invalid Gemini part.thought", raw)),
     }
 }
+
+/// Maps the provider's prompt and candidate counts when present.
+pub(super) fn token_usage(raw: &Value) -> Result<Option<crate::TokenUsage>, RathError> {
+    let count = |name: &str| {
+        raw["usageMetadata"]
+            .get(name)
+            .filter(|v| !v.is_null())
+            .map(|v| {
+                v.as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| {
+                        RathError::invalid(format!("invalid Gemini usageMetadata.{name}"), raw)
+                    })
+            })
+            .transpose()
+    };
+    let usage = crate::TokenUsage {
+        input: count("promptTokenCount")?,
+        output: count("candidatesTokenCount")?,
+    };
+    Ok((usage.input.is_some() || usage.output.is_some()).then_some(usage))
+}

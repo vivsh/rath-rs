@@ -194,6 +194,7 @@ fn decode(url: &ModelUrl, body: &[u8], delivery_id: &str) -> Result<VideoEvent, 
         id.into(),
         VideoJobStatus::Succeeded {
             response: VideoResponse::new(vec![VideoData::Url { url: uri.into() }])
+                .with_provider(crate::Provider::Gemini)
                 .with_raw_metadata(json!({"event":raw, "webhook_id":delivery_id})),
         },
     ))

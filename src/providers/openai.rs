@@ -203,7 +203,7 @@ impl LlmBackend for OpenAiClient {
         let wants_json_output = self.options.wants_json_output();
         let payload = build_payload(&self.model, &self.options, messages, tools_enabled);
 
-        http::mapped(
+        http::mapped_generation(
             crate::provider_call::without_redirects(
                 self.http
                     .post(responses_endpoint(&self.base_url))
@@ -242,7 +242,7 @@ impl EmbeddingBackend for OpenAiClient {
         if let Some(d) = request.output_dimensionality {
             payload.insert("dimensions".into(), json!(d));
         }
-        http::mapped(
+        http::mapped_generation(
             crate::provider_call::without_redirects(
                 self.http
                     .post(embeddings_endpoint(&self.base_url))
@@ -259,7 +259,24 @@ impl EmbeddingBackend for OpenAiClient {
     }
 }
 
+impl OpenAiClient {
+    /// Builds the model-bound speech payload for offline validation and submission.
+    fn speech_payload(&self, request: &TtsRequest) -> Result<Value, RathError> {
+        super::speech::payload(
+            Provider::OpenAi,
+            &self.model,
+            self.url.contract_model(),
+            "openai",
+            self.provider_config.as_ref(),
+            request,
+        )
+    }
+}
+
 impl TtsBackend for OpenAiClient {
+    fn validate(&self, request: &TtsRequest) -> Result<(), RathError> {
+        self.speech_payload(request).map(drop)
+    }
     /// Sends speech synthesis input and returns audio bytes or a provider error.
     async fn submit(
         &self,
@@ -272,13 +289,7 @@ impl TtsBackend for OpenAiClient {
         request: &TtsRequest,
         headers: &::http::HeaderMap,
     ) -> Result<crate::Submission<TtsResponse>, RathError> {
-        let payload = super::speech::payload(
-            Provider::OpenAi,
-            &self.model,
-            "openai",
-            self.provider_config.as_ref(),
-            request,
-        )?;
+        let payload = self.speech_payload(request)?;
         let response = http::send(
             crate::provider_call::without_redirects(
                 self.http
@@ -292,11 +303,43 @@ impl TtsBackend for OpenAiClient {
             &[&self.api_key],
         )
         .await?;
-        super::speech::read_audio(response, Provider::OpenAi, &self.api_key, None).await
+        super::speech::read_audio(
+            response,
+            Provider::OpenAi,
+            &self.api_key,
+            request.settings().format().map(|f| f.as_str()),
+        )
+        .await
+    }
+}
+
+impl OpenAiClient {
+    /// Resolves the portable transcription control locally, retaining native-only access to other models.
+    fn transcription_language<'a>(
+        &self,
+        request: &'a SttRequest,
+    ) -> Result<Option<&'a str>, RathError> {
+        crate::registry::prepare::native(self.provider_config.as_ref())?;
+        crate::registry::prepare::native(request.provider_config.as_ref())?;
+        let Some(language) = request.settings().language() else {
+            return Ok(None);
+        };
+        if self.url.contract_model() != "whisper-1" {
+            return Err(RathError::unsupported(
+                Provider::OpenAi,
+                "portable input language for selected transcription model",
+            ));
+        }
+        request.check_language_field(self.provider_config.as_ref(), "language")?;
+        crate::providers::transcription::whisper_language(language, Provider::OpenAi).map(Some)
     }
 }
 
 impl SttBackend for OpenAiClient {
+    fn validate(&self, request: &SttRequest) -> Result<(), RathError> {
+        self.transcription_language(request).map(drop)
+    }
+
     /// Uploads audio for transcription and normalizes the returned text and metadata.
     async fn submit(
         &self,
@@ -309,8 +352,7 @@ impl SttBackend for OpenAiClient {
         request: &SttRequest,
         headers: &::http::HeaderMap,
     ) -> Result<crate::Submission<SttResponse>, RathError> {
-        crate::registry::prepare::native(self.provider_config.as_ref())?;
-        crate::registry::prepare::native(request.provider_config.as_ref())?;
+        let language = self.transcription_language(request)?;
         let mut native = json_object_from(&self.provider_config);
         merge_json_object(&mut native, &request.provider_config);
         let model = self.model.clone();
@@ -323,9 +365,12 @@ impl SttBackend for OpenAiClient {
                     .sanitized(&[&self.api_key])
             })?;
         let form = Form::new().text("model", model).part("file", file);
+        if let Some(code) = language {
+            native.insert("language".into(), Value::String(code.into()));
+        }
         let form = add_form_fields(form, &Some(Value::Object(native)));
 
-        http::mapped(
+        http::mapped_generation(
             crate::provider_call::without_redirects(
                 self.http
                     .post(transcriptions_endpoint(&self.base_url))
@@ -342,10 +387,9 @@ impl SttBackend for OpenAiClient {
                     .and_then(Value::as_str)
                     .ok_or_else(|| RathError::invalid("missing text", &response))?
                     .to_string();
-                Ok(SttResponse {
-                    text,
-                    raw_metadata: Some(response),
-                })
+                Ok(SttResponse::new(text)
+                    .with_provider(crate::Provider::OpenAi)
+                    .with_raw_metadata(response))
             },
         )
         .await

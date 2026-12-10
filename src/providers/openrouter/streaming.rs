@@ -19,6 +19,7 @@ pub(super) async fn start<'a>(
     let mut payload = build_payload(&client.model, &client.options, messages, enabled);
     payload["stream"] = json!(true);
     payload["stream_options"] = json!({"include_usage":true});
+    let mut cost = None;
     wire::open(
         crate::provider_call::without_redirects(
             client
@@ -32,7 +33,7 @@ pub(super) async fn start<'a>(
         &client.options,
         Some(&client.api_key),
         compatible::initial(),
-        decode,
+        move |event, data, assembled, options| decode(event, data, assembled, options, &mut cost),
     )
     .await
 }
@@ -43,15 +44,20 @@ fn decode(
     data: &str,
     assembled: &mut Value,
     options: &LlmOptions,
+    cost: &mut Option<crate::ProviderCost>,
 ) -> Result<Vec<LlmEvent>, RathError> {
     if event == "ping" {
         return Ok(vec![]);
     }
     if let Some(events) = compatible::chunk(data, Provider::OpenRouter, assembled)? {
+        if !assembled["usage"].is_null() {
+            super::usage::update_cost(data.as_bytes(), cost)?;
+        }
         return Ok(events);
     }
     let mut events = compatible::final_tools(assembled)?;
-    let response = map_response(std::mem::take(assembled), options.wants_json_output())?;
+    let mut response = map_response(std::mem::take(assembled), options.wants_json_output())?;
+    response.provider_cost = cost.take();
     events.push(LlmEvent::Completed { response });
     Ok(events)
 }

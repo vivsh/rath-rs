@@ -21,6 +21,30 @@ impl VoiceCloneOptions {
     }
 }
 
+/// Optional processing for the reference audio of a single clone request.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceCloneSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    noise_reduction: Option<bool>,
+}
+
+impl VoiceCloneSettings {
+    /// Explicitly enables or disables background noise removal on supporting models.
+    pub fn with_noise_reduction(mut self, enabled: bool) -> Self {
+        self.noise_reduction = Some(enabled);
+        self
+    }
+
+    /// Returns the requested choice. Omission leaves processing to the provider.
+    pub fn noise_reduction(&self) -> Option<bool> {
+        self.noise_reduction
+    }
+
+    fn is_empty(&self) -> bool {
+        self.noise_reduction.is_none()
+    }
+}
+
 /// Caller-owned reference recordings used to create a voice.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -32,8 +56,10 @@ pub struct VoiceCloneRequest {
     pub samples: Vec<VoiceSample>,
     /// Name for providers that create a remote resource; never generated implicitly.
     pub name: Option<String>,
-    /// Native controls; typed fields take precedence.
+    /// Native per-request overrides. An explicit noise-reduction setting must have a single source.
     pub provider_config: Option<Value>,
+    #[serde(default, skip_serializing_if = "VoiceCloneSettings::is_empty")]
+    settings: VoiceCloneSettings,
 }
 
 /// Independent cloning capability; callers are responsible for rights to reference recordings.
@@ -57,8 +83,39 @@ impl VoiceCloneRequest {
             name: None,
             provider_config: None,
             webhook_url: None,
+            settings: VoiceCloneSettings::default(),
         }
     }
+    /// Replaces the portable processing settings on this request.
+    pub fn with_settings(mut self, settings: VoiceCloneSettings) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    /// Borrows the portable settings, including for requests restored from storage.
+    pub fn settings(&self) -> &VoiceCloneSettings {
+        &self.settings
+    }
+
+    /// Rejects a native duplicate in either layer, even when it is null or agrees.
+    pub(crate) fn check_noise_reduction(
+        &self,
+        defaults: Option<&Value>,
+        field: &str,
+    ) -> Result<(), RathError> {
+        if self.settings.noise_reduction.is_some()
+            && [defaults, self.provider_config.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|config| config.get(field).is_some())
+        {
+            return Err(super::voice::invalid(&format!(
+                "portable noise reduction conflicts with native {field}"
+            )));
+        }
+        Ok(())
+    }
+
     /// Sets `name` for this value.
     pub fn with_name(mut self, value: String) -> Self {
         self.name = Some(value);
