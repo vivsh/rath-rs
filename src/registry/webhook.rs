@@ -24,6 +24,11 @@ pub enum WebhookBinding {
         /// Name of the environment variable that holds this project's webhook signing secret.
         signing_secret_env: String,
     },
+    /// Verifies video callbacks signed by an OpenRouter workspace.
+    OpenRouterVideo {
+        /// Name of the environment variable that holds the workspace's webhook signing secret.
+        signing_secret_env: String,
+    },
 }
 
 impl WebhookVerifier for WebhookBinding {
@@ -32,6 +37,13 @@ impl WebhookVerifier for WebhookBinding {
             Self::Fal => crate::fal::verify_webhook(headers, raw_body).await,
             Self::GeminiVideo { signing_secret_env } => {
                 crate::providers::verify_gemini_video_webhook(signing_secret_env, headers, raw_body)
+            }
+            Self::OpenRouterVideo { signing_secret_env } => {
+                crate::providers::verify_openrouter_video_webhook(
+                    signing_secret_env,
+                    headers,
+                    raw_body,
+                )
             }
         }
     }

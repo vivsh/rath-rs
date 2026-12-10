@@ -3,7 +3,9 @@ use crate::llm::LlmBackend;
 mod measurement;
 mod media;
 mod streaming;
+mod video;
 pub(crate) use media::{new_image_client, new_tts_client};
+pub(crate) use video::{new_video_client, verify_openrouter_video_webhook};
 
 use reqwest::Client as HttpClient;
 use serde_json::{Value, json};

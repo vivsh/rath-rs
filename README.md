@@ -50,7 +50,7 @@ Options hold settings you want to reuse, such as an LLM's output budget. Request
 | [Language models](#language-models) | OpenAI, Anthropic, Gemini, OpenRouter, Ollama | `execute` or `execute_stream` |
 | [Embeddings](#embeddings) | OpenAI, Gemini, Ollama, optional local FastEmbed | `embed` returns vectors |
 | [Images](#images) | Fal, Gemini, OpenRouter | `generate_image` returns images |
-| [Video](#video) | Fal, Gemini Veo | `submit` returns a receipt |
+| [Video](#video) | Fal, Gemini Veo, OpenRouter | `submit` returns a receipt |
 | [Speech synthesis](#speech-synthesis) | OpenAI, Gemini, ElevenLabs, Fal, OpenRouter | `submit` returns audio or a receipt |
 | [Transcription](#transcription) | OpenAI, Gemini, Fal | `submit` returns text or a receipt |
 | [Voice design](#voice-design) and [voice cloning](#voice-cloning) | ElevenLabs, Fal | Each client's `submit` returns its typed output or a receipt |
@@ -136,7 +136,7 @@ Save the receipt returned by `submit_music`. In the callback handler, pass the o
 
 ### Verify callbacks through a registry
 
-Use named bindings when an application handles callbacks from multiple providers or projects. Choose the binding in the HTTP route and pass the original headers and body. Register the Gemini callback with the provider and supply its signing secret through the named environment variable.
+Use named bindings when an application handles callbacks from multiple providers or projects. Choose the binding in the HTTP route and pass the original headers and body. For Gemini and OpenRouter, configure signing with the provider and supply the signing secret through the named environment variable.
 
 ```rust
 use http::HeaderMap;
@@ -147,6 +147,9 @@ fn providers() -> Result<ProviderRegistry, RathError> {
         .with_webhook_binding("fal-media", WebhookBinding::Fal)?
         .with_webhook_binding("gemini-video", WebhookBinding::GeminiVideo {
             signing_secret_env: "GEMINI_VIDEO_WEBHOOK_SECRET".into(),
+        })?
+        .with_webhook_binding("openrouter-video", WebhookBinding::OpenRouterVideo {
+            signing_secret_env: "OPENROUTER_VIDEO_WEBHOOK_SECRET".into(),
         })
 }
 
@@ -221,7 +224,13 @@ async fn start_video() -> Result<JobReceipt, RathError> {
 
 A successful poll returns a `VideoResponse` containing one or more videos. Veo accepts inline PNG or JPEG frames for image-to-video and returns a Google URI that requires authenticated download. Verify the destination before attaching a Google API key.
 
+For OpenRouter, use a model URL such as `openrouter:///google/veo-3.1` with `OPENROUTER_API_KEY`. Pass generation settings such as `duration`, `resolution`, and `aspect_ratio` through `provider_config`. `ImageToVideo` accepts HTTPS image URLs or inline base64 for its first and optional last frames. Use `VideoInput::Native` for features such as reference assets. [OpenRouter video models](https://openrouter.ai/collections/video-models)
+
+OpenRouter results prefer signed links when `raw_metadata.urls` is present and nonempty. Download those links without credentials. Otherwise, Rath returns OpenRouter's authenticated content URLs, including the output index. Use the key only on the configured OpenRouter origin and disable redirects on the authenticated download. `raw_metadata.usage` carries provider-reported cost when available. [OpenRouter downloads](https://openrouter.ai/docs/guides/overview/multimodal/video-generation#downloading-the-video)
+
 For a typed `VideoEvent`, pass the original headers and body to `VideoClient::parse_webhook`. Gemini Veo uses a separately registered project webhook and a configured signing secret. [Veo examples](examples/gemini_video.rs)
+
+OpenRouter accepts a per-request `.with_webhook_url(url)`. To use its typed parser, set `webhook_signing_secret_env` in the client options' `provider_config` to the environment variable that holds the workspace signing secret. A [named binding](#verify-callbacks-through-a-registry) can authenticate the job ID even when the callback omits the video. [OpenRouter webhooks](https://openrouter.ai/docs/guides/overview/multimodal/video-generation#webhooks)
 
 ### Speech synthesis
 

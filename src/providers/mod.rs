@@ -6,6 +6,7 @@ pub(crate) use gemini::verify_gemini_video_webhook;
 mod ollama;
 mod openai;
 mod openrouter;
+pub(crate) use openrouter::verify_openrouter_video_webhook;
 mod speech;
 mod streaming;
 
