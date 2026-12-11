@@ -4,8 +4,11 @@ use super::{
     tools::{self, Runner},
 };
 use super::{
-    image::{Fit, Framing, Watermark, contain_scale, dimensions, invalid, size},
+    image::{Fit, Framing, contain_scale, dimensions, invalid, size},
+    overlay::Overlay,
     probe::{self, AUDIO, AudioDuration, MeasurePictureTiming, MediaProfile},
+    video_edits::{Effect, Timeline, Transition},
+    video_overlays::{self, VideoOverlays},
 };
 use crate::{RathError, images::Canvas};
 use std::process::Command;
@@ -160,8 +163,9 @@ pub struct AssembleVideo<'a> {
     pub fps: u32,
     /// External replacement soundtrack.
     pub soundtrack: Option<&'a Path>,
-    /// Optional still overlay.
-    pub watermark: Option<Watermark<'a>>,
+    overlays: VideoOverlays<'a>,
+    transitions: Vec<(usize, Transition)>,
+    effects: Vec<Effect>,
     /// Optional positive playback cap.
     pub max_seconds: Option<u16>,
 }
@@ -175,7 +179,9 @@ impl<'a> AssembleVideo<'a> {
             framing: Framing::Contain,
             fps: 24,
             soundtrack: None,
-            watermark: None,
+            overlays: Vec::new(),
+            transitions: Vec::new(),
+            effects: Vec::new(),
             max_seconds: None,
         }
     }
@@ -199,9 +205,29 @@ impl<'a> AssembleVideo<'a> {
         self.soundtrack = Some(value);
         self
     }
-    /// Optional still overlay.
-    pub fn with_watermark(mut self, value: Watermark<'a>) -> Self {
-        self.watermark = Some(value);
+    /// Adds a layer visible throughout the assembled output.
+    pub fn with_overlay(mut self, overlay: Overlay<'a>) -> Self {
+        self.overlays.push((None, overlay));
+        self
+    }
+    /// Adds a layer active on a nonempty, half-open range of zero-based output frames.
+    pub fn with_overlay_during(
+        mut self,
+        frames: std::ops::Range<u32>,
+        overlay: Overlay<'a>,
+    ) -> Self {
+        self.overlays.push((Some(frames), overlay));
+        self
+    }
+    /// Applies a transition between the zero-based clip index and the clip immediately after it.
+    /// Each boundary accepts at most one transition.
+    pub fn with_transition_after(mut self, index: usize, transition: Transition) -> Self {
+        self.transitions.push((index, transition));
+        self
+    }
+    /// Appends an effect on the output picture after overlays, in insertion order.
+    pub fn with_effect(mut self, effect: Effect) -> Self {
+        self.effects.push(effect);
         self
     }
     /// Optional positive playback cap.
@@ -421,12 +447,11 @@ async fn copy_picture(r: &impl Runner, req: CopyVideoStream<'_>) -> Result<(), R
     .await
 }
 /// Normalize each clip, concatenate picture, and optionally overlay and fit a replacement track.
-async fn assemble(r: &impl Runner, req: AssembleVideo<'_>) -> Result<(), RathError> {
+async fn assemble(r: &MediaProcessor, req: AssembleVideo<'_>) -> Result<(), RathError> {
     const OP: &str = "assemble_video";
-    let first = req
-        .clips
-        .first()
-        .ok_or_else(|| invalid(OP, "assembly requires at least one clip"))?;
+    let Some(first) = req.clips.first() else {
+        return Err(invalid(OP, "assembly requires at least one clip"));
+    };
     if req.fps == 0 || req.max_seconds == Some(0) {
         return Err(invalid(OP, "duration and frame rate must be positive"));
     }
@@ -439,52 +464,72 @@ async fn assemble(r: &impl Runner, req: AssembleVideo<'_>) -> Result<(), RathErr
             .ok_or_else(|| invalid(OP, "opening clip has no raster"))?,
     };
     let fit = fit(canvas, req.framing, OP)?;
+    let timeline = if req.transitions.is_empty() && req.effects.is_empty() {
+        None
+    } else {
+        Some(
+            Timeline::measure(
+                r,
+                OP,
+                &req.clips,
+                req.fps,
+                &req.transitions,
+                &req.effects,
+                req.max_seconds,
+            )
+            .await?,
+        )
+    };
     tools::render(OP, req.output, async |path| {
         let mut cmd = tools::command(Tool::Ffmpeg);
         let mut graph = String::new();
         let n = req.clips.len();
+        let format = if timeline.is_some() {
+            "yuv444p"
+        } else {
+            "yuv420p"
+        };
         for (i, clip) in req.clips.iter().enumerate() {
             tools::input(&mut cmd, tools::VIDEO, clip, OP)?;
             graph.push_str(&format!(
-                "[{i}:V:0]{fit},fps={},format=yuv420p,setpts=PTS-STARTPTS[c{i}];",
+                "[{i}:V:0]{fit},fps={},format={format},setpts=PTS-STARTPTS[c{i}];",
                 req.fps
             ));
         }
-        for i in 0..n {
-            graph.push_str(&format!("[c{i}]"));
-        }
-        let out = if req.watermark.is_some() {
-            "picture"
+        if let Some(timeline) = &timeline {
+            timeline.append_picture(&mut graph, req.fps);
         } else {
-            "v"
-        };
-        graph.push_str(&format!("concat=n={n}:v=1:a=0[{out}]"));
+            for i in 0..n {
+                graph.push_str(&format!("[c{i}]"));
+            }
+            graph.push_str(&format!("concat=n={n}:v=1:a=0[picture]"));
+        }
         if let Some(a) = req.soundtrack {
             tools::input(&mut cmd, AUDIO, a, OP)?;
             graph.push_str(&format!(";[{n}:a:0]asetpts=PTS-STARTPTS,apad[a]"));
         }
-        if let Some(mark) = &req.watermark {
-            let staged_logo = path.with_file_name("watermark");
-            let logo = match mark.image {
-                super::ImageInput::File(path) => path,
-                super::ImageInput::Buffer(bytes) => {
-                    tokio::fs::write(&staged_logo, bytes)
-                        .await
-                        .map_err(|e| io_error(OP, LocalStage::Render, e))?;
-                    &staged_logo
-                }
-            };
-            tools::input(&mut cmd, tools::IMAGE, logo, OP)?;
-            graph.push_str(&mark.overlay(
-                canvas,
-                n + usize::from(req.soundtrack.is_some()),
-                "yuv444",
-                OP,
-            )?);
-        }
+        let picture = video_overlays::append(
+            r,
+            OP,
+            (&mut cmd, &mut graph),
+            path,
+            dimensions(canvas, OP)?,
+            n + usize::from(req.soundtrack.is_some()),
+            req.overlays,
+        )
+        .await?;
+        let output = if let Some(timeline) = &timeline {
+            timeline.append_effects(&mut graph, &picture, &req.effects);
+            cmd.args(["-fps_mode", "passthrough"]);
+            "v".to_owned()
+        } else {
+            picture
+        };
         cmd.arg("-filter_complex")
             .arg(graph)
-            .args(["-map", "[v]", "-c:v", "libx264", "-pix_fmt", "yuv420p"]);
+            .arg("-map")
+            .arg(format!("[{output}]"))
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"]);
         let profile = if req.soundtrack.is_some() {
             cmd.args(["-map", "[a]", "-c:a", "aac", "-shortest"]);
             MediaProfile::Mp4H264Aac
@@ -495,7 +540,11 @@ async fn assemble(r: &impl Runner, req: AssembleVideo<'_>) -> Result<(), RathErr
             cmd.arg("-t").arg(cap.to_string());
         }
         finish(r, OP, cmd, path, profile).await?;
-        probe::verify_size(r, OP, path, canvas).await
+        probe::verify_size(r, OP, path, canvas).await?;
+        if let Some(timeline) = timeline {
+            check_count(r, OP, path, timeline.frames).await?;
+        }
+        Ok(())
     })
     .await
 }

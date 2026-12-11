@@ -17,8 +17,11 @@ jobs:
         if: runner.os == 'macOS'
         run: command -v ffmpeg && command -v ffprobe || brew install ffmpeg
       - name: Run mocked local operations and provisioning tests
-        run: cargo test --features local-media-install --lib local::
+        run: |
+          cargo test --features local-pose --lib local::
+          cargo test --features local-pose --test local_pose
+          cargo test --features downloads --lib downloads::
       - name: Run public API and real media tests
         run: cargo test --features local-media --test local_media -- --include-ignored
-      - name: Verify managed installation on a clean PATH
-        run: cargo test --features local-media-install --test local_media_provisioning -- --ignored
+      - name: Verify the downloaded FFmpeg pair on an empty PATH
+        run: cargo test --features downloads,local-media --test local_media_provisioning -- --ignored

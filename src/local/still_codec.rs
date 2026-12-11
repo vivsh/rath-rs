@@ -11,7 +11,7 @@ use std::{
 };
 
 /// Translate native codec and filesystem errors with the failing source or watermark index.
-fn failure(
+pub(super) fn failure(
     op: &'static str,
     stage: LocalStage,
     index: Option<usize>,
@@ -60,7 +60,16 @@ pub(super) async fn probe(path: &Path) -> Result<Option<MediaInfo>, RathError> {
         let Some((format, codec)) = format.zip(codec(format)) else {
             return Ok(None);
         };
-        let (w, h) = if format == ImageFormat::Jpeg {
+        let lossless = if format == ImageFormat::Jpeg {
+            let dimensions = super::lossless_jpeg::dimensions(&mut reader)?;
+            reader.rewind()?;
+            dimensions
+        } else {
+            None
+        };
+        let (w, h) = if let Some(size) = lossless {
+            size
+        } else if format == ImageFormat::Jpeg {
             let mut decoder = jpeg_decoder(reader);
             decoder.decode_headers().map_err(jpeg_error)?;
             let (w, h) = decoder
@@ -77,7 +86,7 @@ pub(super) async fn probe(path: &Path) -> Result<Option<MediaInfo>, RathError> {
     .await
 }
 
-fn malformed(
+pub(super) fn malformed(
     format: ImageFormat,
     reason: impl Into<Box<dyn std::error::Error + Send + Sync>>,
 ) -> ImageError {
@@ -149,7 +158,7 @@ fn png(reader: impl BufRead + Seek) -> ImageResult<(RgbaImage, f64)> {
 
 /// Check the primary JPEG through its own EOI, skipping length-delimited metadata (including embedded thumbnails).
 /// FFmpeg uses the JFIF horizontal and vertical densities as its sample-aspect numerator and denominator.
-fn jpeg_aspect(reader: &mut (impl BufRead + Seek)) -> ImageResult<f64> {
+pub(super) fn jpeg_aspect(reader: &mut (impl BufRead + Seek)) -> ImageResult<f64> {
     let mut aspect = 1.0;
     loop {
         if reader.skip_until(0xff)? == 0 {

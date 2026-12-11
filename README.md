@@ -547,27 +547,67 @@ async fn studio_speech(factory: impl ProviderFactory + 'static) -> Result<TtsCli
 
 Rath is available under the [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE) license.
 
+## Package downloads
+
+Enable `downloads` for explicit setup of the supported models and executables. Pass the package and an application-owned directory to `downloads::install`. It returns the absolute path of the verified version directory and reuses an intact installation on subsequent calls. A damaged installation produces a diagnostic naming the affected file and preserves it.
+
+```rust
+use rath::{
+    downloads::{self, Package},
+    local::{FaceDetector, MediaProcessorOptions},
+};
+
+let weights = downloads::install(Package::YuNet, &data_dir).await?;
+let detector = FaceDetector::human(&weights.join("yunet.onnx")).await?;
+
+let tools = downloads::install(Package::Ffmpeg, &data_dir).await?;
+let media = MediaProcessorOptions::default()
+    .with_tools(tools.join("ffmpeg"), tools.join("ffprobe"))
+    .create()
+    .await?;
+```
+
+`Package::AnimeFace` installs `anime-face.onnx` for `FaceDetector::anime`. `Package::SixDRepNet` and `Package::YoloxPose` install the [head and body pose models](#local-head-and-body-pose). The `downloads` feature can provision these files on its own. Enable `local-face-detection`, `local-pose`, or `local-media` to use the corresponding processor. FFmpeg packages are available for [Apple Silicon macOS](https://github.com/shaka-project/static-ffmpeg-binaries/releases/tag/n8.1.2-2) and [GNU/Linux x86-64](https://github.com/jellyfin/jellyfin-ffmpeg/releases/tag/v8.1.3-2).
+
+To run the live download regression tests:
+
+```sh
+cargo test --features downloads --test downloads -- --ignored
+```
+
 ## Local media
 
-Enable the `local-media` Cargo feature. Use `ImageProcessor::new()` for still images. It reads PNG, JPEG and WebP from files or encoded byte buffers and accepts either kind of destination. Watermarks can also come from a file or buffer. Image processing works with an empty PATH.
+Enable the `local-media` Cargo feature. Use `ImageProcessor::new()` for still images. It reads PNG, JPEG and WebP from files or encoded byte buffers and accepts either kind of destination. Text and image overlays work on stills and video. Use an image overlay for a watermark. Image processing works with an empty PATH.
 
 ```rust
 use rath::{RathError, images::Canvas, local::{
-    Corner, Framing, ImageEncoding, ImageProcessor, RenderImage, Watermark,
+    Anchor, Framing, ImageEncoding, ImageProcessor, Overlay, RenderImage, Size,
 }};
 
 async fn watermarked_cover(photo: &[u8], logo: &[u8]) -> Result<Vec<u8>, RathError> {
     let mut output = Vec::new();
     let request = RenderImage::new(photo, &mut output)
         .with_fit(Canvas::exact(320, 180), Framing::Cover)
-        .with_watermark(Watermark::new(logo, Corner::BottomRight).with_margin_px(8))
+        .with_overlay(Overlay::text("पहला दृश्य").at(Anchor::TopCenter).offset(0, 8))
+        .with_overlay(
+            Overlay::image(logo)
+                .at(Anchor::BottomRight)
+                .offset(-8, -8)
+                .with_width(Size::percent_of_width(20.0)),
+        )
         .with_encoding(ImageEncoding::WebP);
     ImageProcessor::new().execute(request).await?;
     Ok(output)
 }
 ```
 
-Use `.with_crop(CropRect::new(x, y, width, height))` to select encoded source pixels before fitting. Contain adds transparent padding and cover crops centrally. PNG is the default output. WebP is lossless. JPEG accepts quality 1–100 and composites transparency onto white. Each operation decodes the encoded result and checks its dimensions before replacing the output buffer or publishing a new file.
+Use `.with_crop(Rect::new(x, y, width, height))` to select encoded source pixels before fitting. Contain adds transparent padding and cover crops centrally. PNG is the default output. WebP is lossless. JPEG accepts quality 1–100 and composites transparency onto white. Each operation decodes the encoded result and checks its dimensions before replacing the output buffer or publishing a new file.
+
+An anchor aligns the same point on the overlay and the finished canvas. Signed offsets move that point right and down, and the canvas clips pixels beyond its edges. Later overlays appear above earlier ones. Set the image width or font size in pixels or as a percentage of the canvas width, height, or short edge. Image overlays preserve display aspect. Text uses the bundled Noto Sans and Noto Sans Devanagari by default. Select a custom typeface using `Font::file(&path)` or `Font::bytes(data)`. A font that lacks a required glyph returns an error. [Bundled font licenses](assets/fonts)
+
+Use the same `Overlay::image(...)` and `Overlay::text(...)` builders with `AssembleVideo`. The `.with_overlay(...)` method covers the assembled video. The `.with_overlay_during(0..48, ...)` method covers frames 0 through 47 of the assembled output, or two seconds at 24 fps.
+
+Use `.flip_horizontal()`, `.flip_vertical()`, `.shear_degrees(horizontal, vertical)`, and `.rotate_degrees(clockwise)` on either kind of overlay. Rath sizes the layer first, then applies flips, shear, and rotation around its center in that order. The anchor aligns the transformed bounds. For example, a logo anchored at `Anchor::BottomRight` with `.offset(-24, -24)` keeps a 24-pixel inset after rotation.
 
 To save a full-size image, pass a destination path to `RenderImage::new`. To save a thumbnail, pass the same kind of path to `ImageThumbnail::new` or `VideoThumbnail::new`. Thumbnail bounds preserve the complete picture and its aspect ratio. A smaller source keeps its size. PNG is the default regardless of the filename. Select the encoder explicitly for JPEG or WebP.
 
@@ -589,6 +629,30 @@ media.execute(
 ```
 
 A video thumbnail defaults to the first displayed picture. An explicit timestamp is relative to that picture. Rath accounts for variable frame durations and display rotation. Timestamps at or beyond the picture endpoint return an error. All three requests also accept a mutable byte vector as the destination.
+
+Use `RenderStillClip` to hold a still or move between two `Rect` values. The frame count includes both endpoints. The output defaults to 24 fps and uses an exact even canvas. Supply two in-bounds crops matching that canvas's aspect ratio for a pan or zoom. The same overlay methods place layers on the finished moving picture.
+
+```rust
+use rath::{images::Canvas, local::{AssembleVideo, Effect, Rect, RenderStillClip, Transition}};
+
+media.execute(
+    RenderStillClip::new(&photo, &opening, 96)
+        .with_canvas(Canvas::exact(1920, 1080))
+        .with_pan_zoom(
+            Rect::new(0, 0, 1920, 1080),
+            Rect::new(320, 180, 1280, 720),
+        ),
+).await?;
+
+media.execute(
+    AssembleVideo::new([opening.as_path(), closing.as_path()], &movie)
+        .with_transition_after(0, Transition::dissolve(12))
+        .with_effect(Effect::FadeIn { frames: 8 })
+        .with_effect(Effect::FadeOut { frames: 8 }),
+).await?;
+```
+
+The dissolve follows clip zero and overlaps 12 output frames. Two 96-frame clips therefore produce 180 frames. Fades apply to the final picture after overlays and preserve its frame count. A replacement soundtrack uses the edited output timeline.
 
 For audio, video and last-frame extraction, construct a `MediaProcessor` at startup. Its options check FFmpeg and ffprobe on PATH by default and accept explicit paths with `.with_tools(...)`. The original `LocalMediaOptions` and `MediaClient` names remain available.
 
@@ -620,4 +684,69 @@ client.execute(
 ).await?;
 ```
 
-Enable `local-media-install` and call `MediaProcessorOptions::default().with_install_if_missing(directory).create().await?` to opt into downloading tools to an application-owned directory. Startup prefers the verified managed release, then a compatible installed pair, then a pinned download. A damaged managed release or an incompatible installed build returns a diagnostic. Managed downloads target Apple Silicon macOS and GNU/Linux x86-64. macOS uses [Shaka’s versioned release](https://github.com/shaka-project/static-ffmpeg-binaries/releases/tag/n8.1.2-2). Linux uses the portable GPL archive from [Jellyfin’s 8.1.3-2 release](https://github.com/jellyfin/jellyfin-ffmpeg/releases/tag/v8.1.3-2). Rath verifies the Linux archive and each platform’s two executables against pinned SHA-256 digests.
+Use [package downloads](#package-downloads) to provision FFmpeg explicitly, then pass the returned executable paths to `.with_tools(...)`.
+
+### Local face detection
+
+Enable the `local-face-detection` feature. Use [package downloads](#package-downloads) for verified provisioning, or download the ONNX files into an application-owned directory and verify the SHA-256 values.
+
+| Detector | Model file | SHA-256 |
+| --- | --- | --- |
+| Human | [YuNet March 2023](https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/face_detection_yunet_2023mar.onnx), save as `yunet.onnx` | `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` |
+| Anime | [DeepGHS v1.4 nano](https://huggingface.co/deepghs/anime_face_detection/resolve/784dc4c0bb692351ddcdbe6131a050b17d3025d5/face_detect_v1.4_n/model.onnx?download=true), save as `anime-face.onnx` | `fd860b650a4377046842c3cd80d01b0b408bdfbdb4acee5759630f82c6ef04a9` |
+
+Load the selected model once and reuse it. The detector reads local weights and runs on the CPU offline, including on systems without FFmpeg.
+
+```rust
+use rath::local::{DetectFaces, FaceDetector};
+
+let human = FaceDetector::human(&model_dir.join("yunet.onnx")).await?;
+let anime = FaceDetector::anime(&model_dir.join("anime-face.onnx")).await?;
+
+let faces = human.execute(DetectFaces::new(&photo)).await?;
+let drawn_faces = anime.execute(DetectFaces::new(&encoded_illustration)).await?;
+```
+
+Inputs are paths or encoded PNG, JPEG, and WebP bytes. Each detection contains a confidence score and a clipped `Rect` in the original encoded raster. Reuse that rectangle for a still crop or a pan/zoom endpoint. `CropRect` is an alias for `Rect`. Results appear highest confidence first. An empty list is a successful scan with zero detections. Use `.with_min_score(...)` to override the detector's default confidence threshold.
+
+To run the real-model tests, place both model files and the [NASA astronaut fixture](https://raw.githubusercontent.com/scikit-image/scikit-image/v0.25.2/skimage/data/astronaut.png) as `astronaut.png` and the [CC0 anime portrait](https://commons.wikimedia.org/wiki/File:Anime_girl_portrait.jpg) as `anime-portrait.jpg` in one directory.
+
+```sh
+RATH_FACE_TEST_DIR=/path/to/fixtures cargo test --features local-face-detection --test local_face_detection -- --include-ignored
+```
+
+### Local head and body pose
+
+Enable `local-pose` and provision the weights with `downloads`. Each estimator compiles its local model once and reuses it across calls. Both accept image paths or encoded PNG, JPEG, and WebP bytes and run offline on the CPU without FFmpeg.
+
+```rust
+use rath::{
+    downloads::{self, Package},
+    local::{BodyJoint, BodyPoseDetector, DetectBodyPoses, EstimateHeadPose, HeadPoseEstimator},
+};
+
+let head_dir = downloads::install(Package::SixDRepNet, &data_dir).await?;
+let body_dir = downloads::install(Package::YoloxPose, &data_dir).await?;
+let head = HeadPoseEstimator::load(&head_dir.join("sixdrepnet.onnx")).await?;
+let body = BodyPoseDetector::load(&body_dir.join("yolox-pose.onnx")).await?;
+
+// Use a face detector's bounds or supply your own face rectangle.
+let orientation = head.execute(EstimateHeadPose::new(&photo, &face.bounds)).await?;
+let people = body.execute(DetectBodyPoses::new(&photo).with_min_score(0.5)).await?;
+if let Some(person) = people.first() {
+    let wrist = person.joint(BodyJoint::LeftWrist);
+}
+```
+
+Head pose returns camera-relative yaw, pitch, and roll in degrees for one in-bounds `Rect`. Body pose returns one result per detected person, sorted by person confidence. Each result includes a clipped `Rect` and 17 named COCO keypoints in source-image pixels. Each keypoint includes a visibility score. An empty list is a successful body scan. Tests exercise both models on a photo and an anime illustration. The models were trained on photographs, and accuracy on stylized images can vary.
+
+| Package | Installed file | License |
+| --- | --- | --- |
+| `SixDRepNet` | `sixdrepnet.onnx` | [MIT](https://huggingface.co/mlboydaisuke/6DRepNet-HeadPose-OpenVINO) |
+| `YoloxPose` | `yolox-pose.onnx` | [Apache 2.0](https://huggingface.co/Advantech-EIOT/AMD_yolox-pose-m_640x640_FP32) |
+
+To run the real-model tests, place the two installed ONNX files or symlinks to them in one directory. Also add the [NASA astronaut](https://raw.githubusercontent.com/scikit-image/scikit-image/v0.25.2/skimage/data/astronaut.png) as `astronaut.png`, the [MMPose skier](https://raw.githubusercontent.com/open-mmlab/mmpose/v1.3.2/tests/data/coco/000000000785.jpg) as `skier.jpg`, the [CC0 anime portrait](https://commons.wikimedia.org/wiki/File:Anime_girl_portrait.jpg) as `anime-portrait.jpg`, and [Kasuga's Wikipe-tan full length](https://commons.wikimedia.org/wiki/File:Wikipe-tan_full_length.png) as `wikipe-tan.png`. Use the original-size images.
+
+```sh
+RATH_POSE_TEST_DIR=/path/to/fixtures cargo test --features local-pose --test local_pose -- --include-ignored
+```

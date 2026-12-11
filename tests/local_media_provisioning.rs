@@ -1,38 +1,58 @@
-#![cfg(feature = "local-media-install")]
-use rath::local::{LocalIssue, LocalMediaOptions};
+#![cfg(all(
+    feature = "downloads",
+    feature = "local-media",
+    any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    )
+))]
+use rath::{
+    ErrorKind,
+    downloads::{self, Package},
+    local::MediaProcessorOptions,
+};
 
-/// Installs the real pinned pair with an empty PATH, then verifies tampering is diagnosed on reuse.
+/// Explicit package installation supplies the executables needed with PATH empty.
 #[tokio::test]
 #[ignore = "requires HTTPS access to the pinned platform distribution"]
-async fn managed_install() {
-    const CHILD: &str = "RATH_MANAGED_INSTALL_TEST_DIR";
+async fn downloaded_ffmpeg_runs_without_path() {
+    const CHILD: &str = "RATH_DOWNLOADS_TEST_DIR";
     if let Some(dir) = std::env::var_os(CHILD) {
-        let options = LocalMediaOptions::default().with_install_if_missing(&dir);
-        options.clone().create().await.unwrap();
-        options.clone().create().await.unwrap();
-        let mut releases = tokio::fs::read_dir(&dir).await.unwrap();
-        let release = releases.next_entry().await.unwrap().unwrap();
-        tokio::fs::write(release.path().join("ffprobe"), b"tampered")
+        let release = downloads::install(Package::Ffmpeg, &dir).await.unwrap();
+        MediaProcessorOptions::default()
+            .with_tools(release.join("ffmpeg"), release.join("ffprobe"))
+            .create()
             .await
             .unwrap();
-        let err = options.create().await.unwrap_err();
         assert_eq!(
-            err.local_media().unwrap().issue,
-            LocalIssue::IntegrityFailure
+            downloads::install(Package::Ffmpeg, &dir).await.unwrap(),
+            release
         );
+        tokio::fs::write(release.join("ffprobe"), b"tampered")
+            .await
+            .unwrap();
+        let err = downloads::install(Package::Ffmpeg, &dir).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidResponse);
+        assert!(err.to_string().contains("ffprobe"));
         return;
     }
     let dir = tempfile::tempdir().unwrap();
     let result = tokio::process::Command::new(std::env::current_exe().unwrap())
         .env("PATH", "")
         .env(CHILD, dir.path())
-        .args(["--ignored", "--exact", "managed_install", "--nocapture"])
+        .args([
+            "--ignored",
+            "--exact",
+            "downloaded_ffmpeg_runs_without_path",
+            "--nocapture",
+        ])
         .output()
         .await
         .unwrap();
     assert!(
         result.status.success(),
-        "{}",
+        "{}{}",
+        String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
     );
 }

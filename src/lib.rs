@@ -38,6 +38,9 @@
 pub mod audio;
 /// Shared errors, locators, provider identity and token usage.
 pub mod core;
+/// Explicit provisioning for checksum-pinned Rath packages.
+#[cfg(feature = "downloads")]
+pub mod downloads;
 pub mod embeddings;
 /// fal-specific APIs for handling provider callbacks.
 pub mod fal {
@@ -50,6 +53,8 @@ pub mod llm;
 pub mod local;
 mod providers;
 pub mod registry;
+#[cfg(any(feature = "downloads", feature = "local-media"))]
+mod staging;
 pub mod video;
 
 pub use core::{

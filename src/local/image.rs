@@ -2,6 +2,7 @@ use super::{
     client::{ExecuteLocal, LocalRequest, MediaProcessor, private},
     diagnostic::*,
     image_processor::{ImageEncoding, ImageInput, ImageOutput},
+    overlay::Overlay,
     tools::{self, Runner},
 };
 use crate::{RathError, images::Canvas};
@@ -90,7 +91,7 @@ fn displayed_dimensions(report: &[u8]) -> Option<(u32, u32)> {
     (w > 0 && h > 0).then_some((w, h))
 }
 
-/// Source fitting rule applied before a watermark.
+/// Source fitting rule applied before overlays.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Framing {
     /// Center entire picture with padding.
@@ -99,22 +100,10 @@ pub enum Framing {
     /// Fill canvas and center-crop.
     Cover,
 }
-/// Output corner for anchoring a watermark.
-#[derive(Clone, Copy, Debug)]
-pub enum Corner {
-    /// Upper left.
-    TopLeft,
-    /// Upper right.
-    TopRight,
-    /// Lower left.
-    BottomLeft,
-    /// Lower right.
-    BottomRight,
-}
-/// Source rectangle in encoded pixels.
-#[derive(Debug, Clone)]
+/// Rectangle in encoded source pixels, with a top-left origin.
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct CropRect {
+pub struct Rect {
     /// x in source pixels.
     pub x: u32,
     /// y in source pixels.
@@ -124,8 +113,8 @@ pub struct CropRect {
     /// height in source pixels.
     pub height: u32,
 }
-impl CropRect {
-    /// Constructs the required inputs for CropRect.
+impl Rect {
+    /// Constructs a rectangle from its origin and dimensions.
     pub fn new(x: u32, y: u32, width: u32, height: u32) -> Self {
         Self {
             x,
@@ -135,6 +124,16 @@ impl CropRect {
         }
     }
 }
+/// Original name for a source rectangle.
+pub type CropRect = Rect;
+
+/// Intersection over union of two nonempty boxes in edge coordinates.
+#[cfg(any(feature = "local-face-detection", feature = "local-pose"))]
+pub(super) fn iou([l, t, r, b]: [f32; 4], [ll, tt, rr, bb]: [f32; 4]) -> f32 {
+    let overlap = (r.min(rr) - l.max(ll)).max(0.) * (b.min(bb) - t.max(tt)).max(0.);
+    overlap / ((r - l) * (b - t) + (rr - ll) * (bb - tt) - overlap)
+}
+
 /// Requested canvas and framing.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -150,40 +149,6 @@ impl Fit {
         Self { canvas, framing }
     }
 }
-/// RGBA logo scaled down to fit inside the chosen margins.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct Watermark<'a> {
-    /// Encoded logo bytes or a local image file.
-    pub image: ImageInput<'a>,
-    /// Anchor on final canvas.
-    pub corner: Corner,
-    /// Inset from both edges.
-    pub margin_px: u32,
-    /// Opacity multiplier from zero to one.
-    pub opacity: f32,
-}
-impl<'a> Watermark<'a> {
-    /// Constructs the required inputs for Watermark.
-    pub fn new(image: impl Into<ImageInput<'a>>, corner: Corner) -> Self {
-        Self {
-            image: image.into(),
-            corner,
-            margin_px: 0,
-            opacity: 1.0,
-        }
-    }
-    /// Inset from both edges.
-    pub fn with_margin_px(mut self, value: u32) -> Self {
-        self.margin_px = value;
-        self
-    }
-    /// Opacity multiplier from zero to one.
-    pub fn with_opacity(mut self, value: f32) -> Self {
-        self.opacity = value;
-        self
-    }
-}
 /// Renders one transformed still; defaults to RGBA PNG.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -195,11 +160,11 @@ pub struct RenderImage<'a> {
     /// Output codec and encoding controls.
     pub encoding: ImageEncoding,
     /// Crop in source coordinates.
-    pub crop: Option<CropRect>,
+    pub crop: Option<Rect>,
     /// Output canvas and framing.
     pub fit: Option<Fit>,
-    /// Overlay after fitting.
-    pub watermark: Option<Watermark<'a>>,
+    /// Layers composited in insertion order after crop and fit.
+    pub(super) overlays: Vec<Overlay<'a>>,
 }
 impl<'a> RenderImage<'a> {
     /// Constructs the required inputs for RenderImage.
@@ -210,7 +175,7 @@ impl<'a> RenderImage<'a> {
             encoding: ImageEncoding::Png,
             crop: None,
             fit: None,
-            watermark: None,
+            overlays: Vec::new(),
         }
     }
     /// Selects an output encoding independent of the destination filename.
@@ -219,13 +184,13 @@ impl<'a> RenderImage<'a> {
         self
     }
     /// Crop in source coordinates.
-    pub fn with_crop(mut self, value: CropRect) -> Self {
+    pub fn with_crop(mut self, value: Rect) -> Self {
         self.crop = Some(value);
         self
     }
-    /// Overlay after fitting.
-    pub fn with_watermark(mut self, value: Watermark<'a>) -> Self {
-        self.watermark = Some(value);
+    /// Adds an image or text layer on top of the layers already added.
+    pub fn with_overlay(mut self, overlay: Overlay<'a>) -> Self {
+        self.overlays.push(overlay);
         self
     }
 }
@@ -235,7 +200,7 @@ impl LocalRequest for RenderImage<'_> {
 }
 impl ExecuteLocal<RenderImage<'_>> for MediaProcessor {
     async fn execute(&self, req: RenderImage<'_>) -> Result<(), RathError> {
-        super::still::render(req).await
+        super::still::render(Some(self), req).await
     }
 }
 
@@ -279,43 +244,6 @@ pub(super) fn contain_scale(width: &str, height: &str, multiple: u32) -> String 
     let scaled_w = format!("round(({height})*trunc(iw*sar)/(ih*{multiple}))*{multiple}");
     let scaled_h = format!("round(({width})*ih/trunc(iw*sar*{multiple}))*{multiple}");
     format!("scale=w='min({width},{scaled_w})':h='min({height},{scaled_h})',setsar=1")
-}
-impl Watermark<'_> {
-    pub(super) fn validate(&self, w: u32, h: u32, op: &'static str) -> Result<(), RathError> {
-        if !(0.0..=1.0).contains(&self.opacity) || self.margin_px >= w.min(h).div_ceil(2) {
-            return Err(invalid(op, "watermark opacity or margins out of range"));
-        }
-        Ok(())
-    }
-    /// Appends the first logo frame with retained alpha and placement in final pixels.
-    pub(super) fn overlay(
-        &self,
-        canvas: Canvas,
-        index: usize,
-        fmt: &str,
-        op: &'static str,
-    ) -> Result<String, RathError> {
-        let (w, h) = dimensions(canvas, op)?;
-        let m = self.margin_px;
-        self.validate(w, h, op)?;
-        let x = match self.corner {
-            Corner::TopLeft | Corner::BottomLeft => m.to_string(),
-            _ => format!("W-w-{m}"),
-        };
-        let y = match self.corner {
-            Corner::TopLeft | Corner::TopRight => m.to_string(),
-            _ => format!("H-h-{m}"),
-        };
-        let scale = contain_scale(
-            &format!("min(iw,{})", w - 2 * m),
-            &format!("min(ih,{})", h - 2 * m),
-            1,
-        );
-        Ok(format!(
-            ";[{index}:v:0]trim=end_frame=1,setpts=PTS-STARTPTS,format=rgba,{scale},colorchannelmixer=aa={}[logo];[picture][logo]overlay=x={x}:y={y}:format={fmt}:eof_action=repeat[v]",
-            self.opacity
-        ))
-    }
 }
 #[cfg(test)]
 #[path = "tests/image.rs"]

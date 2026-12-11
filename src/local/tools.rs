@@ -9,7 +9,6 @@ use std::{
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 pub(super) const VIDEO: &str = "mov,matroska,webm";
-pub(super) const IMAGE: &str = "png_pipe,jpeg_pipe,webp_pipe";
 
 pub(super) trait Runner: Sync {
     /// Execute a command and return its bounded stdout or structured tool evidence.
@@ -138,7 +137,7 @@ impl Runner for MediaProcessor {
             });
             let subject = d
                 .input_index
-                .map(|i| format!(" on input {i}"))
+                .map(|i| format!(" on tool input {i}"))
                 .unwrap_or_default();
             let tool = tool.name();
             let message = format!(
@@ -324,51 +323,25 @@ pub(super) async fn staged<T>(
     completed: &'static str,
     work: impl AsyncFnOnce(&Path) -> Result<T, RathError>,
 ) -> Result<T, RathError> {
-    let runtime = tokio::runtime::Handle::current();
-    let dir = tokio::task::spawn_blocking(move || {
-        let mut builder = tempfile::Builder::new();
-        builder.prefix(".rath-");
-        let dir = match parent {
-            Some(parent) => builder.tempdir_in(parent),
-            None => builder.tempdir(),
-        }?;
-        Ok::<_, io::Error>(scopeguard::guard(dir, move |dir| {
-            runtime.spawn_blocking(move || {
-                if let Err(error) = dir.close() {
-                    tracing::error!(
-                        operation = op,
-                        kind = ?error.kind(),
-                        "local staging cleanup failed after cancellation"
-                    );
-                }
-            });
-        }))
-    })
+    crate::staging::run(
+        op,
+        parent,
+        |error| io_error(op, stage, error),
+        |error, succeeded| {
+            if succeeded {
+                LocalMediaDiagnostic::new(
+                    LocalStage::Cleanup,
+                    LocalIssue::Io(error.kind(), error.raw_os_error()),
+                )
+                .error(
+                    op,
+                    format!("{completed}; removing the staging directory failed"),
+                )
+            } else {
+                io_error(op, LocalStage::Cleanup, error)
+            }
+        },
+        work,
+    )
     .await
-    .map_err(io::Error::other)
-    .and_then(|result| result)
-    .map_err(|error| io_error(op, stage, error))?;
-    let result = work(dir.path()).await;
-    let cleanup = tokio::task::spawn_blocking(move || {
-        let result = scopeguard::ScopeGuard::into_inner(dir).close();
-        if let Err(e) = &result {
-            tracing::error!(operation=op,kind=?e.kind(),"local staging cleanup failed");
-        }
-        result
-    })
-    .await
-    .map_err(io::Error::other)
-    .and_then(|r| r);
-    match (result, cleanup) {
-        (result, Ok(())) => result,
-        (Err(error), Err(e)) => Err(error.with_source(io_error(op, LocalStage::Cleanup, e))),
-        (Ok(_), Err(e)) => Err(LocalMediaDiagnostic::new(
-            LocalStage::Cleanup,
-            LocalIssue::Io(e.kind(), e.raw_os_error()),
-        )
-        .error(
-            op,
-            format!("{completed}; removing the staging directory failed"),
-        )),
-    }
 }

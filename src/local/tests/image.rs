@@ -186,3 +186,27 @@ async fn verifies_displayed_raster_before_publication() {
         assert!(!target.exists());
     }
 }
+
+/// Incomplete lossless JPEGs identify the original request input and preserve the destination.
+#[tokio::test]
+async fn corrupt_lossless_jpeg_identifies_source_or_watermark() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("base.png");
+    ::image::RgbaImage::new(2, 2).save(&src).unwrap();
+    let processor =
+        MediaProcessor::with_pair(dir.path().join("ffmpeg"), dir.path().join("ffprobe"));
+    let incomplete = [0xff, 0xd8, 0xff, 0xc3, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0];
+    for index in [0, 1] {
+        let mut output = vec![42];
+        let request = if index == 0 {
+            RenderImage::new(&incomplete, &mut output)
+        } else {
+            RenderImage::new(&src, &mut output).with_overlay(Overlay::image(&incomplete))
+        };
+        let err = processor.execute(request).await.unwrap_err();
+        let diagnostic = err.local_media().unwrap();
+        assert_eq!(diagnostic.issue, LocalIssue::InvalidMedia);
+        assert_eq!(diagnostic.input_index, Some(index));
+        assert_eq!(output, [42]);
+    }
+}

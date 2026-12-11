@@ -95,6 +95,13 @@ impl RathError {
         }
     }
 
+    /// Names an operation that has no remote provider.
+    #[cfg(feature = "downloads")]
+    pub(crate) fn with_operation(mut self, operation: &'static str) -> Self {
+        self.inner.operation = Some(operation);
+        self
+    }
+
     /// Adds operation context. Existing distinct context remains in the cause chain.
     pub fn with_context(mut self, provider: Provider, operation: &'static str) -> Self {
         let provider = match provider {
@@ -136,6 +143,15 @@ impl RathError {
         }
         self.inner.operation = Some(operation);
         self.inner.local = Some(Box::new(diagnostic));
+        self
+    }
+
+    /// Identifies the caller's input when a tool processes one source of a multi-input operation.
+    #[cfg(feature = "local-media")]
+    pub(crate) fn with_local_input_index(mut self, index: usize) -> Self {
+        if let Some(diagnostic) = self.inner.local.as_mut() {
+            diagnostic.input_index = Some(index);
+        }
         self
     }
 

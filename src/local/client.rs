@@ -28,9 +28,6 @@ pub enum ToolSource {
     System,
     /// Use exactly the supplied executable locations.
     Explicit { ffmpeg: PathBuf, ffprobe: PathBuf },
-    /// Reuse a verified managed pair, then try PATH, then provision into this directory.
-    #[cfg(feature = "local-media-install")]
-    InstallIfMissing { directory: PathBuf },
 }
 /// Startup options. Creating a client verifies the selected executables.
 #[derive(Debug, Clone, Default)]
@@ -40,14 +37,6 @@ pub struct MediaProcessorOptions {
     pub tools: ToolSource,
 }
 impl MediaProcessorOptions {
-    /// Allows startup to download pinned tools to a caller-owned directory when needed.
-    #[cfg(feature = "local-media-install")]
-    pub fn with_install_if_missing(mut self, directory: impl Into<PathBuf>) -> Self {
-        self.tools = ToolSource::InstallIfMissing {
-            directory: directory.into(),
-        };
-        self
-    }
     /// Selects an explicit FFmpeg and ffprobe pair.
     pub fn with_tools(mut self, ffmpeg: impl Into<PathBuf>, ffprobe: impl Into<PathBuf>) -> Self {
         self.tools = ToolSource::Explicit {
@@ -59,10 +48,6 @@ impl MediaProcessorOptions {
     /// Resolves tool paths and checks required capabilities before returning the client.
     pub async fn create(self) -> Result<MediaProcessor, RathError> {
         let (ffmpeg, ffprobe) = match self.tools {
-            #[cfg(feature = "local-media-install")]
-            ToolSource::InstallIfMissing { directory } => {
-                return super::install::create(&directory).await;
-            }
             ToolSource::System => (
                 resolve(Tool::Ffmpeg, None).await?,
                 resolve(Tool::Ffprobe, None).await?,

@@ -37,6 +37,22 @@ async fn image_only_child() {
     let base = png(RgbaImage::from_fn(12, 8, |x, y| {
         Rgba([x as u8, y as u8, 100, (x * 20) as u8])
     }));
+    let mut title = Vec::new();
+    processor
+        .execute(
+            RenderImage::new(&base, &mut title)
+                .with_fit(Canvas::exact(240, 80), Framing::Contain)
+                .with_overlay(Overlay::text("Scene 1 — पहला दृश्य")),
+        )
+        .await
+        .unwrap();
+    assert!(
+        image::load_from_memory(&title)
+            .unwrap()
+            .into_rgba8()
+            .pixels()
+            .any(|p| *p == Rgba([255; 4]))
+    );
     let preview = dir.path().join("thumbnail.webp");
     processor
         .execute(ImageThumbnail::new(&base, &preview, 6, 6).with_encoding(ImageEncoding::WebP))
@@ -183,17 +199,18 @@ async fn native_geometry_and_alpha() {
     }
     let clear = png(RgbaImage::new(6, 5));
     let logo = png(RgbaImage::from_pixel(1, 1, Rgba([0, 255, 0, 128])));
-    for (corner, position) in [
-        (Corner::TopLeft, (1, 1)),
-        (Corner::TopRight, (4, 1)),
-        (Corner::BottomLeft, (1, 3)),
-        (Corner::BottomRight, (4, 3)),
+    for (anchor, offset, position) in [
+        (Anchor::TopLeft, (1, 1), (1, 1)),
+        (Anchor::TopRight, (-1, 1), (4, 1)),
+        (Anchor::BottomLeft, (1, -1), (1, 3)),
+        (Anchor::BottomRight, (-1, -1), (4, 3)),
     ] {
         processor
             .execute(
-                RenderImage::new(&clear, &mut bytes).with_watermark(
-                    Watermark::new(&logo, corner)
-                        .with_margin_px(1)
+                RenderImage::new(&clear, &mut bytes).with_overlay(
+                    Overlay::image(&logo)
+                        .at(anchor)
+                        .offset(offset.0, offset.1)
                         .with_opacity(0.5),
                 ),
             )
@@ -236,10 +253,7 @@ async fn failures_preserve_destinations() {
     let mut buffer = sentinel.clone();
     let bad_logo = b"invalid watermark";
     let err = processor
-        .execute(
-            RenderImage::new(&source, &mut buffer)
-                .with_watermark(Watermark::new(bad_logo, Corner::TopLeft)),
-        )
+        .execute(RenderImage::new(&source, &mut buffer).with_overlay(Overlay::image(bad_logo)))
         .await
         .unwrap_err();
     let d = err.local_media().unwrap();
@@ -365,4 +379,30 @@ async fn grayscale_jpeg_and_lossy_webp() {
             .pixels()
             .all(|p| p[0] > 245 && p[1] < 10 && p[2] < 10 && p[3] == 255)
     );
+}
+
+/// SOF3 probes require a complete frame header with consistent length and usable dimensions.
+#[tokio::test]
+async fn rejects_malformed_lossless_frame_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.image");
+    let complete = [
+        0xff, 0xd8, 0xff, 0xc3, 0, 11, 8, 0, 19, 0, 17, 1, 1, 0x11, 0,
+    ];
+    let mut cases = vec![complete[..11].to_vec(), complete[..14].to_vec()];
+    for (offset, value) in [(8, 0), (10, 0), (11, 0), (5, 14)] {
+        let mut invalid = complete.to_vec();
+        invalid[offset] = value;
+        cases.push(invalid);
+    }
+    for bytes in cases {
+        std::fs::write(&path, bytes).unwrap();
+        let err = ImageProcessor::new()
+            .execute(ProbeMedia::new(&path))
+            .await
+            .unwrap_err();
+        let diagnostic = err.local_media().unwrap();
+        assert_eq!(diagnostic.stage, LocalStage::Probe);
+        assert_eq!(diagnostic.issue, LocalIssue::InvalidMedia);
+    }
 }

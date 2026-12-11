@@ -116,7 +116,7 @@ impl ImageProcessor {
 }
 impl ExecuteLocal<RenderImage<'_>> for ImageProcessor {
     async fn execute(&self, request: RenderImage<'_>) -> Result<(), RathError> {
-        still::render(request).await
+        still::render(None, request).await
     }
 }
 impl ExecuteLocal<ProbeMedia<'_>> for ImageProcessor {

@@ -259,6 +259,13 @@ impl LocalRequest for ValidateMedia<'_> {
 }
 impl ExecuteLocal<ValidateMedia<'_>> for MediaProcessor {
     async fn execute(&self, req: ValidateMedia<'_>) -> Result<(), RathError> {
+        if matches!(req.expected, MediaProfile::Image)
+            && super::lossless_jpeg::normalize(self, req.input.into(), 0)
+                .await?
+                .is_some()
+        {
+            return Ok(());
+        }
         verify(self, "validate_media", req.input, req.expected).await
     }
 }

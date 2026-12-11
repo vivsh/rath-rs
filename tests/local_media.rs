@@ -3,6 +3,10 @@
 mod geometry;
 #[path = "local_media/native_stills.rs"]
 mod native_stills;
+#[path = "local_media/overlays.rs"]
+mod overlays;
+#[path = "local_media/video_edits.rs"]
+mod video_edits;
 
 use rath::{RathError, images::Canvas, local::*};
 use std::{path::Path, time::Duration};
@@ -427,9 +431,11 @@ async fn verify_audio_and_image(c: &MediaClient, dir: &Path, audio: &Path, clip:
         RenderImage::new(&still, &png)
             .with_crop(CropRect::new(1, 2, 11, 9))
             .with_fit(Canvas::exact(24, 32), Framing::Contain)
-            .with_watermark(
-                Watermark::new(&still, Corner::BottomRight)
-                    .with_margin_px(3)
+            .with_overlay(
+                Overlay::image(&still)
+                    .at(Anchor::BottomRight)
+                    .offset(-3, -3)
+                    .with_width(Size::pixels(18))
                     .with_opacity(0.5),
             ),
     )
@@ -552,4 +558,78 @@ async fn real_sequence_rejects_short_placement_before_publication() {
     )
     .await
     .unwrap();
+}
+
+/// A valid SOF3 JPEG in an opaque file renders the same RGB samples as an independent decode.
+#[tokio::test]
+#[ignore = "requires FFmpeg and ffprobe"]
+async fn lossless_jpeg_pixels() {
+    check_lossless_jpeg_pixels(32, 24).await;
+}
+
+/// The decoder may pad odd widths internally while the published raster keeps its encoded size.
+#[tokio::test]
+#[ignore = "requires FFmpeg and ffprobe"]
+async fn odd_width_lossless_jpeg_pixels() {
+    check_lossless_jpeg_pixels(17, 19).await;
+}
+
+/// Validate, probe, render and compare the full raster against an independent FFmpeg decode.
+async fn check_lossless_jpeg_pixels(width: u32, height: u32) {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("source.image");
+    fixture(
+        Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("testsrc=s={width}x{height}"),
+                "-frames:v",
+                "1",
+                "-c:v",
+                "ljpeg",
+                "-pix_fmt",
+                "bgr24",
+                "-f",
+                "image2",
+            ])
+            .arg(&src),
+    )
+    .await;
+    let processor = MediaProcessorOptions::default().create().await.unwrap();
+    processor
+        .execute(ValidateMedia::new(&src, MediaProfile::Image))
+        .await
+        .unwrap();
+    assert_eq!(
+        processor
+            .execute(ProbeMedia::new(&src))
+            .await
+            .unwrap()
+            .picture()
+            .unwrap()
+            .canvas,
+        Some(Canvas::exact(width, height))
+    );
+    let dst = dir.path().join("out.image");
+    processor
+        .execute(RenderImage::new(&src, &dst))
+        .await
+        .unwrap();
+    let mut frames = vec![];
+    for path in [&src, &dst] {
+        frames.push(
+            fixture(
+                Command::new("ffmpeg")
+                    .args(["-v", "error", "-i"])
+                    .arg(path)
+                    .args(["-pix_fmt", "rgb24", "-f", "rawvideo", "-"]),
+            )
+            .await,
+        );
+    }
+    assert_eq!(frames[0], frames[1]);
 }

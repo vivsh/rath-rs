@@ -1,9 +1,9 @@
 //! Standalone still geometry and PNG rendering. All pixel buffers belong to one execution.
 use super::{
-    Corner, CropRect, Fit, Framing, ImageEncoding, ImageOutput, RenderImage,
+    Fit, Framing, ImageEncoding, ImageInput, ImageOutput, MediaProcessor, Rect, RenderImage,
     diagnostic::*,
     image::{invalid, size},
-    still_codec as codec, tools,
+    overlay, still_codec as codec, tools,
 };
 use crate::RathError;
 use image::{ImageEncoder, ImageResult, Rgba, RgbaImage, imageops};
@@ -15,7 +15,11 @@ use std::{
 const OP: &str = "render_image";
 
 /// Check crop edges using subtraction so extreme caller-supplied coordinates cannot wrap.
-fn checked_crop(crop: &CropRect, (w, h): (u32, u32)) -> Result<(), RathError> {
+pub(super) fn checked_crop(
+    op: &'static str,
+    crop: &Rect,
+    (w, h): (u32, u32),
+) -> Result<(), RathError> {
     if crop.width == 0
         || crop.height == 0
         || crop.width > w
@@ -23,7 +27,7 @@ fn checked_crop(crop: &CropRect, (w, h): (u32, u32)) -> Result<(), RathError> {
         || crop.x > w - crop.width
         || crop.y > h - crop.height
     {
-        return Err(invalid(OP, "crop must fit inside the original raster"));
+        return Err(invalid(op, "crop must fit inside the original raster"));
     }
     Ok(())
 }
@@ -40,6 +44,7 @@ pub(super) fn resize(src: RgbaImage, w: u32, h: u32) -> ImageResult<RgbaImage> {
     if src.dimensions() == (w, h) {
         return Ok(src);
     }
+    codec::buffer_limit(w, h, 4)?;
     codec::buffer_limit(src.width(), h, 16)?;
     let filter = imageops::FilterType::CatmullRom;
     if src.pixels().all(|p| p[3] == 255) {
@@ -119,27 +124,39 @@ pub(super) fn validate_encoding(
     Ok(())
 }
 
+/// Decodes the original raster, using the media processor's SOF3 fallback when available.
+pub(super) async fn decode_source(
+    processor: Option<&MediaProcessor>,
+    input: ImageInput<'_>,
+    op: &'static str,
+) -> Result<RgbaImage, RathError> {
+    let staged = match processor {
+        Some(processor) => super::lossless_jpeg::normalize(processor, input, 0).await?,
+        None => None,
+    };
+    let input = staged.as_ref().map_or(input, |(_, path)| path.into());
+    codec::decode(op, LocalStage::Validation, 0, input, None)
+        .await
+        .map(|(pixels, _)| pixels)
+}
+
 /// Decode inputs, check source-dependent constraints, and verify the staged output before publication.
-pub(super) async fn render(req: RenderImage<'_>) -> Result<(), RathError> {
+pub(super) async fn render(
+    processor: Option<&MediaProcessor>,
+    req: RenderImage<'_>,
+) -> Result<(), RathError> {
     validate_encoding(OP, req.encoding)?;
-    let (src, _) = codec::decode(OP, LocalStage::Validation, 0, req.input, None).await?;
+    let src = decode_source(processor, req.input, OP).await?;
     let mut expected = src.dimensions();
     if let Some(c) = &req.crop {
-        checked_crop(c, expected)?;
+        checked_crop(OP, c, expected)?;
         expected = (c.width, c.height);
     }
     if let Some(Fit { canvas, .. }) = req.fit {
         expected = size(canvas, false, OP)?;
     }
     let (w, h) = expected;
-    let logo = if let Some(mark) = req.watermark {
-        mark.validate(w, h, OP)?;
-        let (pixels, sar) = codec::decode(OP, LocalStage::Validation, 1, mark.image, None).await?;
-        Some((pixels, sar, mark.corner, mark.margin_px, mark.opacity))
-    } else {
-        None
-    };
-    let picture = codec::blocking(OP, LocalStage::Render, None, move || {
+    let mut picture = codec::blocking(OP, LocalStage::Render, None, move || {
         let mut picture = match req.crop {
             Some(c) => imageops::crop_imm(&src, c.x, c.y, c.width, c.height).to_image(),
             None => src,
@@ -147,30 +164,18 @@ pub(super) async fn render(req: RenderImage<'_>) -> Result<(), RathError> {
         if let Some(f) = req.fit {
             picture = fit(picture, w, h, f.framing)?;
         }
-        if let Some((logo, sar, corner, margin, opacity)) = logo {
-            let (lw, lh) = logo.dimensions();
-            let (mw, mh) = contained(
-                (f64::from(lw) * sar).trunc().max(1.) / f64::from(lh),
-                lw.min(w - 2 * margin),
-                lh.min(h - 2 * margin),
-            );
-            let mut logo = resize(logo, mw, mh)?;
-            for p in logo.pixels_mut() {
-                p[3] = (f32::from(p[3]) * opacity).round() as u8;
-            }
-            let x = match corner {
-                Corner::TopLeft | Corner::BottomLeft => margin,
-                _ => w - mw - margin,
-            };
-            let y = match corner {
-                Corner::TopLeft | Corner::TopRight => margin,
-                _ => h - mh - margin,
-            };
-            imageops::overlay(&mut picture, &logo, i64::from(x), i64::from(y));
-        }
         Ok(picture)
     })
     .await?;
+    for (index, layer) in req.overlays.into_iter().enumerate() {
+        let input_index = index + 1;
+        let layer = overlay::prepare(processor, layer, expected, OP, input_index).await?;
+        picture = codec::blocking(OP, LocalStage::Render, Some(input_index), move || {
+            imageops::overlay(&mut picture, &layer.pixels, layer.x, layer.y);
+            Ok(picture)
+        })
+        .await?;
+    }
     publish(OP, req.output, req.encoding, picture, expected).await
 }
 

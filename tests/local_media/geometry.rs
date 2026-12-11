@@ -70,8 +70,11 @@ async fn anamorphic_watermark_uses_display_aspect() {
     let client = LocalMediaOptions::default().create().await.unwrap();
     client
         .execute(
-            RenderImage::new(&source, &output)
-                .with_watermark(Watermark::new(&logo, Corner::BottomRight)),
+            RenderImage::new(&source, &output).with_overlay(
+                Overlay::image(&logo)
+                    .at(Anchor::BottomRight)
+                    .with_width(Size::pixels(80)),
+            ),
         )
         .await
         .unwrap();

@@ -16,8 +16,6 @@ pub enum Tool {
 pub enum LocalStage {
     /// Executable discovery and capability checks.
     Discovery,
-    /// Managed tool installation.
-    Provisioning,
     /// Request and input checks.
     Validation,
     /// Measurement of an input.
@@ -36,12 +34,6 @@ pub enum LocalStage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LocalIssue {
-    /// No qualified managed distribution for this target.
-    UnsupportedPlatform,
-    /// Fetching a pinned executable failed.
-    DownloadFailure,
-    /// Unexpected executable file, size or digest.
-    IntegrityFailure,
     /// Required executable is absent.
     MissingTool,
     /// The executable lacks a required capability.
@@ -54,6 +46,9 @@ pub enum LocalIssue {
     ProcessFailure,
     /// Required probe evidence is missing or malformed.
     MalformedProbe,
+    /// The local inference runtime failed or produced invalid model output.
+    #[cfg(any(feature = "local-face-detection", feature = "local-pose"))]
+    ModelInference,
     /// Media violates the requested format.
     InvalidMedia,
     /// An operation produced no usable output.
@@ -118,11 +113,10 @@ impl LocalMediaDiagnostic {
             LocalIssue::InvalidRequest
             | LocalIssue::TargetExists
             | LocalIssue::AudioOverrun { .. } => ErrorKind::Validation,
-            LocalIssue::UnsupportedPlatform
-            | LocalIssue::MissingTool
-            | LocalIssue::IncompatibleBuild => ErrorKind::UnsupportedCapability,
+            LocalIssue::MissingTool | LocalIssue::IncompatibleBuild => {
+                ErrorKind::UnsupportedCapability
+            }
             LocalIssue::MalformedProbe => ErrorKind::Deserialize,
-            LocalIssue::DownloadFailure => ErrorKind::Transport,
             LocalIssue::OutputLimit => ErrorKind::OutputLimitReached,
             LocalIssue::Io(..) => ErrorKind::Other,
             _ => ErrorKind::InvalidResponse,
