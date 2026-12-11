@@ -28,7 +28,11 @@ pub(super) fn apply(
             )));
         }
     }
-    if let Some(seconds) = settings.duration_seconds() {
+    if let Some(seconds) = settings.duration_seconds()
+        && model == WAN_I2V
+    {
+        wan_duration(fields, seconds)?;
+    } else if let Some(seconds) = settings.duration_seconds() {
         let value = match model {
             KLING_I2V | KLING_T2V if (3..=15).contains(&seconds) => json!(seconds.to_string()),
             SEED_FRAMES | SEED_REFS if (4..=30).contains(&seconds) => json!(seconds.to_string()),
@@ -78,6 +82,38 @@ pub(super) fn apply(
             "this LTX resolution or frame rate limits duration to ten seconds",
         ));
     }
+    Ok(())
+}
+
+/// Wan counts both boundary frames. Keep the caller's cadence and interpolation policy.
+fn wan_duration(fields: &mut Map<String, Value>, seconds: u32) -> Result<(), RathError> {
+    if fields.contains_key("num_frames") {
+        return Err(invalid(
+            "portable duration conflicts with native num_frames",
+        ));
+    }
+    let fps = match fields.get("frames_per_second") {
+        Some(value) => value
+            .as_u64()
+            .filter(|n| (4..=60).contains(n))
+            .ok_or_else(|| invalid("Wan frames_per_second must be an integer between 4 and 60"))?,
+        None => 24,
+    };
+    if fields.get("adjust_fps_for_interpolation") == Some(&json!(false))
+        && fields.get("interpolator_model").and_then(Value::as_str) != Some("none")
+        && fields
+            .get("num_interpolated_frames")
+            .is_some_and(|value| value.as_u64() != Some(0))
+    {
+        return Err(unsupported(
+            "portable duration with playback-extending Wan interpolation",
+        ));
+    }
+    let frames = u64::from(seconds) * fps + 1;
+    if !(17..=161).contains(&frames) {
+        return Err(unsupported("requested Wan duration at this frame rate"));
+    }
+    fields.insert("num_frames".into(), json!(frames));
     Ok(())
 }
 

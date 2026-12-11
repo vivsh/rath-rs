@@ -395,3 +395,42 @@ fn portable_frame_controls_use_route_specific_wire_types() {
         assert!(!fields.contains_key("end_image_url"));
     }
 }
+
+/// Wan translates duration at the supplied or default cadence and preserves caller-selected controls.
+#[test]
+fn wan_duration_preserves_native_choices() {
+    use crate::video::VideoSettings;
+    let req = i2v().with_settings(VideoSettings::default().with_duration_seconds(3));
+    for (native, frames) in [
+        (json!({}), 73),
+        (json!({"adjust_fps_for_interpolation":false}), 73),
+        (
+            json!({"adjust_fps_for_interpolation":false,"num_interpolated_frames":0}),
+            73,
+        ),
+        (
+            json!({"frames_per_second":12,"interpolator_model":"rife"}),
+            37,
+        ),
+    ] {
+        let wire = payload(WAN_I2V, &Some(native.clone()), &req).unwrap();
+        assert_eq!(wire["num_frames"], frames);
+        for key in [
+            "resolution",
+            "frames_per_second",
+            "interpolator_model",
+            "adjust_fps_for_interpolation",
+            "num_interpolated_frames",
+        ] {
+            assert_eq!(wire.get(key), native.get(key));
+        }
+    }
+    for invalid in [
+        json!({"num_frames":81}),
+        json!({"frames_per_second":2}),
+        json!({"frames_per_second":60}),
+        json!({"adjust_fps_for_interpolation":false,"num_interpolated_frames":1}),
+    ] {
+        assert!(payload(WAN_I2V, &Some(invalid), &req).is_err());
+    }
+}
