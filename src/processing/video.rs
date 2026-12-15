@@ -506,7 +506,6 @@ async fn assemble(r: &MediaProcessor, req: AssembleVideo<'_>) -> Result<(), Rath
         }
         if let Some(a) = req.soundtrack {
             tools::input(&mut cmd, AUDIO, a, OP)?;
-            graph.push_str(&format!(";[{n}:a:0]asetpts=PTS-STARTPTS,apad[a]"));
         }
         let picture = video_overlays::append(
             r,
@@ -525,13 +524,13 @@ async fn assemble(r: &MediaProcessor, req: AssembleVideo<'_>) -> Result<(), Rath
         } else {
             picture
         };
-        cmd.arg("-filter_complex")
-            .arg(graph)
-            .arg("-map")
-            .arg(format!("[{output}]"))
+        cmd.args(["-filter_complex", &graph, "-map", &format!("[{output}]")])
             .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"]);
         let profile = if req.soundtrack.is_some() {
-            cmd.args(["-map", "[a]", "-c:a", "aac", "-shortest"]);
+            // FFmpeg 6.1 can stall if unbounded audio padding shares the picture graph.
+            cmd.args(["-map", &format!("{n}:a:0")])
+                .args(["-af", "asetpts=PTS-STARTPTS,apad"])
+                .args(["-c:a", "aac", "-shortest"]);
             MediaProfile::Mp4H264Aac
         } else {
             MediaProfile::Video

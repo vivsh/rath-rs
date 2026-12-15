@@ -174,16 +174,16 @@ async fn dissolve_fades_overlays_and_soundtrack_share_output_clock() {
     let logo = png(RgbaImage::from_pixel(12, 12, Rgba([0, 255, 0, 255])));
     let output = dir.path().join("edited.mp4");
     let r = MediaProcessorOptions::default().create().await.unwrap();
-    r.execute(
-        AssembleVideo::new([a.as_path(), b.as_path()], &output)
-            .with_transition_after(0, Transition::dissolve(12))
-            .with_effect(Effect::FadeIn { frames: 8 })
-            .with_effect(Effect::FadeOut { frames: 8 })
-            .with_soundtrack(&audio)
-            .with_overlay_during(90..92, Overlay::image(&logo)),
-    )
-    .await
-    .unwrap();
+    let request = AssembleVideo::new([a.as_path(), b.as_path()], &output)
+        .with_transition_after(0, Transition::dissolve(12))
+        .with_effect(Effect::FadeIn { frames: 8 })
+        .with_effect(Effect::FadeOut { frames: 8 })
+        .with_soundtrack(&audio)
+        .with_overlay_during(90..92, Overlay::image(&logo));
+    tokio::time::timeout(Duration::from_secs(60), r.execute(request))
+        .await
+        .expect("a long soundtrack must stop at the end of the edited picture")
+        .unwrap();
     let frames = rgb(&output).await;
     assert_eq!(frames.len(), 180 * 64 * 48 * 3);
     let frame = |n: usize| &frames[n * 64 * 48 * 3..][..64 * 48 * 3];

@@ -474,9 +474,17 @@ async fn verify_assembly(
     audio: &Path,
 ) {
     let assembly = dir.join("assembly");
-    c.execute(AssembleVideo::new([trimmed, trimmed], &assembly).with_soundtrack(audio))
+    let request = AssembleVideo::new([trimmed, trimmed], &assembly).with_soundtrack(audio);
+    tokio::time::timeout(Duration::from_secs(60), c.execute(request))
         .await
+        .expect("short soundtrack padding must stop at picture EOF")
         .unwrap();
+    let info = c.execute(ProbeMedia::new(&assembly)).await.unwrap();
+    let duration = info.audio().unwrap().duration.unwrap();
+    assert!(
+        duration.abs_diff(Duration::from_secs(1)) < Duration::from_millis(45),
+        "{duration:?}"
+    );
     let movie = dir.join("movie");
     let placement = AudioPlacement::new(audio, 0..24_000, 6000)
         .with_loop_samples(12_000)
