@@ -1,3 +1,5 @@
+mod dispatch;
+
 /// Speech transcription capability.
 pub mod stt;
 /// Speech synthesis capability.
