@@ -1,5 +1,5 @@
 //! Stateless queue operations for sound effects and music.
-use super::{FalClient, audio, merged_config, queue};
+use super::{FalClient, audio, queue};
 use crate::audio::generation::{AudioData, AudioResponse};
 use crate::audio::music::{
     MusicBackend, MusicClient, MusicDuration, MusicOptions, MusicRequest, MusicSettings,
@@ -23,32 +23,49 @@ const SOUND_V3: &str = "elevenlabs/sound-effects/v3";
 
 /// Constructs the requested sound model with redirects disabled and bounded requests.
 pub(crate) fn new_sound(url: &ModelUrl, options: SoundOptions) -> Result<SoundClient, RathError> {
-    if !matches!(url.contract_model(), SOUND | SOUND_V3 | STABLE_SFX) {
+    if options.translator.is_none()
+        && !matches!(url.contract_model(), SOUND | SOUND_V3 | STABLE_SFX)
+    {
         return Err(RathError::unsupported(Provider::Fal, "sound model"));
     }
-    Ok(SoundClient::from_backend(client(
-        url,
-        options.provider_config,
-    )?))
+    let defaults = options.provider_config;
+    Ok(match options.translator {
+        Some(selected) => SoundClient::from_backend(client::<_, true>(url, defaults, selected)?),
+        None => SoundClient::from_backend(client::<
+            dyn crate::registry::Translator<SoundRequest>,
+            false,
+        >(url, defaults, std::sync::Arc::new(sound))?),
+    })
 }
 
 /// Constructs a supported prompt-based music model without submitting work.
 pub(crate) fn new_music(url: &ModelUrl, options: MusicOptions) -> Result<MusicClient, RathError> {
-    if !matches!(
-        url.contract_model(),
-        MUSIC | MUSIC_V2 | MUSIC_V25 | LYRIA_35 | MINIMAX_MUSIC_3 | ACE_STEP
-    ) {
+    if options.translator.is_none()
+        && !matches!(
+            url.contract_model(),
+            MUSIC | MUSIC_V2 | MUSIC_V25 | LYRIA_35 | MINIMAX_MUSIC_3 | ACE_STEP
+        )
+    {
         return Err(RathError::unsupported(Provider::Fal, "music model"));
     }
-    Ok(MusicClient::from_backend(client(
-        url,
-        options.provider_config,
-    )?))
+    let defaults = options.provider_config;
+    Ok(match options.translator {
+        Some(selected) => MusicClient::from_backend(client::<_, true>(url, defaults, selected)?),
+        None => MusicClient::from_backend(client::<
+            dyn crate::registry::Translator<MusicRequest>,
+            false,
+        >(url, defaults, std::sync::Arc::new(music))?),
+    })
 }
 
 /// Builds an immutable audio transport with safe redirects and a bounded request timeout.
-fn client(url: &ModelUrl, config: Option<Value>) -> Result<FalClient, RathError> {
+fn client<R: ?Sized, const CUSTOM: bool>(
+    url: &ModelUrl,
+    config: Option<Value>,
+    mapper: std::sync::Arc<R>,
+) -> Result<FalClient<R, CUSTOM>, RathError> {
     let mut client = audio::audio_client(url, config)?;
+    client.translator = Some(mapper);
     if queue::parse_url(&client.queue_base_url, "queue configuration")?
         .query()
         .is_some()
@@ -64,9 +81,17 @@ fn client(url: &ModelUrl, config: Option<Value>) -> Result<FalClient, RathError>
     Ok(client)
 }
 
-impl SoundBackend for FalClient {
+impl<const CUSTOM: bool> SoundBackend
+    for FalClient<dyn crate::registry::Translator<SoundRequest>, CUSTOM>
+{
     fn validate(&self, request: &SoundRequest) -> Result<(), RathError> {
-        sound_payload(self, request).map(drop)
+        self.translate(
+            request,
+            request.provider_config.as_ref(),
+            "sound generation",
+            true,
+        )
+        .map(drop)
     }
 
     fn supports_webhook_url(&self) -> bool {
@@ -82,7 +107,12 @@ impl SoundBackend for FalClient {
         request: &SoundRequest,
         headers: &::http::HeaderMap,
     ) -> Result<Submission<AudioResponse>, RathError> {
-        let payload = sound_payload(self, request)?;
+        let payload = self.translate(
+            request,
+            request.provider_config.as_ref(),
+            "sound generation",
+            false,
+        )?;
         queue::submit(
             self,
             headers,
@@ -109,17 +139,18 @@ impl SoundBackend for FalClient {
 }
 
 /// Encodes a sound effect using the selected model's native controls and duration range.
-fn sound_payload(
-    client: &FalClient,
+fn sound(
+    model: &str,
     request: &SoundRequest,
-) -> Result<Map<String, Value>, RathError> {
-    let (prompt_key, duration_key, min, max) = match client.contract_model() {
+    fields: &mut crate::registry::InputFields,
+) -> Result<(), RathError> {
+    let mut payload = config(fields, &request.prompt)?;
+    let (prompt_key, duration_key, min, max) = match model {
         SOUND => ("text", "duration_seconds", 0.5, 22.0),
         SOUND_V3 => ("text", "duration_seconds", 0.5, 30.0),
         STABLE_SFX => ("prompt", "duration", 1.0, 120.0),
         _ => return Err(RathError::unsupported(Provider::Fal, "sound model")),
     };
-    let mut payload = config(client, &request.provider_config, &request.prompt)?;
     let settings = request.settings();
     if settings.duration_seconds().is_some() && payload.contains_key(duration_key) {
         return Err(invalid(&format!(
@@ -136,7 +167,7 @@ fn sound_payload(
         ));
     }
     let looped = settings.looped().or(request.looped);
-    if client.contract_model() == STABLE_SFX {
+    if model == STABLE_SFX {
         if looped == Some(true) {
             return Err(RathError::unsupported(
                 Provider::Fal,
@@ -161,12 +192,20 @@ fn sound_payload(
         payload.insert(duration_key.into(), finite(seconds)?);
     }
     duration(&payload, duration_key, min, max)?;
-    Ok(payload)
+    fields.extend(payload)
 }
 
-impl MusicBackend for FalClient {
+impl<const CUSTOM: bool> MusicBackend
+    for FalClient<dyn crate::registry::Translator<MusicRequest>, CUSTOM>
+{
     fn validate(&self, request: &MusicRequest) -> Result<(), RathError> {
-        music_payload(self, request).map(drop)
+        self.translate(
+            request,
+            request.provider_config.as_ref(),
+            "music generation",
+            true,
+        )
+        .map(drop)
     }
 
     fn supports_webhook_url(&self) -> bool {
@@ -182,7 +221,12 @@ impl MusicBackend for FalClient {
         request: &MusicRequest,
         headers: &::http::HeaderMap,
     ) -> Result<JobReceipt, RathError> {
-        let payload = music_payload(self, request)?;
+        let payload = self.translate(
+            request,
+            request.provider_config.as_ref(),
+            "music generation",
+            false,
+        )?;
         queue::submit(
             self,
             headers,
@@ -208,12 +252,12 @@ impl MusicBackend for FalClient {
 }
 
 /// Encodes the selected endpoint's prompt, instrumental control and duration semantics.
-fn music_payload(
-    client: &FalClient,
+fn music(
+    model: &str,
     request: &MusicRequest,
-) -> Result<Map<String, Value>, RathError> {
-    let model = client.contract_model();
-    let mut payload = config(client, &request.provider_config, &request.prompt)?;
+    fields: &mut crate::registry::InputFields,
+) -> Result<(), RathError> {
+    let mut payload = config(fields, &request.prompt)?;
     if payload.contains_key("composition_plan") {
         return Err(invalid(
             "composition_plan is incompatible with prompt-based music",
@@ -293,7 +337,7 @@ fn music_payload(
             boolean(&payload, "force_instrumental")?;
         }
     }
-    Ok(payload)
+    fields.extend(payload)
 }
 
 /// Checks semantic compatibility before reusing the endpoint's existing wire encoder.
@@ -402,20 +446,20 @@ fn boolean(map: &Map<String, Value>, key: &str) -> Result<(), RathError> {
 }
 /// Merges native defaults and enforces a nonblank prompt.
 fn config(
-    client: &FalClient,
-    native: &Option<Value>,
+    fields: &mut crate::registry::InputFields,
     prompt: &str,
 ) -> Result<Map<String, Value>, RathError> {
     if prompt.trim().is_empty() {
         return Err(invalid("prompt must not be blank"));
     }
-    crate::registry::prepare::native(client.provider_config.as_ref())?;
-    crate::registry::prepare::native(native.as_ref())?;
-    Ok(merged_config(&client.provider_config, native))
+    Ok(fields.take_inputs())
 }
 
 /// Decodes generated music and sound without downloading the provider's media.
-fn audio_result(client: &FalClient, raw: Value) -> Result<AudioResponse, RathError> {
+fn audio_result<const CUSTOM: bool>(
+    client: &FalClient<impl ?Sized, CUSTOM>,
+    raw: Value,
+) -> Result<AudioResponse, RathError> {
     let url = raw
         .get("audio")
         .and_then(|v| v.get("url"))

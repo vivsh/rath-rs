@@ -12,46 +12,66 @@ pub enum Provider {
     OpenRouter,
     /// fal model APIs.
     Fal,
+    /// WaveSpeedAI media APIs.
+    WaveSpeed,
+    /// Krea AI media APIs.
+    Krea,
+    /// Replicate model inference.
+    Replicate,
     /// Anthropic Claude.
     Anthropic,
     /// ElevenLabs native voice and speech APIs.
     ElevenLabs,
     /// Optional local CPU ONNX embeddings.
     FastEmbed,
+    /// Local ONNX vision models. The scheme is reserved even without vision features.
+    Onnx,
     /// An application-registered provider; the owned name is its URL scheme.
     External(String),
 }
 
-impl Provider {
-    /// Borrows the provider identifier. External names live as long as this value.
-    pub fn as_str(&self) -> &str {
-        match self {
-            Provider::Gemini => "gemini",
-            Provider::Ollama => "ollama",
-            Provider::OpenAi => "openai",
-            Provider::OpenRouter => "openrouter",
-            Provider::Fal => "fal",
-            Provider::Anthropic => "anthropic",
-            Provider::ElevenLabs => "elevenlabs",
-            Provider::FastEmbed => "fastembed",
-            Provider::External(name) => name,
+/// Keep canonical URL spelling, iteration and aliases in one declaration. An exhaustive
+/// match makes adding a provider without registering its scheme a compile-time error.
+macro_rules! provider_schemes {
+    ($($variant:ident => $scheme:literal $(| $alias:literal)*),+ $(,)?) => {
+        impl Provider {
+            /// Iterates canonical built-ins once, including feature-gated providers and excluding aliases.
+            pub fn builtins() -> impl Iterator<Item = Self> {
+                [$(Self::$variant),+].into_iter()
+            }
+
+            /// Borrows the canonical URL scheme or the external name owned by this value.
+            pub fn as_str(&self) -> &str {
+                match self {
+                    $(Self::$variant => $scheme,)+
+                    Self::External(name) => name,
+                }
+            }
         }
-    }
+
+        /// Resolves a built-in or alias without consulting any application registrations.
+        pub(crate) fn builtin(scheme: &str) -> Option<Provider> {
+            match scheme {
+                $($scheme $(| $alias)* => Some(Provider::$variant),)+
+                _ => None,
+            }
+        }
+    };
 }
 
-/// Resolves only built-in schemes and aliases, without accepting external registrations.
-pub(crate) fn builtin(scheme: &str) -> Option<Provider> {
-    match scheme {
-        "fastembed" => Some(Provider::FastEmbed),
-        "gemini" => Some(Provider::Gemini),
-        "ollama" => Some(Provider::Ollama),
-        "openai" => Some(Provider::OpenAi),
-        "openrouter" => Some(Provider::OpenRouter),
-        "fal" => Some(Provider::Fal),
-        "anthropic" | "claude" => Some(Provider::Anthropic),
-        "elevenlabs" => Some(Provider::ElevenLabs),
-        _ => None,
-    }
+provider_schemes! {
+    Gemini => "gemini",
+    Ollama => "ollama",
+    OpenAi => "openai",
+    OpenRouter => "openrouter",
+    Fal => "fal",
+    WaveSpeed => "wavespeed",
+    Krea => "krea",
+    Replicate => "replicate",
+    Anthropic => "anthropic" | "claude",
+    ElevenLabs => "elevenlabs",
+    FastEmbed => "fastembed",
+    Onnx => "onnx",
 }
 
 #[cfg(test)]

@@ -67,9 +67,10 @@ pub enum CacheControl {
 ///
 /// Format: `provider:///provider-native-model-id[?params]`
 ///
-/// - `provider`: `gemini`, `openai`, `openrouter`, `fal`, `anthropic`, `claude`, or `ollama`
+/// - `provider`: a built-in scheme such as `fal`, `wavespeed`, `krea`, `replicate`, or `openrouter`
 /// - URL path: provider-native model id or endpoint slug
-/// - Whitelisted query params: `temperature`, `thinking`, `api_key_env`, `cache`, `base_url`
+/// - ONNX models accept no query parameters.
+/// - Allowed query params for other providers: `temperature`, `thinking`, `api_key_env`, `cache`, `base_url`
 ///
 /// Rejected: fragments, inline credentials, non-empty authority, unknown/duplicate query params.
 #[derive(Clone)]
@@ -130,6 +131,11 @@ pub(crate) fn split_locator(s: &str) -> Result<(&str, &str), RathError> {
 
 /// Builds an operation-local URL after its provider has been resolved by the caller.
 pub(crate) fn parse_parts(provider: Provider, rest: &str, s: &str) -> Result<ModelUrl, RathError> {
+    if provider == Provider::Onnx && rest.contains('?') {
+        return Err(invalid_url(
+            "ONNX model URLs do not accept query parameters".into(),
+        ));
+    }
     let (path_authority, query_str) = match rest.split_once('?') {
         Some((p, q)) => (p, Some(q)),
         None => (rest, None),
@@ -184,7 +190,7 @@ fn parse_provider_scheme(scheme: &str, original: &str) -> Result<Provider, RathE
     super::builtin(scheme).ok_or_else(|| {
         RathError::new(
             crate::core::ErrorKind::InvalidUrl,
-            format!("unknown provider '{scheme}' in '{original}'; expected gemini, openai, openrouter, fal, anthropic, claude, or ollama"),
+            format!("unknown provider '{scheme}' in '{original}'"),
         )
     })
 }
@@ -339,7 +345,7 @@ mod tests;
 
 impl ModelUrl {
     /// Returns the reference contract model, or the bound model for ordinary locators.
-    pub(crate) fn contract_model(&self) -> &str {
+    pub fn contract_model(&self) -> &str {
         self.compatibility_model.as_deref().unwrap_or(&self.model)
     }
 

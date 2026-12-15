@@ -2,6 +2,36 @@ use serde_json::json;
 
 use super::super::*;
 
+/// Runs the selected synthesis mapping with the same native layers used by the backend.
+fn tts_payload(
+    model: &str,
+    config: &Option<Value>,
+    request: &TtsRequest,
+) -> Result<Map<String, Value>, RathError> {
+    crate::registry::translation::fields(
+        &tts,
+        model,
+        request,
+        config.as_ref(),
+        request.provider_config(),
+    )
+}
+
+/// Runs the transcription mapping with native defaults and a complete recording.
+fn stt_payload(
+    model: &str,
+    config: &Option<Value>,
+    request: &SttRequest,
+) -> Result<Map<String, Value>, RathError> {
+    crate::registry::translation::fields(
+        &stt,
+        model,
+        request,
+        config.as_ref(),
+        request.provider_config.as_ref(),
+    )
+}
+
 /// MiniMax leaves its voice settings absent when the caller relies on provider defaults.
 #[test]
 fn minimax_speech_uses_the_provider_default_voice() {

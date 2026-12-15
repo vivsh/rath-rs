@@ -14,20 +14,33 @@ struct Client {
     config: Option<Value>,
 }
 
-impl ProviderFactory for MediaFixture {
-    async fn image(&self, url: &ModelUrl, options: ImageOptions) -> Result<ImageClient, RathError> {
+impl ProviderFactory<ImageOptions> for MediaFixture {
+    type Client = ImageClient;
+    async fn create(
+        &self,
+        url: &ModelUrl,
+        options: ImageOptions,
+    ) -> Result<ImageClient, RathError> {
         Ok(ImageClient::from_backend(Client {
             url: url.clone(),
             config: options.provider_config,
         }))
     }
-    async fn stt(&self, url: &ModelUrl, options: SttOptions) -> Result<SttClient, RathError> {
+}
+
+impl ProviderFactory<SttOptions> for MediaFixture {
+    type Client = SttClient;
+    async fn create(&self, url: &ModelUrl, options: SttOptions) -> Result<SttClient, RathError> {
         Ok(SttClient::from_backend(Client {
             url: url.clone(),
             config: options.provider_config,
         }))
     }
-    async fn voice_design(
+}
+
+impl ProviderFactory<VoiceDesignOptions> for MediaFixture {
+    type Client = VoiceDesignClient;
+    async fn create(
         &self,
         url: &ModelUrl,
         options: VoiceDesignOptions,
@@ -37,7 +50,11 @@ impl ProviderFactory for MediaFixture {
             config: options.provider_config,
         }))
     }
-    async fn voice_clone(
+}
+
+impl ProviderFactory<VoiceCloneOptions> for MediaFixture {
+    type Client = VoiceCloneClient;
+    async fn create(
         &self,
         url: &ModelUrl,
         options: VoiceCloneOptions,
@@ -123,7 +140,9 @@ fn sample(text: &str) -> VoiceSample {
 #[tokio::test]
 async fn image_and_stt_extensions_preserve_options() {
     let registry = ProviderRegistry::new()
-        .register("acme", MediaFixture)
+        .with_image_factory(rath::Provider::External("acme".into()), MediaFixture)
+        .unwrap()
+        .with_stt_factory(rath::Provider::External("acme".into()), MediaFixture)
         .unwrap();
     let config = Some(json!({"native":"option"}));
     let image = registry
@@ -171,7 +190,9 @@ async fn image_and_stt_extensions_preserve_options() {
 #[tokio::test]
 async fn voice_extensions_keep_preview_and_identity_contracts() {
     let registry = ProviderRegistry::new()
-        .register("acme", MediaFixture)
+        .with_voice_design_factory(rath::Provider::External("acme".into()), MediaFixture)
+        .unwrap()
+        .with_voice_clone_factory(rath::Provider::External("acme".into()), MediaFixture)
         .unwrap();
     let design = registry
         .voice_design("acme:///design", {

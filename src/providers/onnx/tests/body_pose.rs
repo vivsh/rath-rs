@@ -1,5 +1,5 @@
 use super::*;
-use crate::local::LocalIssue;
+use crate::{processing::LocalIssue, vision::BodyJoint};
 
 /// Suppression keeps the stronger box and restores each axis with the source raster scale.
 #[test]

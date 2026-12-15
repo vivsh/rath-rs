@@ -15,7 +15,7 @@ use std::{
 const OP: &str = "render_image";
 
 /// Check crop edges using subtraction so extreme caller-supplied coordinates cannot wrap.
-pub(super) fn checked_crop(
+pub(crate) fn checked_crop(
     op: &'static str,
     crop: &Rect,
     (w, h): (u32, u32),
@@ -33,14 +33,14 @@ pub(super) fn checked_crop(
 }
 
 /// Fit a display aspect into two positive bounds, rounding to the nearest pixel.
-pub(super) fn contained(aspect: f64, w: u32, h: u32) -> (u32, u32) {
+pub(crate) fn contained(aspect: f64, w: u32, h: u32) -> (u32, u32) {
     let width = (f64::from(h) * aspect).round().clamp(1., f64::from(w));
     let height = (f64::from(w) / aspect).round().clamp(1., f64::from(h));
     (width as u32, height as u32)
 }
 
 /// Resample in premultiplied alpha so invisible RGB cannot bleed into visible edges.
-pub(super) fn resize(src: RgbaImage, w: u32, h: u32) -> ImageResult<RgbaImage> {
+pub(crate) fn resize(src: RgbaImage, w: u32, h: u32) -> ImageResult<RgbaImage> {
     if src.dimensions() == (w, h) {
         return Ok(src);
     }

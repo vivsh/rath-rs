@@ -3,12 +3,14 @@ use serde_json::json;
 use super::super::*;
 use crate::providers::fal::tests::http::{json as reply, serve};
 
-/// Constructs an audio client with a short poll interval for isolated local HTTP tests.
-fn client(base: String, model: &str) -> FalClient {
+/// Constructs a model-bound audio backend for isolated local HTTP tests.
+fn client<R: ?Sized>(base: String, model: &str, mapper: std::sync::Arc<R>) -> FalClient<R> {
     let mut url = ModelUrl::parse(&format!("fal:///{model}")).unwrap();
     url.api_key = Some("secret-key".into());
     url.base_url = Some(base);
-    audio_client(&url, None).unwrap()
+    let mut client = audio_client(&url, None).unwrap();
+    client.translator = Some(mapper);
+    client
 }
 
 /// Exercises pending states, model-bound endpoints and empty-transcript success for both STT models.
@@ -24,7 +26,7 @@ async fn transcribes_both_models_and_keeps_metadata() {
             reply(json!({"status":"COMPLETED"})),
             reply(json!({"text":"", "words":[{"speaker_id":"speaker_0"}]})),
         ]);
-        let client = client(base, model);
+        let client = client::<dyn Translator<SttRequest>>(base, model, std::sync::Arc::new(stt));
         let response = client
             .finish_transcription(
                 &SttRequest::new("audio/wav".into(), vec![0, 255])
@@ -52,7 +54,7 @@ async fn elevenlabs_override_downloads_audio() {
         reply(json!({"audio":{"url":"BASE/audio", "content_type":"audio/mpeg"}})),
         (200, "application/octet-stream", "MP3".into()),
     ]);
-    let client = client(base, ELEVENLABS);
+    let client = client::<dyn Translator<TtsRequest>>(base, ELEVENLABS, std::sync::Arc::new(tts));
     let result = client
         .finish_speech(&TtsRequest {
             input: "Hello".into(),
@@ -77,7 +79,7 @@ async fn missing_transcript_is_redacted_error() {
         reply(json!({"status":"COMPLETED"})),
         reply(json!({"private":"DISTINCTIVE_SECRET"})),
     ]);
-    let error = client(base, WIZPER)
+    let error = client::<dyn Translator<SttRequest>>(base, WIZPER, std::sync::Arc::new(stt))
         .finish_transcription(&SttRequest::new("audio/wav".into(), vec![1]))
         .await
         .unwrap_err();
@@ -96,7 +98,7 @@ async fn queue_urls_cannot_redirect_credentials() {
         let (base, requests) = serve(vec![reply(json!({
             "status_url":url, "response_url":"BASE/result"
         }))]);
-        let error = client(base, WIZPER)
+        let error = client::<dyn Translator<SttRequest>>(base, WIZPER, std::sync::Arc::new(stt))
             .finish_transcription(&SttRequest::new("audio/wav".into(), vec![1]))
             .await
             .unwrap_err();
@@ -114,7 +116,7 @@ async fn submission_failures_are_preserved_and_not_retried() {
             "application/json",
             "DISTINCTIVE_SECRET".into(),
         )]);
-        let error = client(base, WIZPER)
+        let error = client::<dyn Translator<SttRequest>>(base, WIZPER, std::sync::Arc::new(stt))
             .finish_transcription(&SttRequest::new("audio/wav".into(), vec![1]))
             .await
             .unwrap_err();
@@ -139,7 +141,7 @@ async fn failed_queue_status_does_not_fetch_result() {
             reply(super::super::super::tests::http::ack("fal-ai/wizper")),
             reply(status),
         ]);
-        let error = client(base, WIZPER)
+        let error = client::<dyn Translator<SttRequest>>(base, WIZPER, std::sync::Arc::new(stt))
             .finish_transcription(&SttRequest::new("audio/wav".into(), vec![1]))
             .await
             .unwrap_err();
@@ -157,7 +159,7 @@ async fn completed_result_preserves_original_error() {
         reply(json!({"status":"COMPLETED"})),
         reply(json!({"error":detail})),
     ]);
-    let error = client(base, ELEVENLABS)
+    let error = client::<dyn Translator<TtsRequest>>(base, ELEVENLABS, std::sync::Arc::new(tts))
         .finish_speech(&TtsRequest::new("hi".into()))
         .await
         .unwrap_err();
@@ -178,7 +180,11 @@ async fn rejects_failed_or_non_audio_downloads() {
     ] {
         let (base, requests) = serve(vec![(status, mime, body.into())]);
         let error = download(
-            &client(base.clone(), KOKORO),
+            &client::<dyn crate::registry::Translator<TtsRequest>>(
+                base.clone(),
+                KOKORO,
+                std::sync::Arc::new(tts),
+            ),
             &json!({
                 "audio":{"url":format!("{base}/audio?token=SECRET"), "content_type":"audio/wav"}
             }),
@@ -209,7 +215,8 @@ fn factory_validation() {
         new_stt_client(
             &url,
             SttOptions {
-                provider_config: Some(json!([]))
+                provider_config: Some(json!([])),
+                ..Default::default()
             }
         )
         .is_err()
@@ -221,7 +228,8 @@ fn factory_validation() {
         new_tts_client(
             &url,
             TtsOptions {
-                provider_config: Some(json!(false))
+                provider_config: Some(json!(false)),
+                ..Default::default()
             }
         )
         .is_err()

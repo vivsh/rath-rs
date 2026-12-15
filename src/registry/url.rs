@@ -12,7 +12,7 @@ pub(super) fn valid_scheme(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-".contains(&b))
 }
 
-/// Parses only media transport controls for external providers; legacy URLs keep their parser.
+/// Parses a built-in or external URL and rejects controls outside the requested capability.
 pub(super) fn parse_for(raw: &str, llm: bool) -> Result<ModelUrl, RathError> {
     let (scheme, rest) = split_locator(raw)?;
     if builtin(scheme).is_some() {
@@ -41,6 +41,49 @@ pub(super) fn parse_for(raw: &str, llm: bool) -> Result<ModelUrl, RathError> {
         error.sanitized(&url.api_key.as_deref().into_iter().collect::<Vec<_>>())
     })?;
     Ok(url)
+}
+
+/// Parses a registration without resolving query secrets or reflecting malformed input.
+pub(super) fn pattern(raw: &str) -> Result<(Provider, &str), RathError> {
+    let (scheme, path) = raw
+        .split_once(":///")
+        .ok_or_else(|| invalid("expected translator pattern scheme:///model-path"))?;
+    if !valid_scheme(scheme) {
+        return Err(invalid("invalid translator provider scheme"));
+    }
+    if path.contains(['?', '#']) {
+        return Err(invalid(
+            "translator patterns cannot contain query parameters or fragments",
+        ));
+    }
+    let provider = builtin(scheme).unwrap_or_else(|| Provider::External(scheme.to_owned()));
+    let mut wildcard = false;
+    for segment in path.split('/') {
+        if segment == "**" && !wildcard {
+            wildcard = true;
+        } else if !valid_segment(&provider, segment) {
+            return Err(invalid(
+                "invalid translator path segment, expected a literal or a single ** segment",
+            ));
+        }
+    }
+    Ok((provider, path))
+}
+
+pub(super) fn valid_path(provider: &Provider, path: &str) -> bool {
+    (*provider != Provider::Gemini || !path.contains('/'))
+        && path.split('/').all(|part| valid_segment(provider, part))
+}
+
+fn valid_segment(provider: &Provider, segment: &str) -> bool {
+    let punctuation: &[u8] = match provider {
+        Provider::Gemini | Provider::Fal => b"-_.",
+        _ => b"-_.:@+",
+    };
+    !matches!(segment, "" | "." | "..")
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || punctuation.contains(&byte))
 }
 
 fn invalid(message: impl Into<String>) -> RathError {

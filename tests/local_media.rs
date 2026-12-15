@@ -8,7 +8,7 @@ mod overlays;
 #[path = "local_media/video_edits.rs"]
 mod video_edits;
 
-use rath::{RathError, images::Canvas, local::*};
+use rath::{RathError, images::Canvas, processing::*};
 use std::{path::Path, time::Duration};
 use tokio::process::Command;
 
@@ -20,7 +20,7 @@ async fn real_audio_boundaries() {
     let tone = dir.path().join("tone.wav");
     let clip = dir.path().join("clip.mp4");
     make_sources(&tone, &clip).await;
-    let c = LocalMediaOptions::default().create().await.unwrap();
+    let c = MediaProcessorOptions::default().create().await.unwrap();
     let wav = dir.path().join("mix");
     c.execute(MixAudio::new(
         &wav,
@@ -105,7 +105,7 @@ async fn real_sequence_audio_offset() {
             .arg(&delayed),
     )
     .await;
-    let c = LocalMediaOptions::default().create().await.unwrap();
+    let c = MediaProcessorOptions::default().create().await.unwrap();
     let movie = dir.path().join("movie");
     c.execute(RenderSequence::new(
         [delayed.as_path(), silent.as_path()],
@@ -140,7 +140,7 @@ async fn real_sequence_audio_offset() {
 /// Missing executables have a typed discovery error with a concrete remedy.
 async fn missing_tools() {
     let d = tempfile::tempdir().unwrap();
-    let e = LocalMediaOptions::default()
+    let e = MediaProcessorOptions::default()
         .with_tools(d.path().join("absent"), d.path().join("absent-probe"))
         .create()
         .await
@@ -175,7 +175,7 @@ async fn real_damaged_tail() {
     file.set_len(file.metadata().unwrap().len() * 3 / 4)
         .unwrap();
     drop(file);
-    let c = LocalMediaOptions::default().create().await.unwrap();
+    let c = MediaProcessorOptions::default().create().await.unwrap();
     let target = dir.path().join("last");
     let err = c
         .execute(ExtractLastFrame::new(&clip, &target))
@@ -207,7 +207,7 @@ async fn real_competing_renders() {
             .arg(&clip),
     )
     .await;
-    let c = LocalMediaOptions::default().create().await.unwrap();
+    let c = MediaProcessorOptions::default().create().await.unwrap();
     let out = d.path().join("frame");
     let req = ExtractLastFrame::new(&clip, &out);
     let (a, b) = tokio::join!(c.execute(req), c.execute(req));
@@ -228,7 +228,7 @@ async fn real_media_operations() {
     let audio = path("tone.wav");
     let clip = path("clip.mp4");
     make_sources(&audio, &clip).await;
-    let c = LocalMediaOptions::default().create().await.unwrap();
+    let c = MediaProcessorOptions::default().create().await.unwrap();
     verify_audio_and_image(&c, dir.path(), &audio, &clip).await;
     let wav = path("mix");
     let trimmed = path("trimmed");
@@ -370,7 +370,7 @@ async fn real_last_frame() {
             .arg(&clip),
     )
     .await;
-    let client = LocalMediaOptions::default().create().await.unwrap();
+    let client = MediaProcessorOptions::default().create().await.unwrap();
     let req = ExtractLastFrame::new(&clip, &img);
     client.execute(req).await.unwrap();
     let rgb = async |path: &Path| {
@@ -400,7 +400,7 @@ async fn real_last_frame() {
 }
 
 /// Checks audio measurements, track placement, and still transforms on real input.
-async fn verify_audio_and_image(c: &MediaClient, dir: &Path, audio: &Path, clip: &Path) {
+async fn verify_audio_and_image(c: &MediaProcessor, dir: &Path, audio: &Path, clip: &Path) {
     let count = c
         .execute(CountAudioSamples::new(audio, 48000))
         .await
@@ -429,7 +429,7 @@ async fn verify_audio_and_image(c: &MediaClient, dir: &Path, audio: &Path, clip:
     let png = dir.join("transformed");
     c.execute(
         RenderImage::new(&still, &png)
-            .with_crop(CropRect::new(1, 2, 11, 9))
+            .with_crop(Rect::new(1, 2, 11, 9))
             .with_fit(Canvas::exact(24, 32), Framing::Contain)
             .with_overlay(
                 Overlay::image(&still)
@@ -466,7 +466,13 @@ async fn verify_audio_and_image(c: &MediaClient, dir: &Path, audio: &Path, clip:
 }
 
 /// Checks both picture-only assembly and scored sequence timing.
-async fn verify_assembly(c: &MediaClient, dir: &Path, trimmed: &Path, voiced: &Path, audio: &Path) {
+async fn verify_assembly(
+    c: &MediaProcessor,
+    dir: &Path,
+    trimmed: &Path,
+    voiced: &Path,
+    audio: &Path,
+) {
     let assembly = dir.join("assembly");
     c.execute(AssembleVideo::new([trimmed, trimmed], &assembly).with_soundtrack(audio))
         .await

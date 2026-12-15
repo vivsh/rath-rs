@@ -22,6 +22,7 @@ const SUBMIT: &str = "video submit";
 const POLL: &str = "video status";
 
 struct OpenRouterVideoBackend {
+    translator: std::sync::Arc<dyn crate::registry::Translator<VideoRequest>>,
     http: reqwest::Client,
     api_key: String,
     videos_endpoint: Url,
@@ -61,6 +62,9 @@ pub(crate) fn new_video_client(
         .build()
         .map_err(|error| http::transport(Provider::OpenRouter, "video construction", error, &[]))?;
     Ok(VideoClient::from_backend(OpenRouterVideoBackend {
+        translator: options
+            .translator
+            .unwrap_or_else(|| std::sync::Arc::new(request::translate)),
         http,
         api_key: required_api_key(url, DEFAULT_API_KEY_ENV)?,
         videos_endpoint: endpoint,
@@ -75,18 +79,36 @@ fn invalid_base() -> RathError {
     RathError::new(ErrorKind::InvalidUrl, "invalid OpenRouter video base_url")
 }
 
+impl OpenRouterVideoBackend {
+    /// Uses the selected mapper only for typed requests. The provider owns the envelope.
+    fn translated(
+        &self,
+        request: &VideoRequest,
+        validation_only: bool,
+    ) -> Result<Value, RathError> {
+        let result = if let crate::video::VideoInput::Native { payload } = request.input() {
+            request::native(self.provider_config.as_ref(), request, payload)
+        } else {
+            crate::registry::translation::fields_with_mode(
+                self.translator.as_ref(),
+                self.compatibility_model.as_deref().unwrap_or(&self.model),
+                request,
+                self.provider_config.as_ref(),
+                request.provider_config(),
+                validation_only,
+            )
+            .map(Value::Object)
+        };
+        result.map_err(|e| {
+            e.with_context(Provider::OpenRouter, SUBMIT)
+                .sanitized(&[&self.api_key, request.webhook_url().unwrap_or_default()])
+        })
+    }
+}
+
 impl VideoBackend for OpenRouterVideoBackend {
     fn validate(&self, request: &VideoRequest) -> Result<(), RathError> {
-        request::prepare(
-            self.compatibility_model.as_deref().unwrap_or(&self.model),
-            self.provider_config.as_ref(),
-            request,
-        )
-        .map(|_| ())
-        .map_err(|e| {
-            e.with_context(Provider::OpenRouter, SUBMIT)
-                .sanitized(&[&self.api_key])
-        })
+        self.translated(request, true).map(drop)
     }
     fn supports_webhook_url(&self) -> bool {
         true
@@ -96,6 +118,7 @@ impl VideoBackend for OpenRouterVideoBackend {
         self.submit_with_headers(request, &HeaderMap::new()).await
     }
 
+    /// Attaches the target model and callback before submitting a single video request.
     async fn submit_with_headers(
         &self,
         request: &VideoRequest,
@@ -105,17 +128,7 @@ impl VideoBackend for OpenRouterVideoBackend {
             self.api_key.as_str(),
             request.webhook_url.as_deref().unwrap_or_default(),
         ];
-        let payload = request::payload(
-            &self.model,
-            self.compatibility_model.as_deref().unwrap_or(&self.model),
-            self.provider_config.as_ref(),
-            request,
-        )
-        .map_err(|error| {
-            error
-                .with_context(Provider::OpenRouter, SUBMIT)
-                .sanitized(&secrets)
-        })?;
+        let payload = request::envelope(&self.model, request, self.translated(request, false)?)?;
         let post = crate::provider_call::attach(
             self.http
                 .post(self.videos_endpoint.clone())
@@ -140,6 +153,7 @@ impl VideoBackend for OpenRouterVideoBackend {
         self.poll_with_headers(receipt, &HeaderMap::new()).await
     }
 
+    /// Verifies the saved route and reads its status without translating or resubmitting.
     async fn poll_with_headers(
         &self,
         receipt: &JobReceipt,
@@ -170,6 +184,7 @@ impl VideoBackend for OpenRouterVideoBackend {
         }
     }
 
+    /// Verifies a signed callback for this backend before decoding the job event.
     async fn parse_webhook(
         &self,
         headers: &HeaderMap,

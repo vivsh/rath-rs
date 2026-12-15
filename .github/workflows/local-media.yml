@@ -18,7 +18,8 @@ jobs:
         run: command -v ffmpeg && command -v ffprobe || brew install ffmpeg
       - name: Run mocked local operations and provisioning tests
         run: |
-          cargo test --features local-pose --lib local::
+          cargo test --features local-face-detection,local-pose --lib -- processing:: providers::onnx::
+          cargo test --features local-face-detection --test local_face_detection
           cargo test --features local-pose --test local_pose
           cargo test --features downloads --lib downloads::
       - name: Run public API and real media tests

@@ -11,7 +11,7 @@ mod video_media;
 mod webhook;
 pub use webhook::verify_webhook;
 mod voice;
-pub(crate) use video::new_client as new_video_client;
+pub(crate) use video::Fal;
 #[cfg(test)]
 use video::{extract_videos, video_status_from_pending};
 
@@ -32,18 +32,38 @@ const DEFAULT_BASE_URL: &str = "https://fal.run";
 const DEFAULT_QUEUE_BASE_URL: &str = "https://queue.fal.run";
 const DEFAULT_API_KEY_ENV: &str = "FAL_KEY";
 
+/// Binds fal's standard model envelope only for built-in image contracts.
 pub(crate) fn new_image_client(
     url: &ModelUrl,
     options: ImageOptions,
 ) -> Result<ImageClient, RathError> {
-    Ok(ImageClient::from_backend(FalClient::new(
-        url,
-        options.provider_config,
-        "image",
-    )?))
+    match options.translator {
+        Some(mapper) => bind_image::<true>(url, options.provider_config, mapper),
+        None => bind_image::<false>(
+            url,
+            options.provider_config,
+            std::sync::Arc::new(image::translate),
+        ),
+    }
 }
 
-struct FalClient {
+fn bind_image<const CUSTOM: bool>(
+    url: &ModelUrl,
+    defaults: Option<Value>,
+    mapper: std::sync::Arc<crate::registry::translation::ImageMapping>,
+) -> Result<ImageClient, RathError> {
+    let mut client = FalClient::<_, CUSTOM>::new(url, defaults, "image")?;
+    client.translator = Some(mapper);
+    Ok(ImageClient::from_backend(client))
+}
+
+/// The factory specializes wire-envelope and voice-scope rules at construction.
+/// CUSTOM adds no stored state and never selects a second mapper at execution.
+struct FalClient<
+    M: ?Sized = dyn crate::registry::Translator<crate::video::VideoRequest>,
+    const CUSTOM: bool = false,
+> {
+    translator: Option<std::sync::Arc<M>>,
     http: reqwest::Client,
     api_key: String,
     endpoint: String,
@@ -53,7 +73,8 @@ struct FalClient {
     provider_config: Option<Value>,
 }
 
-impl FalClient {
+impl<M: ?Sized, const CUSTOM: bool> FalClient<M, CUSTOM> {
+    /// Resolves the credential and immutable target endpoints without making a request.
     fn new(
         url: &ModelUrl,
         provider_config: Option<Value>,
@@ -75,6 +96,7 @@ impl FalClient {
         let endpoint = build_endpoint(&base_url, &url.model);
         let queue_base_url = queue_base_url(&base_url);
         Ok(Self {
+            translator: None,
             http: reqwest::Client::new(),
             api_key,
             endpoint,
@@ -85,10 +107,45 @@ impl FalClient {
         })
     }
 
+    /// Runs the bound input contract once, preserving specific errors and redacting credentials.
+    fn translate<R>(
+        &self,
+        request: &R,
+        overrides: Option<&Value>,
+        operation: &'static str,
+        validation_only: bool,
+    ) -> Result<Map<String, Value>, RathError>
+    where
+        M: crate::registry::Translator<R>,
+    {
+        let translator = self
+            .translator
+            .as_deref()
+            .ok_or_else(|| RathError::unsupported(Provider::Fal, operation))?;
+        crate::registry::translation::fields_with_mode(
+            translator,
+            self.contract_model(),
+            request,
+            self.provider_config.as_ref(),
+            overrides,
+            validation_only,
+        )
+        .map_err(|e| {
+            let error =
+                if !CUSTOM || (e.provider() == Some(&Provider::Fal) && e.operation().is_some()) {
+                    e
+                } else {
+                    e.with_context(Provider::Fal, operation)
+                };
+            error.sanitized(&[&self.api_key])
+        })
+    }
+
     fn contract_model(&self) -> &str {
         self.compatibility_model.as_deref().unwrap_or(&self.model)
     }
 
+    /// Attaches per-call headers and decodes a synchronous response with credential redaction.
     async fn post<T: crate::core::HttpGeneration>(
         &self,
         headers: &::http::HeaderMap,
@@ -114,26 +171,36 @@ impl FalClient {
     }
 }
 
-impl ImageBackend for FalClient {
+impl<const CUSTOM: bool> ImageBackend
+    for FalClient<crate::registry::translation::ImageMapping, CUSTOM>
+{
     fn validate_plan(
         &self,
         request: &ImageRequest,
         reference_count: usize,
     ) -> Result<(), RathError> {
-        image::validate(self, request, reference_count)
+        let plan = crate::images::ImagePlan::new(request, reference_count);
+        self.translate(&plan, request.provider_config(), "image generation", true)
+            .map(drop)
     }
     async fn generate_image(&self, request: &ImageRequest) -> Result<ImageResponse, RathError> {
         ImageBackend::generate_image_with_headers(self, request, &::http::HeaderMap::new()).await
     }
+    /// Binds the target model on standard image requests and checks the decoded output.
     async fn generate_image_with_headers(
         &self,
         request: &ImageRequest,
         headers: &::http::HeaderMap,
     ) -> Result<ImageResponse, RathError> {
-        crate::registry::prepare::native(self.provider_config.as_ref())?;
-        crate::registry::prepare::native(request.provider_config())?;
-        let mut payload = image_payload(&self.model, &self.provider_config, request);
-        image::apply(self.contract_model(), request, &mut payload)?;
+        let mut payload = self.translate(
+            &crate::images::ImagePlan::Complete(request),
+            request.provider_config(),
+            "image generation",
+            false,
+        )?;
+        if !CUSTOM {
+            payload.insert("model".into(), Value::String(self.model.clone()));
+        }
         self.post(
             headers,
             &self.endpoint,
@@ -173,25 +240,6 @@ fn queue_base_url(base_url: &str) -> String {
     }
 }
 
-fn image_payload(
-    model: &str,
-    options_config: &Option<Value>,
-    request: &ImageRequest,
-) -> Map<String, Value> {
-    let mut payload = merged_config(options_config, request.provider_config());
-    if !request.prompt().is_empty() {
-        payload.insert(
-            "prompt".to_string(),
-            Value::String(request.prompt().to_owned()),
-        );
-    }
-    if let Some(size) = request.size() {
-        payload.insert("image_size".to_string(), Value::String(size.to_owned()));
-    }
-    payload.insert("model".into(), Value::String(model.into()));
-    payload
-}
-
 /// Merges native defaults and overrides, copying only their object fields into the payload.
 fn merged_config<'a>(
     options_config: &Option<Value>,
@@ -221,6 +269,7 @@ fn extract_images(raw: &Value) -> Vec<ImageData> {
     images
 }
 
+/// Reads a supported image result without downloading hosted assets.
 fn extract_image(value: &Value) -> Option<ImageData> {
     let url = value.get("url").and_then(Value::as_str);
     if let Some(url) = url {

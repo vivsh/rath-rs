@@ -1,7 +1,7 @@
 //! Portable Image mappings for the built-in fal routes.
-use super::FalClient;
-use crate::images::{Canvas, ImageData, ImageFormat, ImageRequest};
+use crate::images::{Canvas, ImageFormat, ImageRequest};
 use crate::{ErrorKind, Provider, RathError};
+use crate::{images::ImagePlan, registry::InputFields};
 use serde_json::{Map, Value, json};
 
 const FLUX3: &str = "blackforestlabs/flux-3/klein";
@@ -89,34 +89,50 @@ fn geometry(family: &str, canvas: Canvas) -> Result<(&'static str, Value), RathE
     Ok(("image_size", json!(preset)))
 }
 
+/// Checks prospective references without fabricating or encoding missing media.
+pub(super) fn translate(
+    model: &str,
+    plan: &ImagePlan<'_>,
+    fields: &mut InputFields,
+) -> Result<(), RathError> {
+    let (request, count) = plan.parts();
+    validate(model, request, count, fields.native())?;
+    if fields.validation_only() || matches!(plan, ImagePlan::Pending { .. }) {
+        return Ok(());
+    }
+    if !request.prompt().is_empty() {
+        fields.take_native("prompt");
+        fields.insert("prompt", Value::String(request.prompt().to_owned()))?;
+    }
+    if let Some(size) = request.size() {
+        fields.take_native("image_size");
+        fields.insert("image_size", Value::String(size.to_owned()))?;
+    }
+    let mut payload = Map::new();
+    apply(model, request, &mut payload)?;
+    fields.extend(payload)
+}
+
 /// Checks the verified provider contract and rejects collisions at either native configuration level.
-pub(super) fn validate(
-    client: &FalClient,
+fn validate(
+    model: &str,
     request: &ImageRequest,
     refs: usize,
+    inputs: &Map<String, Value>,
 ) -> Result<(), RathError> {
-    let configs = [client.provider_config.as_ref(), request.provider_config()];
-    for config in configs {
-        crate::registry::prepare::native(config)?;
-    }
     let settings = request.settings();
     let masked = request.masked_edit().is_some();
     if refs == 0 && settings.is_empty() && !masked {
         return Ok(());
     }
-    let (family, max_refs, max_count) = contract(client.contract_model())?;
+    let (family, max_refs, max_count) = contract(model)?;
     if request.prompt().trim().is_empty() {
         return Err(RathError::new(
             ErrorKind::Validation,
             "portable image requests require a prompt",
         ));
     }
-    let native = |key: &str| {
-        configs
-            .iter()
-            .flatten()
-            .any(|value| value.get(key).is_some())
-    };
+    let native = |key: &str| inputs.contains_key(key);
     for (specified, key) in [
         (refs > 0 || masked, "image_urls"),
         (masked, "mask_url"),
@@ -167,7 +183,7 @@ pub(super) fn validate(
 }
 
 /// Writes the portable fields into the native payload in the caller's reference order.
-pub(super) fn apply(
+fn apply(
     model: &str,
     request: &ImageRequest,
     payload: &mut Map<String, Value>,
@@ -187,12 +203,10 @@ pub(super) fn apply(
         payload.insert("image_urls".into(), json!([source.reference_uri()]));
         payload.insert("mask_url".into(), json!(mask.reference_uri()));
     } else if !request.references().is_empty() {
-        let references = request
-            .references()
-            .iter()
-            .map(ImageData::reference_uri)
-            .collect::<Vec<_>>();
-        payload.insert("image_urls".into(), Value::from(references));
+        payload.insert(
+            "image_urls".into(),
+            crate::images::translator::reference_list(request.references()),
+        );
     }
     Ok(())
 }

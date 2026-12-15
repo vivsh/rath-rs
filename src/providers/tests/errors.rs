@@ -53,7 +53,9 @@ async fn embedding_errors_match_across_adapters() {
             json!({"error":{"message":"choose another model KNOWN-CREDENTIAL", "code":"bad_model"},"request_id":"req-42","private":"PRIVATE-PROSE"}),
         );
         let url = model(provider, base);
-        let client = crate::providers::create_embedding_client(&url, Default::default()).unwrap();
+        let client = crate::providers::create_embedding_client(&url, Default::default())
+            .await
+            .unwrap();
         let error = client
             .embed(&crate::embeddings::EmbedRequest {
                 input: vec!["hello".into()],

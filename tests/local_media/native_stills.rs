@@ -85,7 +85,7 @@ async fn image_only_child() {
     assert_eq!(std::fs::read(preview).unwrap(), saved);
     let cropped = dir.path().join("opaque-file");
     processor
-        .execute(RenderImage::new(&base, &cropped).with_crop(CropRect::new(2, 1, 4, 3)))
+        .execute(RenderImage::new(&base, &cropped).with_crop(Rect::new(2, 1, 4, 3)))
         .await
         .unwrap();
     let rgba = image::load_from_memory(&std::fs::read(&cropped).unwrap())
@@ -148,7 +148,7 @@ async fn native_geometry_and_alpha() {
     processor
         .execute(
             RenderImage::new(&source, &mut bytes)
-                .with_crop(CropRect::new(1, 0, 4, 2))
+                .with_crop(Rect::new(1, 0, 4, 2))
                 .with_fit(Canvas::exact(4, 4), Framing::Contain),
         )
         .await
@@ -270,7 +270,7 @@ async fn failures_preserve_destinations() {
     assert_eq!(err.local_media().unwrap().input_index, Some(0));
     assert_eq!(buffer, sentinel);
     let err = processor
-        .execute(RenderImage::new(&source, &mut buffer).with_crop(CropRect::new(u32::MAX, 1, 4, 4)))
+        .execute(RenderImage::new(&source, &mut buffer).with_crop(Rect::new(u32::MAX, 1, 4, 4)))
         .await
         .unwrap_err();
     assert_eq!(err.local_media().unwrap().issue, LocalIssue::InvalidRequest);

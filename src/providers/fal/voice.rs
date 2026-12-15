@@ -32,6 +32,8 @@ pub(super) const SPEECH: &str = "fal-ai/qwen-3-tts/text-to-speech/1.7b";
 const SCOPE: &str = "fal/qwen3-tts-1.7b";
 const FORMAT: &str = "qwen3-tts-1.7b/safetensors";
 const MINIMAX_CLONE: &str = "fal-ai/minimax/voice-clone";
+const KLING_CLONE: &str = "fal-ai/kling-video/create-voice";
+const KLING_SCOPE: &str = "fal/kling-video";
 const MINIMAX_SCOPE: &str = "fal/minimax/speech-2.8-hd";
 const CHATTERBOX_SCOPE: &str = "fal/resemble-ai/chatterbox";
 const F5_SCOPE: &str = "fal/f5-tts";
@@ -60,7 +62,7 @@ pub(crate) fn new_clone(
     url: &crate::core::ModelUrl,
     options: VoiceCloneOptions,
 ) -> Result<VoiceCloneClient, RathError> {
-    if !matches!(url.contract_model(), CLONE | MINIMAX_CLONE) {
+    if !matches!(url.contract_model(), CLONE | MINIMAX_CLONE | KLING_CLONE) {
         return Err(RathError::unsupported(
             Provider::Fal,
             "voice clone endpoint",
@@ -72,7 +74,7 @@ pub(crate) fn new_clone(
     )?))
 }
 
-impl VoiceDesignBackend for FalClient {
+impl VoiceDesignBackend for FalClient<()> {
     fn validate(&self, request: &VoiceDesignRequest) -> Result<(), RathError> {
         validate_config(request.provider_config.as_ref())?;
         if request.description.trim().is_empty() || request.text.trim().is_empty() {
@@ -167,7 +169,7 @@ fn clone_sample(request: &VoiceCloneRequest) -> Result<&VoiceSample, RathError> 
     }
 }
 
-impl VoiceCloneBackend for FalClient {
+impl VoiceCloneBackend for FalClient<()> {
     fn validate(&self, request: &VoiceCloneRequest) -> Result<(), RathError> {
         validate_samples(&request.samples)?;
         validate_config(request.provider_config.as_ref())?;
@@ -183,7 +185,23 @@ impl VoiceCloneBackend for FalClient {
             CLONE if sample.transcript.is_none() => {
                 Err(invalid("Qwen cloning requires a transcript"))
             }
-            CLONE => Ok(()),
+            KLING_CLONE if request.settings().noise_reduction().is_some() => {
+                Err(RathError::unsupported(
+                    Provider::Fal,
+                    "noise reduction for Kling voice registration",
+                ))
+            }
+            KLING_CLONE
+                if !matches!(
+                    sample.mime_type.as_str(),
+                    "audio/wav" | "audio/x-wav" | "audio/mpeg" | "audio/mp3"
+                ) =>
+            {
+                Err(invalid(
+                    "Kling voice registration requires WAV or MP3 audio",
+                ))
+            }
+            CLONE | KLING_CLONE => Ok(()),
             MINIMAX_CLONE => {
                 request.check_noise_reduction(self.provider_config.as_ref(), "noise_reduction")
             }
@@ -208,10 +226,15 @@ impl VoiceCloneBackend for FalClient {
     ) -> Result<Submission<Voice>, RathError> {
         let sample = clone_sample(request)?;
         let mut payload = merged_config(&self.provider_config, &request.provider_config);
-        payload.insert("audio_url".into(), sample_uri(sample));
+        let key = if self.contract_model() == KLING_CLONE {
+            "voice_url"
+        } else {
+            "audio_url"
+        };
+        payload.insert(key.into(), sample_uri(sample));
         if self.contract_model() == CLONE {
             payload.insert("reference_text".into(), json!(sample.transcript));
-        } else {
+        } else if self.contract_model() == MINIMAX_CLONE {
             if let Some(enabled) = request.settings().noise_reduction() {
                 payload.insert("noise_reduction".into(), json!(enabled));
             }
@@ -242,13 +265,18 @@ impl VoiceCloneBackend for FalClient {
         if !matches!(job.operation, JobOperation::VoiceClone { .. }) {
             return Err(invalid("expected voice clone receipt"));
         }
-        if self.contract_model() == MINIMAX_CLONE {
+        let identity = match self.contract_model() {
+            MINIMAX_CLONE => Some((MINIMAX_SCOPE, "custom_voice_id")),
+            KLING_CLONE => Some((KLING_SCOPE, "voice_id")),
+            _ => None,
+        };
+        if let Some((scope, key)) = identity {
             return queue::poll(self, headers, job, &job.operation, |raw| {
-                let id = raw["custom_voice_id"]
+                let id = raw[key]
                     .as_str()
                     .filter(|id| !id.trim().is_empty())
-                    .ok_or_else(|| RathError::invalid("missing custom_voice_id", &raw))?;
-                Ok(Voice::id(MINIMAX_SCOPE, id))
+                    .ok_or_else(|| RathError::invalid(&format!("missing {key}"), &raw))?;
+                Ok(Voice::id(scope, id))
             })
             .await;
         }
@@ -555,7 +583,7 @@ fn sample_uri(sample: &VoiceSample) -> Value {
 }
 
 /// Downloads opaque model data without credentials, rejecting empty or non-binary responses.
-async fn download(client: &FalClient, url: reqwest::Url) -> Result<Vec<u8>, RathError> {
+async fn download(client: &FalClient<()>, url: reqwest::Url) -> Result<Vec<u8>, RathError> {
     let response = http::send(
         client.http.get(url),
         Provider::Fal,

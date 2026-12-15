@@ -68,6 +68,13 @@ pub enum JobOperation {
     Music,
     /// Sound effects generation.
     Sound,
+    /// Image generation. Retain only the output checks needed after a restart.
+    Image {
+        /// Requested number of outputs, if specified.
+        count: Option<u32>,
+        /// Requested encoding, checked when inline MIME information is available.
+        format: Option<crate::images::ImageFormat>,
+    },
     /// Video generation.
     Video,
 }

@@ -1,12 +1,15 @@
 //! CPU face detection over encoded still images.
-use super::{
-    ExecuteLocal, ImageInput, LocalIssue, LocalRequest, LocalStage, Rect,
-    client::private,
+use crate::processing::{
+    ExecuteLocal, LocalIssue, LocalStage, Rect,
     diagnostic::{LocalMediaDiagnostic, io_error},
     image::{invalid, iou},
     still, still_codec,
 };
-use crate::RathError;
+use crate::{
+    ErrorKind, ModelUrl, RathError,
+    registry::ProviderFactory,
+    vision::{DetectFaces, DetectedFace, FaceDetectionOptions, FaceDetector},
+};
 use image::RgbaImage;
 use std::{fs::File, io::BufReader, path::Path, sync::Arc};
 use tract_onnx::prelude::*;
@@ -24,97 +27,43 @@ enum ModelKind {
     Anime,
 }
 
-/// Detects faces in a still image borrowed through execution.
-#[derive(Debug, Clone, Copy)]
-pub struct DetectFaces<'a> {
-    input: ImageInput<'a>,
-    min_score: Option<f32>,
-}
-
-impl<'a> DetectFaces<'a> {
-    /// Uses a local still-image path or encoded PNG, JPEG, or WebP bytes.
-    pub fn new(input: impl Into<ImageInput<'a>>) -> Self {
-        Self {
-            input: input.into(),
-            min_score: None,
-        }
-    }
-
-    /// Overrides the detector's score threshold. Execution rejects values outside zero through one.
-    pub fn with_min_score(mut self, score: f32) -> Self {
-        self.min_score = Some(score);
-        self
-    }
-
-    /// Returns the borrowed image source.
-    pub fn input(&self) -> ImageInput<'a> {
-        self.input
-    }
-
-    /// Returns the explicit score threshold when set.
-    pub fn min_score(&self) -> Option<f32> {
-        self.min_score
-    }
-}
-
-/// A face rectangle in original encoded image pixels and its detector confidence.
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub struct DetectedFace {
-    /// Bounds clipped to the input raster.
-    pub bounds: Rect,
-    /// Detector-specific confidence from zero through one.
-    pub score: f32,
-}
-
-impl DetectedFace {
-    /// Constructs a detection from source bounds and a confidence score.
-    pub fn new(bounds: Rect, score: f32) -> Self {
-        Self { bounds, score }
-    }
-}
-
-impl private::Sealed for DetectFaces<'_> {}
-impl LocalRequest for DetectFaces<'_> {
-    type Output = Vec<DetectedFace>;
-}
-
 /// A caller-owned face model compiled for CPU inference and reusable across still images.
-pub struct FaceDetector {
+struct OnnxFaces {
     plan: Arc<TypedRunnableModel>,
     kind: ModelKind,
 }
 
-impl FaceDetector {
-    /// Loads the supported YuNet ONNX export from a local file.
-    /// Returns a diagnostic if the model cannot be read or its signature is incompatible.
-    pub async fn human(model: &Path) -> Result<Self, RathError> {
-        Self::load(model, ModelKind::Human).await
-    }
+impl ProviderFactory<FaceDetectionOptions> for super::Onnx {
+    type Client = FaceDetector;
 
-    /// Loads DeepGHS Anime Face Detection v1.4 nano from a local ONNX file.
-    /// Returns a diagnostic if the model cannot be read or its signature is incompatible.
-    pub async fn anime(model: &Path) -> Result<Self, RathError> {
-        Self::load(model, ModelKind::Anime).await
-    }
-
-    async fn load(model: &Path, kind: ModelKind) -> Result<Self, RathError> {
-        let path = model.to_owned();
+    /// Resolve the export before opening any file, then compile on a blocking worker.
+    async fn create(
+        &self,
+        url: &ModelUrl,
+        options: FaceDetectionOptions,
+    ) -> Result<FaceDetector, RathError> {
+        let kind = match url.model() {
+            "yunet" => ModelKind::Human,
+            "animeface" => ModelKind::Anime,
+            _ => {
+                return Err(RathError::new(
+                    ErrorKind::UnsupportedCapability,
+                    "unsupported ONNX face model, expected yunet or animeface",
+                ));
+            }
+        };
+        let path = super::factory::required_file(options.model_file, "face detection")?;
         tokio::task::spawn_blocking(move || load(&path, kind))
             .await
             .map_err(|err| io_error(LOAD, LocalStage::Validation, std::io::Error::other(err)))?
-    }
-
-    /// Returns detections in descending confidence order. An empty vector means no faces passed the threshold.
-    pub async fn execute(&self, request: DetectFaces<'_>) -> Result<Vec<DetectedFace>, RathError> {
-        ExecuteLocal::execute(self, request).await
+            .map(FaceDetector::from_backend)
     }
 }
 
-impl ExecuteLocal<DetectFaces<'_>> for FaceDetector {
+impl ExecuteLocal<DetectFaces<'_>> for OnnxFaces {
     async fn execute(&self, request: DetectFaces<'_>) -> Result<Vec<DetectedFace>, RathError> {
         let kind = self.kind;
-        let min_score = request.min_score.unwrap_or(match kind {
+        let min_score = request.min_score().unwrap_or(match kind {
             ModelKind::Human => 0.6,
             ModelKind::Anime => 0.278,
         });
@@ -125,7 +74,7 @@ impl ExecuteLocal<DetectFaces<'_>> for FaceDetector {
             ));
         }
         let (pixels, _) =
-            still_codec::decode(DETECT, LocalStage::Validation, 0, request.input, None).await?;
+            still_codec::decode(DETECT, LocalStage::Validation, 0, request.input(), None).await?;
         let plan = Arc::clone(&self.plan);
         tokio::task::spawn_blocking(move || detect(&plan, kind, pixels, min_score))
             .await
@@ -135,7 +84,7 @@ impl ExecuteLocal<DetectFaces<'_>> for FaceDetector {
 }
 
 /// Validates concrete input and output shapes before retaining the compiled CPU plan.
-fn load(path: &Path, kind: ModelKind) -> Result<FaceDetector, RathError> {
+fn load(path: &Path, kind: ModelKind) -> Result<OnnxFaces, RathError> {
     let file = File::open(path).map_err(|err| io_error(LOAD, LocalStage::Validation, err))?;
     let model_error = |err: TractError| invalid(LOAD, &format!("Invalid face model: {err:#}"));
     // The anime export carries symbolic intermediate shapes. Infer them from the fixed input.
@@ -189,7 +138,7 @@ fn load(path: &Path, kind: ModelKind) -> Result<FaceDetector, RathError> {
         ModelKind::Anime => validate_output(&model, 0, [1, 5, ANIME_ANCHORS])?,
     }
     let plan = model.into_runnable().map_err(model_error)?;
-    Ok(FaceDetector { plan, kind })
+    Ok(OnnxFaces { plan, kind })
 }
 
 fn validate_output(model: &TypedModel, index: usize, shape: [usize; 3]) -> Result<(), RathError> {

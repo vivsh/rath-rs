@@ -2,8 +2,8 @@
 use super::{FalClient, video};
 use crate::core::error::http as transport;
 use crate::core::{ErrorBody, ErrorKind, Provider, RathError};
+use crate::providers::webhook_keys::{decode_keys, hex_signature};
 use crate::video::{VideoEvent, VideoJobStatus};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, VerifyingKey};
 use http::HeaderMap;
 use serde_json::Value;
@@ -31,8 +31,8 @@ fn now() -> Result<u64, RathError> {
 }
 
 /// Verifies the same queue envelope as the public ID verifier, then decodes typed video output.
-pub(super) async fn parse(
-    client: &FalClient,
+pub(super) async fn parse<const CUSTOM: bool>(
+    client: &FalClient<impl ?Sized, CUSTOM>,
     headers: &HeaderMap,
     body: &[u8],
 ) -> Result<VideoEvent, RathError> {
@@ -40,8 +40,8 @@ pub(super) async fn parse(
 }
 
 /// Private clock and key-service injection keeps signed callback tests offline.
-async fn parse_at(
-    client: &FalClient,
+async fn parse_at<const CUSTOM: bool>(
+    client: &FalClient<impl ?Sized, CUSTOM>,
     headers: &HeaderMap,
     body: &[u8],
     jwks_url: &str,
@@ -122,15 +122,7 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, RathError> 
 
 /// Decodes exactly 64 signature bytes without adding a separate hex dependency.
 fn signature(encoded: &str) -> Result<Signature, RathError> {
-    if encoded.len() != 128 || !encoded.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(invalid("invalid webhook signature encoding"));
-    }
-    let mut bytes = [0u8; 64];
-    for (index, byte) in bytes.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&encoded[index * 2..index * 2 + 2], 16)
-            .map_err(|_| invalid("invalid webhook signature encoding"))?;
-    }
-    Ok(Signature::from_bytes(&bytes))
+    hex_signature(encoded).ok_or_else(|| invalid("invalid webhook signature encoding"))
 }
 
 /// Fetches only trusted public keys; no Fal API key, redirects, retries, or cache.
@@ -148,37 +140,6 @@ async fn fetch_keys(url: &str) -> Result<Vec<VerifyingKey>, RathError> {
         decode_keys,
     )
     .await
-}
-
-/// Accepts valid Ed25519 signing keys, ignoring unrelated or malformed entries during rotation.
-fn decode_keys(raw: Value) -> Result<Vec<VerifyingKey>, RathError> {
-    let entries = raw
-        .get("keys")
-        .and_then(Value::as_array)
-        .ok_or_else(|| RathError::invalid("JWKS is missing keys", &raw))?;
-    let keys: Vec<_> = entries.iter().filter_map(decode_key).collect();
-    if keys.is_empty() {
-        return Err(RathError::invalid(
-            "JWKS contains no usable Ed25519 signing keys",
-            &raw,
-        ));
-    }
-    Ok(keys)
-}
-
-/// Rejects incompatible key metadata and decodes the Ed25519 public key.
-fn decode_key(raw: &Value) -> Option<VerifyingKey> {
-    for (field, expected) in [("kty", "OKP"), ("crv", "Ed25519"), ("use", "sig")] {
-        if raw
-            .get(field)
-            .is_some_and(|value| value.as_str() != Some(expected))
-        {
-            return None;
-        }
-    }
-    let data = URL_SAFE_NO_PAD.decode(raw.get("x")?.as_str()?).ok()?;
-    let bytes: [u8; 32] = data.try_into().ok()?;
-    VerifyingKey::from_bytes(&bytes).ok()
 }
 
 /// Accepts a strict signature from any current signing key, including during rotation.
@@ -214,7 +175,11 @@ fn envelope(body: &[u8]) -> Result<(String, Value), RathError> {
 }
 
 /// Decodes typed video output after authentication, preserving incomplete-output diagnostics.
-fn decode(client: &FalClient, job_id: String, raw: Value) -> Result<VideoEvent, RathError> {
+fn decode<const CUSTOM: bool>(
+    client: &FalClient<impl ?Sized, CUSTOM>,
+    job_id: String,
+    raw: Value,
+) -> Result<VideoEvent, RathError> {
     if raw
         .get("payload_error")
         .is_some_and(|value| !value.is_null())
@@ -234,7 +199,11 @@ fn decode(client: &FalClient, job_id: String, raw: Value) -> Result<VideoEvent, 
 }
 
 /// Shares polling's media decoder but retains the complete authenticated notification as metadata.
-fn success(client: &FalClient, request_id: &str, raw: Value) -> Result<VideoJobStatus, RathError> {
+fn success<const CUSTOM: bool>(
+    client: &FalClient<impl ?Sized, CUSTOM>,
+    request_id: &str,
+    raw: Value,
+) -> Result<VideoJobStatus, RathError> {
     if raw.get("error").is_some_and(|value| !value.is_null()) {
         return Err(RathError::invalid(
             "webhook OK contains contradictory error details",

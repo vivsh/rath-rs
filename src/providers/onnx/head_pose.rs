@@ -1,70 +1,40 @@
 //! Local head orientation estimates from a selected face crop.
-use super::{
-    ExecuteLocal, ImageInput, LocalRequest, LocalStage, Rect, client::private, pose_model, still,
-    still_codec,
+use super::pose_model;
+use crate::processing::{ExecuteLocal, LocalStage, Rect, still, still_codec};
+use crate::{
+    ErrorKind, ModelUrl, RathError,
+    registry::ProviderFactory,
+    vision::{EstimateHeadPose, HeadPose, HeadPoseEstimator, HeadPoseOptions},
 };
-use crate::RathError;
 use image::{RgbaImage, imageops};
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 use tract_onnx::prelude::*;
 
 const LOAD: &str = "load_head_pose_estimator";
 const ESTIMATE: &str = "estimate_head_pose";
 const SIDE: usize = 224;
 
-/// Estimates the head orientation of one subject in an encoded still image.
-#[derive(Clone, Copy, Debug)]
-pub struct EstimateHeadPose<'a> {
-    input: ImageInput<'a>,
-    bounds: &'a Rect,
-}
-
-impl<'a> EstimateHeadPose<'a> {
-    /// Borrows an image source and a positive face rectangle fully inside its encoded raster.
-    pub fn new(input: impl Into<ImageInput<'a>>, bounds: &'a Rect) -> Self {
-        Self {
-            input: input.into(),
-            bounds,
-        }
-    }
-
-    /// Returns the borrowed image source.
-    pub fn input(&self) -> ImageInput<'a> {
-        self.input
-    }
-
-    /// Returns the selected face rectangle in encoded source pixels.
-    pub fn bounds(&self) -> &'a Rect {
-        self.bounds
-    }
-}
-
-/// Camera-relative Euler angles in degrees, using the model's signed Z-Y-X convention.
-/// The axes point right, down, and into the image. At a yaw of ±90°, roll is set to zero.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct HeadPose {
-    /// Left or right turn about the vertical axis, in the range −90° to 90°.
-    pub yaw_degrees: f32,
-    /// Up or down tilt about the horizontal axis, in the range −180° to 180°.
-    pub pitch_degrees: f32,
-    /// In-plane rotation about the viewing axis, in the range −180° to 180°.
-    pub roll_degrees: f32,
-}
-
-impl private::Sealed for EstimateHeadPose<'_> {}
-impl LocalRequest for EstimateHeadPose<'_> {
-    type Output = HeadPose;
-}
-
 /// A caller-owned, reusable head pose estimator that runs on the CPU.
-pub struct HeadPoseEstimator {
+struct OnnxHeadPose {
     plan: Arc<TypedRunnableModel>,
 }
 
-impl HeadPoseEstimator {
-    /// Loads the supported 6DRepNet ONNX export from a local file.
-    /// Missing weights and incompatible models return structured startup diagnostics.
-    pub async fn load(path: &Path) -> Result<Self, RathError> {
+impl ProviderFactory<HeadPoseOptions> for super::Onnx {
+    type Client = HeadPoseEstimator;
+
+    /// Validate the model before loading the pinned export on the blocking pool.
+    async fn create(
+        &self,
+        url: &ModelUrl,
+        options: HeadPoseOptions,
+    ) -> Result<HeadPoseEstimator, RathError> {
+        if url.model() != "6drepnet" {
+            return Err(RathError::new(
+                ErrorKind::UnsupportedCapability,
+                "unsupported ONNX head pose estimation model, expected 6drepnet",
+            ));
+        }
+        let path = super::factory::required_file(options.model_file, "head pose estimation")?;
         let plan = pose_model::load(
             LOAD,
             path,
@@ -73,22 +43,17 @@ impl HeadPoseEstimator {
             &[("serving_default_output_0_output", &[1, 6])],
         )
         .await?;
-        Ok(Self { plan })
-    }
-
-    /// Returns the selected face's head pose or a request, decode, or inference diagnostic.
-    pub async fn execute(&self, request: EstimateHeadPose<'_>) -> Result<HeadPose, RathError> {
-        ExecuteLocal::execute(self, request).await
+        Ok(HeadPoseEstimator::from_backend(OnnxHeadPose { plan }))
     }
 }
 
-impl ExecuteLocal<EstimateHeadPose<'_>> for HeadPoseEstimator {
+impl ExecuteLocal<EstimateHeadPose<'_>> for OnnxHeadPose {
     async fn execute(&self, request: EstimateHeadPose<'_>) -> Result<HeadPose, RathError> {
         let (pixels, _) =
-            still_codec::decode(ESTIMATE, LocalStage::Validation, 0, request.input, None).await?;
-        still::checked_crop(ESTIMATE, request.bounds, pixels.dimensions())
+            still_codec::decode(ESTIMATE, LocalStage::Validation, 0, request.input(), None).await?;
+        still::checked_crop(ESTIMATE, request.bounds(), pixels.dimensions())
             .map_err(|error| error.with_local_input_index(0))?;
-        let bounds = request.bounds.clone();
+        let bounds = request.bounds().clone();
         let plan = Arc::clone(&self.plan);
         tokio::task::spawn_blocking(move || estimate(&plan, pixels, &bounds))
             .await

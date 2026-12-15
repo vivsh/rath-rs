@@ -4,12 +4,16 @@ pub(super) mod fal;
 mod gemini;
 pub(crate) use gemini::verify_gemini_video_webhook;
 mod ollama;
+#[cfg(any(feature = "local-face-detection", feature = "local-pose"))]
+pub(crate) mod onnx;
 mod openai;
 mod openrouter;
+pub(crate) mod queued_media;
 pub(crate) use openrouter::verify_openrouter_video_webhook;
 mod speech;
 mod streaming;
 mod transcription;
+mod webhook_keys;
 
 mod factory;
 pub(crate) use factory::*;

@@ -32,11 +32,16 @@ impl MusicBackend for Fake {
         Ok(JobStatus::Running { retry_after: None })
     }
 }
-impl ProviderFactory for Fake {
-    async fn sound(&self, _: &ModelUrl, _: SoundOptions) -> Result<SoundClient, RathError> {
+impl ProviderFactory<SoundOptions> for Fake {
+    type Client = SoundClient;
+    async fn create(&self, _: &ModelUrl, _: SoundOptions) -> Result<SoundClient, RathError> {
         Ok(SoundClient::from_backend(Fake))
     }
-    async fn music(&self, _: &ModelUrl, _: MusicOptions) -> Result<MusicClient, RathError> {
+}
+
+impl ProviderFactory<MusicOptions> for Fake {
+    type Client = MusicClient;
+    async fn create(&self, _: &ModelUrl, _: MusicOptions) -> Result<MusicClient, RathError> {
         Ok(MusicClient::from_backend(Fake))
     }
 }
@@ -45,7 +50,9 @@ impl ProviderFactory for Fake {
 #[tokio::test]
 async fn external_audio_factory() {
     let registry = ProviderRegistry::new()
-        .register("audio-test", Fake)
+        .with_music_factory(rath::Provider::External("audio-test".into()), Fake)
+        .unwrap()
+        .with_sound_factory(rath::Provider::External("audio-test".into()), Fake)
         .unwrap();
     let sound = registry
         .sound("audio-test:///sound-model", SoundOptions::default())

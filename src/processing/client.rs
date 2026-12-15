@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) mod private {
+pub(crate) mod private {
     pub trait Sealed {}
 }
 

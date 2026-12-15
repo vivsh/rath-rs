@@ -19,6 +19,21 @@ pub trait WebhookVerifier: Send + Sync {
 pub enum WebhookBinding {
     /// Verifies fal queue callbacks with fal's signing keys.
     Fal,
+    /// Verifies WaveSpeed callbacks requested through the Standard Webhooks transport.
+    WaveSpeed {
+        /// Environment variable containing the provider's `whsec_` signing secret.
+        signing_secret_env: String,
+    },
+    /// Verifies callbacks for a Krea integration's exact destination URL.
+    Krea {
+        /// The exact URL supplied with the job, including any query string.
+        webhook_url: String,
+    },
+    /// Verifies Replicate callbacks with the provider's signing secret.
+    Replicate {
+        /// Environment variable containing the provider's `whsec_` signing secret.
+        signing_secret_env: String,
+    },
     /// Verifies callbacks sent by a registered Gemini project for Veo jobs.
     GeminiVideo {
         /// Name of the environment variable that holds this project's webhook signing secret.
@@ -35,6 +50,26 @@ impl WebhookVerifier for WebhookBinding {
     async fn verify(&self, headers: &HeaderMap, raw_body: &[u8]) -> Result<String, RathError> {
         match self {
             Self::Fal => crate::fal::verify_webhook(headers, raw_body).await,
+            Self::WaveSpeed { signing_secret_env } => {
+                crate::providers::queued_media::webhook::verify_standard(
+                    crate::Provider::WaveSpeed,
+                    signing_secret_env,
+                    headers,
+                    raw_body,
+                )
+            }
+            Self::Krea { webhook_url } => {
+                crate::providers::queued_media::webhook::verify_krea(webhook_url, headers, raw_body)
+                    .await
+            }
+            Self::Replicate { signing_secret_env } => {
+                crate::providers::queued_media::webhook::verify_standard(
+                    crate::Provider::Replicate,
+                    signing_secret_env,
+                    headers,
+                    raw_body,
+                )
+            }
             Self::GeminiVideo { signing_secret_env } => {
                 crate::providers::verify_gemini_video_webhook(signing_secret_env, headers, raw_body)
             }

@@ -5,10 +5,21 @@ use serde_json::Value;
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct VideoOptions {
+    pub(crate) translator: crate::registry::translation::Selection<super::VideoRequest>,
     /// Object-shaped native defaults, overridden by request settings and explicit inputs.
     pub provider_config: Option<Value>,
 }
 impl VideoOptions {
+    /// Moves native defaults and the registry-selected mapping into a custom video backend.
+    pub fn into_parts(
+        self,
+    ) -> (
+        Option<Value>,
+        Option<std::sync::Arc<dyn crate::registry::Translator<super::VideoRequest>>>,
+    ) {
+        (self.provider_config, self.translator)
+    }
+
     /// Selects provider and endpoint from a URL without generation.
     /// Invalid URLs/configuration or unsupported providers return an error.
     ///

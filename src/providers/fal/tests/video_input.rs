@@ -4,6 +4,26 @@ use crate::images::ImageData;
 use crate::video::VideoData;
 use serde_json::json;
 
+/// Exercises the same bound mapping, native bypass and envelope as the queue client.
+fn payload(
+    model: &str,
+    defaults: &Option<Value>,
+    request: &VideoRequest,
+) -> Result<Map<String, Value>, RathError> {
+    if let VideoInput::Native { payload } = request.input() {
+        return native(defaults, request, payload, false);
+    }
+    let mut fields = crate::registry::translation::fields(
+        &translate,
+        model,
+        request,
+        defaults.as_ref(),
+        request.provider_config(),
+    )?;
+    bind_lip_sync(request.input(), &mut fields);
+    Ok(fields)
+}
+
 fn image() -> ImageData {
     ImageData::Url {
         url: "https://assets.example/start.png".into(),
@@ -72,6 +92,27 @@ fn maps_start_and_end_frames_with_precedence() {
     assert_eq!(result["cfg_scale"], 0.4);
     assert!(!result.contains_key("image_url") || result["image_url"].is_null());
     assert!(!result.contains_key("video_url"));
+}
+
+/// Typed opening and audio controls keep the native video element and its voice binding.
+#[test]
+fn kling_animation_preserves_the_video_element_voice() {
+    let elements = json!([{"video_url":"https://assets.example/actor.mp4","voice_id":"bound-id"}]);
+    let req = i2v()
+        .with_settings(
+            crate::video::VideoSettings::default()
+                .with_duration_seconds(5)
+                .with_generate_audio(true),
+        )
+        .with_provider_config(json!({"elements":elements}));
+    let result = payload(KLING_I2V, &None, &req).unwrap();
+    assert_eq!(result["elements"], elements);
+    assert_eq!(
+        result["start_image_url"],
+        "https://assets.example/start.png"
+    );
+    assert_eq!(result["generate_audio"], true);
+    assert_eq!(result["duration"], "5");
 }
 
 /// Removing an optional typed end frame also removes a conflicting configured end frame.
@@ -413,7 +454,8 @@ fn wan_duration_preserves_native_choices() {
             37,
         ),
     ] {
-        let wire = payload(WAN_I2V, &Some(native.clone()), &req).unwrap();
+        let wire =
+            crate::registry::translation::fields(&wan, WAN_I2V, &req, Some(&native), None).unwrap();
         assert_eq!(wire["num_frames"], frames);
         for key in [
             "resolution",
@@ -431,6 +473,9 @@ fn wan_duration_preserves_native_choices() {
         json!({"frames_per_second":60}),
         json!({"adjust_fps_for_interpolation":false,"num_interpolated_frames":1}),
     ] {
-        assert!(payload(WAN_I2V, &Some(invalid), &req).is_err());
+        assert!(
+            crate::registry::translation::fields(&wan, WAN_I2V, &req, Some(&invalid), None)
+                .is_err()
+        );
     }
 }

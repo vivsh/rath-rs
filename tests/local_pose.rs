@@ -2,10 +2,12 @@
 
 use image::{ImageFormat, Rgba, RgbaImage, imageops};
 use rath::{
-    RathError,
-    local::{
-        BodyJoint, BodyKeypoint, BodyPose, BodyPoseDetector, DetectBodyPoses, EstimateHeadPose,
-        ExecuteLocal, HeadPose, HeadPoseEstimator, ImageInput, LocalIssue, Rect,
+    ErrorKind, ModelUrl, Provider, RathError,
+    processing::{ExecuteLocal, ImageInput, LocalIssue, Rect},
+    registry::{ProviderFactory, ProviderRegistry},
+    vision::{
+        BodyJoint, BodyKeypoint, BodyPose, BodyPoseDetector, BodyPoseOptions, DetectBodyPoses,
+        EstimateHeadPose, HeadPose, HeadPoseEstimator, HeadPoseOptions,
     },
 };
 use std::{io::Cursor, path::PathBuf};
@@ -68,7 +70,11 @@ async fn mock_pose_requests_are_typed_and_borrow_the_inputs() {
 async fn invalid_model_files_are_diagnostic() {
     let dir = tempfile::tempdir().unwrap();
     let model = dir.path().join("pose.onnx");
-    let Err(error) = HeadPoseEstimator::load(&model).await else {
+    let Err(error) = HeadPoseOptions::default()
+        .with_model_file(&model)
+        .create("onnx:///6drepnet")
+        .await
+    else {
         panic!("missing head weights loaded");
     };
     assert_eq!(error.operation(), Some("load_head_pose_estimator"));
@@ -77,7 +83,11 @@ async fn invalid_model_files_are_diagnostic() {
         LocalIssue::Io(std::io::ErrorKind::NotFound, _)
     ));
     std::fs::write(&model, b"bad graph").unwrap();
-    let Err(error) = BodyPoseDetector::load(&model).await else {
+    let Err(error) = BodyPoseOptions::default()
+        .with_model_file(&model)
+        .create("onnx:///yolox-pose-m")
+        .await
+    else {
         panic!("malformed body weights loaded");
     };
     assert_eq!(error.operation(), Some("load_body_pose_detector"));
@@ -104,7 +114,7 @@ fn as_png(raster: &RgbaImage) -> Vec<u8> {
 #[ignore = "requires separately downloaded pose model and fixture files"]
 async fn real_head_pose_on_photo_and_anime() {
     let dir = fixtures();
-    let head = HeadPoseEstimator::load(&dir.join("sixdrepnet.onnx"))
+    let head = HeadPoseEstimator::load(dir.join("sixdrepnet.onnx"))
         .await
         .unwrap();
     let astronaut = dir.join("astronaut.png");
@@ -163,7 +173,7 @@ async fn real_head_pose_on_photo_and_anime() {
 #[ignore = "requires separately downloaded pose model and fixture files"]
 async fn real_body_pose_on_photo_and_anime() {
     let dir = fixtures();
-    let body = BodyPoseDetector::load(&dir.join("yolox-pose.onnx"))
+    let body = BodyPoseDetector::load(dir.join("yolox-pose.onnx"))
         .await
         .unwrap();
     let skier = dir.join("skier.jpg");
@@ -201,7 +211,9 @@ async fn real_body_pose_on_photo_and_anime() {
 #[ignore = "requires separately downloaded pose model and fixture files"]
 async fn real_body_pose_detects_multiple_people_and_empty_scenes() {
     let dir = fixtures();
-    let body = BodyPoseDetector::load(&dir.join("yolox-pose.onnx"))
+    let body = BodyPoseOptions::default()
+        .with_model_file(dir.join("yolox-pose.onnx"))
+        .create("onnx:///yolox-pose-m")
         .await
         .unwrap();
     let skier = image::open(dir.join("skier.jpg")).unwrap().to_rgba8();
@@ -240,4 +252,172 @@ async fn real_body_pose_detects_multiple_people_and_empty_scenes() {
         error.local_media().unwrap().issue,
         LocalIssue::InvalidRequest
     );
+}
+
+impl ProviderFactory<HeadPoseOptions> for MockPose {
+    type Client = HeadPoseEstimator;
+    async fn create(
+        &self,
+        url: &ModelUrl,
+        options: HeadPoseOptions,
+    ) -> Result<HeadPoseEstimator, RathError> {
+        assert_eq!(url.model(), "studio/head");
+        assert!(options.model_file().is_none());
+        Ok(HeadPoseEstimator::from_backend(Self))
+    }
+}
+
+impl ProviderFactory<BodyPoseOptions> for MockPose {
+    type Client = BodyPoseDetector;
+    async fn create(
+        &self,
+        url: &ModelUrl,
+        options: BodyPoseOptions,
+    ) -> Result<BodyPoseDetector, RathError> {
+        assert_eq!(url.model(), "studio/body");
+        assert_eq!(
+            options.model_file(),
+            Some(std::path::Path::new("body-file"))
+        );
+        Ok(BodyPoseDetector::from_backend(Self))
+    }
+}
+
+/// External pose clients run independently from one shared factory after the registry is gone.
+#[tokio::test]
+async fn shared_pose_factory_preserves_borrowed_requests() {
+    let factory = std::sync::Arc::new(MockPose);
+    let provider = Provider::External("fixture".into());
+    let registry = ProviderRegistry::new()
+        .with_head_pose_factory(provider.clone(), factory.clone())
+        .unwrap()
+        .with_body_pose_factory(provider.clone(), factory)
+        .unwrap();
+    let head = registry
+        .head_pose("fixture:///studio/head", Default::default())
+        .await
+        .unwrap();
+    let body = registry
+        .body_pose(
+            "fixture:///studio/body",
+            BodyPoseOptions::default().with_model_file("body-file"),
+        )
+        .await
+        .unwrap();
+    assert!(registry.with_head_pose_factory(provider, MockPose).is_err());
+    let bounds = Rect::new(12, 20, 60, 72);
+    let bytes = b"face".to_vec();
+    let head = ExecuteLocal::execute(&head, EstimateHeadPose::new(&bytes, &bounds))
+        .await
+        .unwrap();
+    assert_eq!(head.roll_degrees, -7.);
+    let people = body
+        .execute(DetectBodyPoses::new(b"body").with_min_score(0.75))
+        .await
+        .unwrap();
+    assert_eq!(people[0].joint(BodyJoint::LeftWrist).score, 0.94);
+    assert_eq!(bytes, b"face");
+}
+
+/// Pose exports are capability-specific and require explicit files on the built-in ONNX path.
+#[tokio::test]
+async fn pose_validation_precedes_loading() {
+    for (url, kind) in [
+        ("onnx:///6drepnet", ErrorKind::Validation),
+        ("onnx:///yolox-pose-m", ErrorKind::UnsupportedCapability),
+    ] {
+        let error = HeadPoseOptions::default().create(url).await.err().unwrap();
+        assert_eq!(error.kind(), kind);
+    }
+    let error = BodyPoseOptions::default()
+        .with_model_file("")
+        .create("onnx:///yolox-pose-m")
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), ErrorKind::Validation);
+    let error = BodyPoseOptions::default()
+        .with_model_file("missing.onnx")
+        .create("onnx:///6drepnet")
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), ErrorKind::UnsupportedCapability);
+}
+
+/// File and buffer executions through a registry-bound estimator retain the same orientation.
+#[tokio::test]
+#[ignore = "requires separately downloaded pose model and fixture files"]
+async fn real_pose_registry_preserves_file_and_buffer_inputs() {
+    let dir = fixtures();
+    let registry = ProviderRegistry::with_builtins();
+    let head = registry
+        .head_pose(
+            "onnx:///6drepnet",
+            HeadPoseOptions::default().with_model_file(dir.join("sixdrepnet.onnx")),
+        )
+        .await
+        .unwrap();
+    let body = registry
+        .body_pose(
+            "onnx:///yolox-pose-m",
+            BodyPoseOptions::default().with_model_file(dir.join("yolox-pose.onnx")),
+        )
+        .await
+        .unwrap();
+    drop(registry);
+    let portrait = dir.join("anime-portrait.jpg");
+    let encoded = tokio::fs::read(&portrait).await.unwrap();
+    let bounds = Rect::new(150, 300, 510, 600);
+    let pose = head
+        .execute(EstimateHeadPose::new(&portrait, &bounds))
+        .await
+        .unwrap();
+    assert_eq!(
+        pose,
+        head.execute(EstimateHeadPose::new(&encoded, &bounds))
+            .await
+            .unwrap()
+    );
+    for (actual, expected) in [
+        (pose.yaw_degrees, 18.677),
+        (pose.pitch_degrees, -46.816),
+        (pose.roll_degrees, -8.035),
+    ] {
+        assert!((actual - expected).abs() < 0.1, "{pose:?}");
+    }
+    let skier = dir.join("skier.jpg");
+    let bytes = tokio::fs::read(&skier).await.unwrap();
+    let people = body.execute(DetectBodyPoses::new(&bytes)).await.unwrap();
+    assert_eq!(
+        people,
+        body.execute(DetectBodyPoses::new(&skier)).await.unwrap()
+    );
+    assert_eq!(people.len(), 1);
+    assert!(
+        body.execute(DetectBodyPoses::new(&bytes).with_min_score(1.))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// A head model cannot be loaded as a body detector or vice versa.
+#[tokio::test]
+#[ignore = "requires separately downloaded pose models"]
+async fn pose_constructors_reject_swapped_weights() {
+    let dir = fixtures();
+    for error in [
+        HeadPoseEstimator::load(dir.join("yolox-pose.onnx"))
+            .await
+            .err()
+            .unwrap(),
+        BodyPoseDetector::load(dir.join("sixdrepnet.onnx"))
+            .await
+            .err()
+            .unwrap(),
+    ] {
+        assert_eq!(error.kind(), ErrorKind::Validation);
+        assert!(error.local_media().is_some());
+    }
 }

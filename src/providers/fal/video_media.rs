@@ -23,6 +23,14 @@ pub(super) fn url(value: &str) -> Result<reqwest::Url, RathError> {
     Ok(url)
 }
 
+/// Checks a hosted URL or inline metadata without decoding the frame or building a data URI.
+pub(super) fn validate_image(value: &ImageData) -> Result<(), RathError> {
+    match value {
+        ImageData::Url { url: value } => url(value).map(drop),
+        ImageData::Base64 { mime_type, data } => validate_inline(mime_type, data, "image/"),
+    }
+}
+
 pub(super) fn image(value: &ImageData) -> Result<String, RathError> {
     match value {
         ImageData::Url { url: value } => Ok(url(value)?.to_string()),
@@ -45,8 +53,8 @@ pub(super) fn audio(value: &AudioData) -> Result<String, RathError> {
     }
 }
 
-/// Ensures the complete base64 and MIME category are valid before any paid submission.
-fn data_uri(mime: &str, data: &str, prefix: &str) -> Result<String, RathError> {
+/// Checks the MIME category and presence of data without reading the encoded contents.
+fn validate_inline(mime: &str, data: &str, prefix: &str) -> Result<(), RathError> {
     let subtype = mime.strip_prefix(prefix).unwrap_or("");
     if subtype.is_empty()
         || !subtype
@@ -55,11 +63,17 @@ fn data_uri(mime: &str, data: &str, prefix: &str) -> Result<String, RathError> {
     {
         return Err(invalid("incompatible or malformed media MIME type"));
     }
-    let bytes = STANDARD
-        .decode(data)
-        .map_err(|_| invalid("invalid media base64"))?;
-    if bytes.is_empty() {
+    if data.is_empty() {
         return Err(invalid("media must not be empty"));
     }
+    Ok(())
+}
+
+/// Validates the full base64 payload before building a data URI for submission.
+fn data_uri(mime: &str, data: &str, prefix: &str) -> Result<String, RathError> {
+    validate_inline(mime, data, prefix)?;
+    STANDARD
+        .decode(data)
+        .map_err(|_| invalid("invalid media base64"))?;
     Ok(format!("data:{mime};base64,{data}"))
 }

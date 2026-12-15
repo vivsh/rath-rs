@@ -88,10 +88,11 @@ pub trait GenerationMetadata {
     /// Total reported charge. An explicit zero is present and an unreported charge is absent.
     fn provider_cost(&self) -> Option<&ProviderCost>;
 
-    /// Returns the reported cost, or fetches the charge for an identified fal generation.
-    /// A fal lookup uses `FAL_BILLING_KEY` for one Billing Events request in the provider's
-    /// default 24-hour window. No matching event yields `Ok(None)`. Credential, HTTP and
-    /// invalid billing responses return errors. Each lookup leaves this response untouched.
+    /// Returns the reported cost, or fetches the charge for an identified fal or WaveSpeed generation.
+    /// fal uses `FAL_BILLING_KEY` in the provider's default 24-hour window. WaveSpeed uses
+    /// `WAVESPEED_BILLING_KEY` to look up settled billing records by prediction ID.
+    /// No matching charge yields `Ok(None)`. Credential, HTTP, and invalid billing responses
+    /// return errors. Each lookup leaves this response untouched.
     fn fetch_provider_cost(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Option<ProviderCost>, RathError>> + Send + '_>> {
@@ -102,6 +103,11 @@ pub trait GenerationMetadata {
             && let Some(id) = self.provider_request_id()
         {
             return Box::pin(crate::providers::fal::billing::lookup(id));
+        }
+        if self.provider() == Some(&Provider::WaveSpeed)
+            && let Some(id) = self.provider_request_id()
+        {
+            return Box::pin(crate::providers::queued_media::billing::lookup(id));
         }
         Box::pin(std::future::ready(Ok(None)))
     }

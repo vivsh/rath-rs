@@ -13,8 +13,9 @@ struct Backend {
     url: ModelUrl,
     options: LlmOptions,
 }
-impl ProviderFactory for Factory {
-    async fn llm(&self, url: &ModelUrl, options: LlmOptions) -> Result<LlmClient, RathError> {
+impl ProviderFactory<LlmOptions> for Factory {
+    type Client = LlmClient;
+    async fn create(&self, url: &ModelUrl, options: LlmOptions) -> Result<LlmClient, RathError> {
         Ok(LlmClient::from_backend(Backend {
             url: url.clone(),
             options,
@@ -40,7 +41,7 @@ impl LlmBackend for Backend {
 #[tokio::test]
 async fn external_llm_precedence_and_lifetimes() {
     let registry = ProviderRegistry::with_builtins()
-        .register("acme", Factory)
+        .with_llm_factory(rath::Provider::External("acme".into()), Factory)
         .unwrap();
     let client = registry
         .llm(
@@ -110,7 +111,9 @@ async fn media_rejects_llm_url_controls() {
         .err()
         .unwrap();
     assert_eq!(error.kind(), ErrorKind::InvalidUrl);
-    let registry = ProviderRegistry::new().register("acme", Factory).unwrap();
+    let registry = ProviderRegistry::new()
+        .with_llm_factory(rath::Provider::External("acme".into()), Factory)
+        .unwrap();
     assert_eq!(
         registry
             .tts(
@@ -130,7 +133,7 @@ async fn media_rejects_llm_url_controls() {
 async fn fastembed_setup_is_not_native_configuration() {
     assert_eq!(
         ProviderRegistry::new()
-            .register("fastembed", Factory)
+            .with_llm_factory(rath::Provider::External("fastembed".into()), Factory)
             .err()
             .unwrap()
             .kind(),

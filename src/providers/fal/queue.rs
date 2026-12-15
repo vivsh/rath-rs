@@ -5,8 +5,8 @@ use crate::{ErrorKind, JobOperation, JobReceipt, JobStatus, Provider, RathError}
 use serde_json::{Map, Value};
 
 /// Sends one paid POST and classifies missing or unusable acknowledgements.
-pub(super) async fn submit(
-    client: &FalClient,
+pub(super) async fn submit<const CUSTOM: bool>(
+    client: &FalClient<impl ?Sized, CUSTOM>,
     headers: &::http::HeaderMap,
     op: JobOperation,
     payload: Map<String, Value>,
@@ -44,7 +44,11 @@ pub(super) async fn submit(
 }
 
 /// Reads and validates provider acknowledgement before returning a persistable receipt.
-fn receipt(client: &FalClient, op: JobOperation, raw: Value) -> Result<JobReceipt, RathError> {
+fn receipt<const CUSTOM: bool>(
+    client: &FalClient<impl ?Sized, CUSTOM>,
+    op: JobOperation,
+    raw: Value,
+) -> Result<JobReceipt, RathError> {
     let id = raw["request_id"]
         .as_str()
         .ok_or_else(|| RathError::invalid("missing request_id", &raw))?;
@@ -76,7 +80,10 @@ fn receipt(client: &FalClient, op: JobOperation, raw: Value) -> Result<JobReceip
 }
 
 /// Verifies the exact job route before attaching authorization to any request.
-fn validate_routes(client: &FalClient, job: &JobReceipt) -> Result<(), RathError> {
+fn validate_routes<const CUSTOM: bool>(
+    client: &FalClient<impl ?Sized, CUSTOM>,
+    job: &JobReceipt,
+) -> Result<(), RathError> {
     let invalid = |reason| RathError::new(ErrorKind::Validation, reason);
     if job.id.is_empty()
         || !job
@@ -107,7 +114,12 @@ fn validate_routes(client: &FalClient, job: &JobReceipt) -> Result<(), RathError
     Ok(())
 }
 
-fn route(client: &FalClient, id: &str, suffix: &str) -> String {
+/// Derives the exact queue resource from the target model and validated job ID.
+fn route<const CUSTOM: bool>(
+    client: &FalClient<impl ?Sized, CUSTOM>,
+    id: &str,
+    suffix: &str,
+) -> String {
     format!(
         "{}/{}/requests/{id}{suffix}",
         client.queue_base_url.trim_end_matches('/'),
@@ -116,8 +128,8 @@ fn route(client: &FalClient, id: &str, suffix: &str) -> String {
 }
 
 /// Reads one status and, only when complete, the result. The caller owns all further checks.
-pub(super) async fn poll<T>(
-    client: &FalClient,
+pub(super) async fn poll<T, const CUSTOM: bool>(
+    client: &FalClient<impl ?Sized, CUSTOM>,
     headers: &::http::HeaderMap,
     job: &JobReceipt,
     op: &JobOperation,
@@ -205,8 +217,8 @@ fn check_identity(raw: &Value, job: &JobReceipt) -> Result<(), RathError> {
 }
 
 /// Sends a single authenticated read after the queue URL has been validated.
-async fn get(
-    client: &FalClient,
+async fn get<const CUSTOM: bool>(
+    client: &FalClient<impl ?Sized, CUSTOM>,
     url: &str,
     stage: &'static str,
     headers: &::http::HeaderMap,
@@ -226,7 +238,12 @@ async fn get(
     .await
 }
 
-fn failure(client: &FalClient, stage: &'static str, raw: &Value) -> RathError {
+/// Keeps the native error code when the common provider envelope omits one.
+fn failure<const CUSTOM: bool>(
+    client: &FalClient<impl ?Sized, CUSTOM>,
+    stage: &'static str,
+    raw: &Value,
+) -> RathError {
     let mut error = provider_failure(Provider::Fal, stage, raw, &[&client.api_key]);
     if error.provider_code().is_none()
         && let Some(code) = raw["error_type"].as_str()
@@ -237,8 +254,8 @@ fn failure(client: &FalClient, stage: &'static str, raw: &Value) -> RathError {
 }
 
 /// Requires a matching completed-job envelope before promoting an HTTP error to terminal failure.
-fn classify<T>(
-    client: &FalClient,
+fn classify<T, const CUSTOM: bool>(
+    client: &FalClient<impl ?Sized, CUSTOM>,
     stage: &'static str,
     id: &str,
     error: RathError,

@@ -13,7 +13,7 @@ fn job(id: &str) -> JobReceipt {
 use serde_json::json;
 
 /// Uses explicit credentials and isolated queue endpoints for failed-job checks.
-fn client(base: String) -> FalClient {
+fn client<R: ?Sized>(base: String) -> FalClient<R> {
     let mut url = ModelUrl::parse("fal:///fal-ai/video-model").unwrap();
     url.base_url = Some(base);
     url.api_key = Some("SECRET-KEY".into());
@@ -27,7 +27,12 @@ async fn video_wait_preserves_failure_and_never_fetches_failed_result() {
         json!({"status":"COMPLETED", "error":{"code":"bad_video", "message":"unsupported duration SECRET-KEY"}, "request_id":"job-42", "private":"PRIVATE-PROSE"}),
     ] {
         let (base, requests) = serve(vec![reply(body.clone())]);
-        let JobStatus::Failed(error) = client(base).poll(&job("job-42")).await.unwrap() else {
+        let JobStatus::Failed(error) =
+            client::<dyn crate::registry::Translator<crate::video::VideoRequest>>(base)
+                .poll(&job("job-42"))
+                .await
+                .unwrap()
+        else {
             panic!("expected terminal failure")
         };
         assert_eq!(error.kind(), ErrorKind::Provider);
@@ -51,7 +56,12 @@ async fn failed_video_result_keeps_public_shape() {
         reply(json!({"status":"COMPLETED", "response_url":"BASE/result"})),
         reply(json!({"error":"generation failed", "private":"PRIVATE-PROSE"})),
     ]);
-    let JobStatus::Failed(error) = client(base).poll(&job("job")).await.unwrap() else {
+    let JobStatus::Failed(error) =
+        client::<dyn crate::registry::Translator<crate::video::VideoRequest>>(base)
+            .poll(&job("job"))
+            .await
+            .unwrap()
+    else {
         panic!("expected terminal failure")
     };
     assert_eq!(error.message(), "generation failed");
@@ -75,7 +85,7 @@ async fn single_video_poll_distinguishes_check_failure_from_job_failure() {
             "error_type":"startup_timeout","request_id":"job"}),
         ),
     ]);
-    let client = client(base);
+    let client = client::<dyn crate::registry::Translator<crate::video::VideoRequest>>(base);
     let Err(check) = client.poll(&job("job")).await else {
         panic!("expected failed status check");
     };
@@ -102,7 +112,9 @@ async fn single_video_poll_distinguishes_check_failure_from_job_failure() {
 #[tokio::test]
 async fn image_missing_required_output_is_invalid_response() {
     let (base, requests) = serve(vec![reply(json!({"other":"PRIVATE-PROSE"}))]);
-    let error = client(base)
+    let mut backend = client::<crate::registry::translation::ImageMapping>(base);
+    backend.translator = Some(std::sync::Arc::new(image::translate));
+    let error = backend
         .generate_image(&ImageRequest::default())
         .await
         .unwrap_err();
@@ -126,7 +138,10 @@ async fn video_unknown_status_is_not_remote_failure() {
     ] {
         {
             let (base, calls) = serve(vec![reply(body)]);
-            let error = client(base).poll(&job("job")).await.unwrap_err();
+            let error = client::<dyn crate::registry::Translator<crate::video::VideoRequest>>(base)
+                .poll(&job("job"))
+                .await
+                .unwrap_err();
             assert_eq!(error.kind(), ErrorKind::InvalidResponse);
             assert_eq!(error.http_status(), Some(200));
             assert!(

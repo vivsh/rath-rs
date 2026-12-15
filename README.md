@@ -10,11 +10,11 @@ Rath handles provider requests, credentials, response decoding, and job status c
 
 ### Create a client for one model
 
-Add Rath to your project. The Rust crate is imported as `rath`. Projects upgrading from 0.3.6 or earlier should review the queued job lifecycle below.
+Add Rath to your project. The Rust crate is imported as `rath`. When upgrading from 0.3, review the [factory changes](#migrating-factory-registrations), [local module changes](#migrating-local-callers-to-04) and [image job receipts](#wavespeedai-krea-and-replicate). Projects upgrading from 0.3.6 or earlier should also review the [queued job lifecycle](#submit-once-and-resume-a-queued-job).
 
 ```toml
 [dependencies]
-rath = { package = "rath-rs", version = "0.3.13" }
+rath = { package = "rath-rs", version = "0.4.0" }
 ```
 
 Start with the options for the capability you need. Calling `create` binds the model and prepares a reusable client. For remote providers, the first generation happens when you invoke the client.
@@ -39,7 +39,7 @@ async fn describe_scene() -> Result<(), rath::RathError> {
 
 A model URL takes the form `provider:///model`. The scheme selects an adapter and the path identifies the model or endpoint. Keep the full path for nested names such as `fal:///fal-ai/flux/schnell` and `openrouter:///anthropic/claude-sonnet-4.5`. Use `base_url` to specify a custom server, for example `ollama:///qwen3:8b?base_url=http://localhost:11434`.
 
-Set credentials before creating the client. The built-in adapters read `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `FAL_KEY`, or `ELEVENLABS_API_KEY` as appropriate. Ollama can use `OLLAMA_API_KEY` for an authenticated server. Use a query such as `?api_key_env=TEAM_FAL_KEY` to select another environment variable by name.
+Set credentials before creating the client. The built-in adapters read `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `FAL_KEY`, `WAVESPEED_API_KEY`, `KREA_API_KEY`, `REPLICATE_API_TOKEN`, or `ELEVENLABS_API_KEY` as appropriate. Ollama can use `OLLAMA_API_KEY` for an authenticated server. Use a query such as `?api_key_env=TEAM_FAL_KEY` to select another environment variable by name.
 
 ### Read generation metadata
 
@@ -59,6 +59,8 @@ fn print_charge(response: &impl GenerationMetadata) {
 OpenRouter chat, image, and completed video responses expose `usage.cost` in USD when supplied. A reported zero is a valid amount. For streams, read the completed response. For queued jobs, read the successful result. One charge covers all artifacts in that result.
 
 Use `fetch_provider_cost().await` for a charge that may require a lookup. It returns an existing charge immediately. For a completed fal generation with a request ID, it reads `FAL_BILLING_KEY` and makes one request to fal’s Billing Events API. Use a billing-enabled key for the account that generated the output. fal’s default search window is the past 24 hours. An empty result gives `Ok(None)`. Permission and decoding failures give `Err`. Attaching the amount to the response retains it for a later synchronous read. [fal Billing Events](https://fal.ai/docs/platform-apis/v1/models/billing-events)
+
+For WaveSpeedAI, the same method uses `WAVESPEED_BILLING_KEY` to look up the exact prediction and returns the net USD charge, including any refund. A missing or unsettled charge gives `Ok(None)`. Krea and Replicate generation results leave the charge absent. [WaveSpeedAI Billing](https://wavespeed.ai/docs/check-billings)
 
 ```rust
 use rath::{GenerationMetadata, RathError};
@@ -82,8 +84,10 @@ Options hold settings you want to reuse, such as an LLM's output budget. Request
 | --- | --- | --- |
 | [Language models](#language-models) | OpenAI, Anthropic, Gemini, OpenRouter, Ollama | `execute` or `execute_stream` |
 | [Embeddings](#embeddings) | OpenAI, Gemini, Ollama, optional local FastEmbed | `embed` returns vectors |
-| [Images](#images) | Fal, Gemini, OpenRouter | `generate_image` returns images |
-| [Video](#video) | Fal, Gemini Veo, OpenRouter | `submit` returns a receipt |
+| [Images](#images) | Fal, Gemini, OpenRouter, WaveSpeedAI, Krea, Replicate | `submit` returns images or a receipt. `generate_image` waits for images. |
+| [Video](#video) | Fal, Gemini Veo, OpenRouter, WaveSpeedAI, Krea, Replicate | `submit` returns a receipt |
+| [Face detection](#local-face-detection) | Local ONNX with YuNet or AnimeFace | `execute` returns face rectangles and scores |
+| [Head and body pose](#local-head-and-body-pose) | Local ONNX with 6DRepNet or YOLOX-Pose-m | `execute` returns head angles or body keypoints |
 | [Local media](#local-media) | Native Rust still images, FFmpeg and ffprobe for audio/video | `execute(request)` returns a verified file or a typed measurement |
 | [Speech synthesis](#speech-synthesis) | OpenAI, Gemini, ElevenLabs, Fal, OpenRouter | `submit` returns audio or a receipt |
 | [Transcription](#transcription) | OpenAI, Gemini, Fal | `submit` returns text or a receipt |
@@ -117,7 +121,7 @@ Chain the builder to add distinct headers. Duplicate names are rejected case-ins
 
 A queued submission returns a serializable `JobReceipt`. Save it **before the first poll**, together with the model locator and a reference to the account that submitted it. Receipts can contain private provider metadata and, for some voice operations, the original transcript. Keep them in trusted storage.
 
-Sound effects, speech synthesis, transcription, voice design, and voice cloning support providers that finish in the original call. Their return type, `Submission<T>`, makes both outcomes explicit. For speech, `Complete` contains a ready `TtsResponse` and `Queued` contains the receipt. Music and video always return a receipt directly.
+Images, sound effects, speech synthesis, transcription, voice design, and voice cloning support providers that finish in the original call. Their return type, `Submission<T>`, makes both outcomes explicit. For speech, `Complete` contains a ready `TtsResponse` and `Queued` contains the receipt. Music and video always return a receipt directly.
 
 These two functions can run in different processes. The first caller stores a queued receipt using Serde. After a restart, the second caller deserializes it and checks the job once using the same model, queue origin, and account.
 
@@ -199,6 +203,8 @@ async fn fal_job_id(
 
 Look up the saved receipt by binding and verified job ID. Reopen the original model-bound client and poll the receipt. Applications can implement `WebhookVerifier` to register additional providers through the same API.
 
+For WaveSpeedAI and Replicate, use `WebhookBinding::WaveSpeed { signing_secret_env }` and `WebhookBinding::Replicate { signing_secret_env }`. Set the named environment variable to the provider's signing secret. For Krea, register `WebhookBinding::Krea { webhook_url }` with the exact URL supplied in `VideoRequest::with_webhook_url`. Rath verifies Krea signatures against its public keys.
+
 ## Client guide
 
 ### Language models
@@ -264,6 +270,9 @@ The same request works with `fal:///blackforestlabs/flux-3/klein/edit-image`, `f
 | fal Nano Banana 2 and Pro | Supported aspect ratios | Up to 14 on the edit routes | 1–4, PNG/JPEG/WebP |
 | OpenRouter Qwen Image 3 Pro | Exact pixels or supported aspect ratio | Up to 3 | 1–6, PNG |
 | Gemini native Image | Model-supported aspect ratios | Inline PNG/JPEG/WebP on supported models | Single requested output, provider-selected encoding |
+| WaveSpeedAI Z-Image Turbo | Exact canvas, 256–1536 pixels per axis | Text-to-image route | One, PNG/JPEG/WebP |
+| Krea 3 | Supported aspect ratios, with native resolution defaulting to `1K` | Text-to-image route | One, provider-selected encoding |
+| Replicate FLUX.1 Schnell | Supported aspect ratios | Text-to-image route | 1–4, PNG/JPEG/WebP |
 
 For a masked edit, call `ImageRequest::new(prompt).with_masked_edit(source, mask)` on `fal:///openai/gpt-image-2/edit`. Supply a binary mask matching the source dimensions. White marks the region to edit and black marks the region to retain. This route accepts one source for masked editing. Rath passes the supplied images through and leaves their pixel contents and dimensions for the provider to inspect.
 
@@ -307,7 +316,7 @@ Use `client.validate(&request)` to check a candidate model locally. Submission c
 | `ImageToVideo` | Uses the opening image and optional closing image as boundary frames. An opening-only route rejects a closing image. |
 | `ReferenceToVideo` | Uses one ordered list of `VideoReference::Image` and `VideoReference::Video` as visual guidance. OpenRouter Seedance 2.0 and 2.5 accept mixed lists with HTTPS video references. Fal Seedance 2.5 US accepts ordered images or ordered videos and rejects a mixed list. Gemini Veo 3.1 and Fast accept up to three inline images for eight-second clips. |
 | `MotionTransfer` and `LipSync` | Keep the character image and driving video, or source video and speech track, in distinct roles on compatible fal endpoints. |
-| `Native` | Supplies the full native input to fal or OpenRouter. Use native output controls with this variant. |
+| `Native` | Supplies the full native input on supported fal, OpenRouter and WaveSpeed routes. Use native output controls with this variant. |
 
 Canvas and audio support depend on the route. For example, fal Seedance image-to-video takes its aspect ratio from the opening frame. Gemini Veo always generates audio and rejects an explicit request for silent output. An application can register another route that uses an existing contract with `ProviderRegistry::with_compatible_model`. Custom backends opt into portable controls and reference guidance by implementing `VideoBackend::validate`. [fal Seedance schema](https://fal.ai/models/bytedance/seedance-2.5/us/image-to-video/api) · [Gemini Veo parameters](https://ai.google.dev/gemini-api/docs/veo#veo-model-parameters) · [OpenRouter video catalog](https://openrouter.ai/api/v1/videos/models)
 
@@ -320,6 +329,32 @@ OpenRouter results prefer signed links when `raw_metadata.urls` is present and n
 For a typed `VideoEvent`, pass the original headers and body to `VideoClient::parse_webhook`. Gemini Veo uses a separately registered project webhook and a configured signing secret. [Veo examples](examples/gemini_video.rs)
 
 OpenRouter accepts a per-request `.with_webhook_url(url)`. To use its typed parser, set `webhook_signing_secret_env` in the client options' `provider_config` to the environment variable that holds the workspace signing secret. A [named binding](#verify-callbacks-through-a-registry) can authenticate the job ID even when the callback omits the video. [OpenRouter webhooks](https://openrouter.ai/docs/guides/overview/multimodal/video-generation#webhooks)
+
+### WaveSpeedAI, Krea, and Replicate
+
+For restartable image jobs, call `ImageClient::submit` and save the returned `Submission::Queued(receipt)` immediately. Reopen the same provider, model and API base with the original account and call `client.poll(&receipt).await?` once per check. The application owns the account binding. Rath cannot infer it from an API key. Receipts preserve the requested count and encoding. Rath checks the count and any inline MIME types. A URL alone cannot verify the encoding.
+
+```rust
+use rath::{Submission, images::{ImageOptions, ImageRequest}};
+
+let client = ImageOptions::default().create(model_url).await?;
+match client.submit(&ImageRequest::new(prompt)).await? {
+    Submission::Complete(images) => store_images(images).await?,
+    Submission::Queued(receipt) => save_job(account_id, model_url, &receipt).await?,
+}
+```
+
+The storage functions belong to your application. Direct fal, Gemini and OpenRouter image calls return `Complete`. The three providers below return a receipt on acknowledgement. For a single call, `generate_image` handles an immediate result or waits up to two minutes after acknowledgement and includes the job ID on timeout. Existing exhaustive matches on `JobOperation` need an `Image { count, format }` arm. [Executable restart tests](tests/queued_images.rs)
+
+`VideoClient::submit` returns a receipt directly. Keep it for later polls or to correlate a [verified callback](#verify-callbacks-through-a-registry).
+
+| Credential | Image model URL | Image-to-video model URL |
+| --- | --- | --- |
+| `WAVESPEED_API_KEY` | `wavespeed:///wavespeed-ai/z-image/turbo` | `wavespeed:///wavespeed-ai/wan-2.2/image-to-video` |
+| `KREA_API_KEY` | `krea:///image/krea/krea-3` | `krea:///video/minimax/hailuo-02` |
+| `REPLICATE_API_TOKEN` | `replicate:///black-forest-labs/flux-schnell` | `replicate:///minimax/video-01` |
+
+WaveSpeed Wan accepts hosted opening and optional closing frames for 5 or 8 seconds. Krea Hailuo-02 accepts an opening and optional closing frame for 6 or 10 seconds, with 1080p limited to 6 seconds. Replicate Hailuo takes one opening frame for a six-second clip. Use the opening frame to set the aspect ratio and a native `resolution` when supported by the selected route. The three video routes are silent.
 
 ### Speech synthesis
 
@@ -481,6 +516,202 @@ Every capability returns `RathError`. Branch on `error.kind()` for a portable cl
 
 `response_body()` gives explicit access to captured bytes, which may be incomplete or contain private prompts, transcripts, or media URLs. Keep bodies and successful `raw_metadata` in access-controlled diagnostics. Error detail depends on the transport. For example, Gemini's LLM SDK can discard raw bytes and headers before Rath receives the error.
 
+### Choose how to add a model
+
+| What the model needs | API |
+| --- | --- |
+| Existing built-in route | Use `Options::create` or open it through your registry. |
+| Same provider, verified identical request and response contract | Use [`with_compatible_model`](#use-a-compatible-model-endpoint) where supported. |
+| Different input fields, same transport and result format | Register a [translator](#register-model-input-translators) for the URL pattern. |
+| Extra native settings | Use `with_provider_config` where supported. For a complete video payload, `VideoInput::Native` bypasses translation on supported routes. |
+| Different authentication, execution, polling or response decoding | Register a [capability factory](#register-a-provider-factory) and return a client built with `from_backend`. |
+
+Built-in Krea and Replicate image and video clients require exact supported models or version pins. They reject application translators and native video payloads. WaveSpeed supports application translators for these capabilities. All three reject a different target declared with `with_compatible_model` when opening the client. To implement your own protocol, register an appropriate factory first and set `ACCEPTS_TRANSLATORS` only when it handles the selected mapping.
+
+### Register model input translators
+
+Register the URL pattern and the mapping together. Use the same model URLs to open clients as usual. These sample families illustrate the syntax. Choose patterns for endpoints whose inputs and response protocols you have verified.
+
+```rust
+use rath::images::ImageTranslator;
+use rath::registry::ProviderRegistry;
+use rath::video::{VideoClient, VideoOptions, VideoTranslator};
+use rath::RathError;
+
+async fn video(url: &str) -> Result<VideoClient, RathError> {
+    let registry = ProviderRegistry::with_builtins()
+        .with_video_translator(
+            "wavespeed:///**/image-to-video",
+            VideoTranslator::frames("image", "last_image").with_duration("duration"),
+        )?
+        .with_video_translator(
+            "wavespeed:///**/text-to-video",
+            VideoTranslator::generate().with_duration("duration"),
+        )?
+        .with_video_translator("openrouter:///studio/**", VideoTranslator::openrouter())?
+        .with_image_translator(
+            "fal:///studio/**/edit",
+            ImageTranslator::compose("image_urls").with_count("num_images"),
+        )?;
+    registry.video(url, VideoOptions::default()).await
+}
+```
+
+Use an exact path or one `**` segment matching zero or more complete segments. Paths are case-sensitive. Leave credentials and query parameters out of registration. They belong on the client URL. A whole-provider pattern such as `fal:///**` covers every model in the registered capability.
+
+Two ordinary rules for the same provider and capability must be disjoint. For example, `fal:///studio/**` and `fal:///**/frames` overlap at `fal:///studio/frames`. Registration reports both rules and the conflicting path. For an exception, use a guard.
+
+```rust
+use rath::registry::ProviderRegistry;
+use rath::video::VideoTranslator;
+use rath::RathError;
+
+fn providers() -> Result<ProviderRegistry, RathError> {
+    ProviderRegistry::with_builtins()
+        .with_video_translator_if(
+            "fal:///studio/**",
+            |id| id != "studio/special",
+            VideoTranslator::animate("image_url"),
+        )?
+        .with_video_translator(
+            "fal:///studio/special",
+            VideoTranslator::frames("opening", "closing"),
+        )
+}
+```
+
+Only a matching pattern applies translator path validation, which runs before any guard. Unrelated registrations leave external locators such as `studio:///org/model%2Bv2` unchanged. Two matching rules, or an application match combined with a compatibility declaration, fail at client construction. One match takes precedence over the built-in mapping. Zero matches preserve built-in behavior. The client retains only the selection and can outlive the registry. Standalone `Options::create` uses its own default registry.
+
+| Registration (also available with the `_if` suffix) | Built-in transports |
+| --- | --- |
+| `with_image_translator`, `with_video_translator` | fal, OpenRouter, WaveSpeed |
+| `with_tts_translator`, `with_sound_translator` | fal, OpenRouter |
+| `with_stt_translator`, `with_music_translator` | fal |
+
+Use `VideoTranslator::animate` for one opening frame. Flat presets accept whole seconds, aspect ratio and generated audio only when enabled. The OpenRouter preset encodes nested frames and references. Image presets accept text alone (`generate`), one image (`edit`), or an ordered list (`compose`). The presets require all actual references. A custom image mapper can match `ImagePlan::Pending` to validate a prospective reference count, and `ImagePlan::Complete` to encode real media. Pending plans never submit a request.
+
+For special controls, pass a deterministic synchronous closure or implement `Translator<R>`. Validation and submission can both run the mapping. Reject unsupported roles and settings explicitly.
+
+```rust
+use rath::registry::{InputFields, ProviderRegistry, Translator};
+use rath::video::{VideoRequest, VideoTranslator};
+use rath::{ErrorKind, RathError};
+use serde_json::json;
+
+fn checked_video() -> Result<ProviderRegistry, RathError> {
+    ProviderRegistry::with_builtins().with_video_translator(
+        "fal:///studio/**/animate",
+        |model: &str, request: &VideoRequest, fields: &mut InputFields| {
+            if fields.get_native("tier") == Some(&json!("preview"))
+                && request.settings().duration_seconds().is_some_and(|s| s > 5)
+            {
+                return Err(RathError::new(ErrorKind::Validation, "preview limit is five seconds"));
+            }
+            VideoTranslator::animate("opening")
+                .with_duration("seconds")
+                .translate(model, request, fields)
+        },
+    )
+}
+```
+
+`InputFields` merges native client defaults and request overrides. Read effective controls with `get_native`. Use `take_native` only for deliberate replacement. `insert` rejects conflicting names. Rath checks transport fields before dispatch and supplies credentials and callbacks. A mapping error stops submission. `VideoInput::Native` bypasses translation. The provider still owns response decoding and job protocols. Reopen the original binding for saved jobs. Translated speech voices use the target `provider/model` scope.
+
+### Register a provider factory
+
+Implement `rath::registry::ProviderFactory<O>` for the capability's options type. The associated `Client` must match that capability. A factory can implement several pairs, and each pair is registered independently.
+
+- `ProviderRegistry::new()` starts empty. Only explicitly registered pairs are enabled.
+- `ProviderRegistry::with_builtins()` supplies Rath's defaults. An explicit factory replaces one provider and capability pair, even if Rath has no default for that pair.
+- A duplicate binding fails. A rejected request never retries through a different factory. Standalone `Options::create` continues to use Rath's defaults.
+
+| Register with | Options | Client |
+| --- | --- | --- |
+| `with_llm_factory` | `LlmOptions` | `LlmClient` |
+| `with_embeddings_factory` | `EmbeddingOptions` | `EmbeddingClient` |
+| `with_image_factory` | `ImageOptions` | `ImageClient` |
+| `with_video_factory` | `VideoOptions` | `VideoClient` |
+| `with_tts_factory` | `TtsOptions` | `TtsClient` |
+| `with_stt_factory` | `SttOptions` | `SttClient` |
+| `with_sound_factory` | `SoundOptions` | `SoundClient` |
+| `with_music_factory` | `MusicOptions` | `MusicClient` |
+| `with_voice_design_factory` | `VoiceDesignOptions` | `VoiceDesignClient` |
+| `with_voice_clone_factory` | `VoiceCloneOptions` | `VoiceCloneClient` |
+| `with_face_detection_factory` | `FaceDetectionOptions` | `FaceDetector` |
+| `with_head_pose_factory` | `HeadPoseOptions` | `HeadPoseEstimator` |
+| `with_body_pose_factory` | `BodyPoseOptions` | `BodyPoseDetector` |
+
+The last three pairs require the corresponding [vision features](#local-vision). A custom factory can inspect the optional path with `options.model_file()` and return a client built with `from_backend`.
+
+A decorator can change options before forwarding to `BuiltinProviderFactory.create`. This calls Rath's constructor directly, so the decorator never re-enters its own registration. URL controls still take precedence. For example, this registry supplies a seed for fal video when the caller omits native defaults.
+
+```rust
+use rath::registry::{BuiltinProviderFactory, ProviderRegistry, ProviderFactory};
+use rath::video::{VideoClient, VideoOptions};
+use rath::{ModelUrl, Provider, RathError};
+
+struct Forward;
+
+impl ProviderFactory<VideoOptions> for Forward {
+    type Client = VideoClient;
+    const ACCEPTS_TRANSLATORS: bool = true;
+
+    async fn create(&self, url: &ModelUrl, options: VideoOptions)
+        -> Result<VideoClient, RathError>
+    {
+        let mut options = options;
+        if options.provider_config.is_none() {
+            options = options.with_provider_config(serde_json::json!({"seed": 42}));
+        }
+        BuiltinProviderFactory.create(url, options).await
+    }
+}
+
+fn registry() -> Result<ProviderRegistry, RathError> {
+    ProviderRegistry::with_builtins().with_video_factory(Provider::Fal, Forward)
+}
+```
+
+Set `ACCEPTS_TRANSLATORS` only if the factory forwards or consumes the selected application mapper. Image, video, TTS, STT, sound and music options expose `into_parts()` for custom backends. It returns native defaults and the optional mapper. For an external scheme, bind its factory before adding URL patterns. See the [LLM decorator example](examples/factory_decorator.rs) for a factory that only changes the diagnostic name.
+
+### Migrating factory registrations
+
+Rath 0.4 changes how applications register factories. Applications that only use `Options::create`, `ProviderRegistry::with_builtins()` and typed client methods can keep those calls.
+
+| Previous API | Replacement |
+| --- | --- |
+| One `impl ProviderFactory` with several methods | One `impl ProviderFactory<Options>` per supported capability, each with `type Client` and `create` |
+| `registry.register("studio", factory)` | Bind each supported capability with `Provider::External("studio".into())`. Share a factory with `Arc` when needed. |
+| `ProviderRegistry::with_builtin_factory(factory)` | Start empty and bind each supported capability across `Provider::builtins()`. This keeps omitted capabilities disabled. |
+| Pilot `registry::capability::ProviderFactory` | Import `registry::ProviderFactory` directly. |
+| Calling `BuiltinProviderFactory.llm(...)` or another named constructor | Call `BuiltinProviderFactory.create(url, options).await` with typed options. |
+| Passing a provider to `with_*_translator` | Pass a [URL pattern](#register-model-input-translators) such as `"wavespeed:///studio/**"`. |
+| `Translator::supports` or `preset.when(predicate)` | Narrow the pattern or supply the predicate to `with_*_translator_if`. |
+| Returning a JSON map from `translate` | Write through the supplied `&mut InputFields` and return `Result<(), RathError>`. |
+| Mapping `ImageRequest` directly | Implement `Translator<ImagePlan<'_>>`. Handle pending references or call `plan.complete()?` to require every input. |
+
+Existing saved jobs keep their operation and model identity. Restore the original account, endpoint and registry bindings. If workers share a queue during an upgrade, route new `JobOperation::Image` receipts only to workers running 0.4 or later. Older workers cannot decode that variant.
+
+For example, a test can intercept LLM construction on every built-in scheme, including aliases such as `claude` through `Provider::Anthropic`. No other capabilities are enabled.
+
+```rust
+use rath::{Provider, RathError};
+use rath::llm::{LlmClient, LlmOptions};
+use rath::registry::{ProviderFactory, ProviderRegistry};
+use std::sync::Arc;
+
+fn isolated(
+    factory: impl ProviderFactory<LlmOptions, Client = LlmClient> + 'static,
+) -> Result<ProviderRegistry, RathError> {
+    let shared = Arc::new(factory);
+    let mut registry = ProviderRegistry::new();
+    for provider in Provider::builtins() {
+        registry = registry.with_llm_factory(provider, shared.clone())?;
+    }
+    Ok(registry)
+}
+```
+
 ### Use a compatible model endpoint
 
 Use `with_compatible_model` when a new endpoint follows a model contract that Rath already supports for the same provider. Pass bare locators for both models, then open the target through the registry's normal client method.
@@ -530,20 +761,23 @@ A custom HTTP backend can implement its trait’s `*_with_headers` operations to
 
 ### Register a provider
 
-Use a `ProviderFactory` when the application should select your backend by model URL. Implement the factory methods for the capabilities you support. Register the factory once, then use the registry to construct clients.
+To select a custom backend by URL, register its [typed factory](#register-a-provider-factory). For example, this application adds a speech endpoint without changing built-in providers.
 
 ```rust
-use rath::RathError;
+use rath::{Provider, RathError};
 use rath::audio::tts::{TtsClient, TtsOptions};
 use rath::registry::{ProviderFactory, ProviderRegistry};
 
-async fn studio_speech(factory: impl ProviderFactory + 'static) -> Result<TtsClient, RathError> {
-    let providers = ProviderRegistry::with_builtins().register("studio", factory)?;
+async fn studio_speech(
+    factory: impl ProviderFactory<TtsOptions, Client = TtsClient> + 'static,
+) -> Result<TtsClient, RathError> {
+    let providers = ProviderRegistry::with_builtins()
+        .with_tts_factory(Provider::External("studio".into()), factory)?;
     providers.tts("studio:///narrator", TtsOptions::default()).await
 }
 ```
 
-`ProviderRegistry::new()` starts with external registrations only. `with_builtins()` includes Rath's adapters. Use `with_builtin_factory` to customize how built-in clients are constructed. A decorator forwards the capabilities it wants to retain to `BuiltinProviderFactory`. The registry belongs to the application, and each constructed client can outlive it. [Factory decorator example](examples/factory_decorator.rs)
+The registry belongs to the application. Constructed clients own their dependencies and can outlive it.
 
 Rath is available under the [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE) license.
 
@@ -554,11 +788,15 @@ Enable `downloads` for explicit setup of the supported models and executables. P
 ```rust
 use rath::{
     downloads::{self, Package},
-    local::{FaceDetector, MediaProcessorOptions},
+    vision::FaceDetectionOptions,
+    processing::MediaProcessorOptions,
 };
 
 let weights = downloads::install(Package::YuNet, &data_dir).await?;
-let detector = FaceDetector::human(&weights.join("yunet.onnx")).await?;
+let detector = FaceDetectionOptions::default()
+    .with_model_file(weights.join("yunet.onnx"))
+    .create("onnx:///yunet")
+    .await?;
 
 let tools = downloads::install(Package::Ffmpeg, &data_dir).await?;
 let media = MediaProcessorOptions::default()
@@ -567,7 +805,7 @@ let media = MediaProcessorOptions::default()
     .await?;
 ```
 
-`Package::AnimeFace` installs `anime-face.onnx` for `FaceDetector::anime`. `Package::SixDRepNet` and `Package::YoloxPose` install the [head and body pose models](#local-head-and-body-pose). The `downloads` feature can provision these files on its own. Enable `local-face-detection`, `local-pose`, or `local-media` to use the corresponding processor. FFmpeg packages are available for [Apple Silicon macOS](https://github.com/shaka-project/static-ffmpeg-binaries/releases/tag/n8.1.2-2) and [GNU/Linux x86-64](https://github.com/jellyfin/jellyfin-ffmpeg/releases/tag/v8.1.3-2).
+`Package::AnimeFace` installs `anime-face.onnx` for `onnx:///animeface`. `Package::SixDRepNet` and `Package::YoloxPose` install the [head and body pose models](#local-head-and-body-pose). The `downloads` feature can provision these files on its own. Enable `local-face-detection`, `local-pose`, or `local-media` to use the corresponding processor. FFmpeg packages are available for [Apple Silicon macOS](https://github.com/shaka-project/static-ffmpeg-binaries/releases/tag/n8.1.2-2) and [GNU/Linux x86-64](https://github.com/jellyfin/jellyfin-ffmpeg/releases/tag/v8.1.3-2).
 
 To run the live download regression tests:
 
@@ -577,10 +815,10 @@ cargo test --features downloads --test downloads -- --ignored
 
 ## Local media
 
-Enable the `local-media` Cargo feature. Use `ImageProcessor::new()` for still images. It reads PNG, JPEG and WebP from files or encoded byte buffers and accepts either kind of destination. Text and image overlays work on stills and video. Use an image overlay for a watermark. Image processing works with an empty PATH.
+Enable the `local-media` Cargo feature and import the processors from `rath::processing`. Use `ImageProcessor::new()` for still images. It reads PNG, JPEG and WebP from files or encoded byte buffers and accepts either kind of destination. Text and image overlays work on stills and video. Use an image overlay for a watermark. Image processing works with an empty PATH.
 
 ```rust
-use rath::{RathError, images::Canvas, local::{
+use rath::{RathError, images::Canvas, processing::{
     Anchor, Framing, ImageEncoding, ImageProcessor, Overlay, RenderImage, Size,
 }};
 
@@ -612,7 +850,7 @@ Use `.flip_horizontal()`, `.flip_vertical()`, `.shear_degrees(horizontal, vertic
 To save a full-size image, pass a destination path to `RenderImage::new`. To save a thumbnail, pass the same kind of path to `ImageThumbnail::new` or `VideoThumbnail::new`. Thumbnail bounds preserve the complete picture and its aspect ratio. A smaller source keeps its size. PNG is the default regardless of the filename. Select the encoder explicitly for JPEG or WebP.
 
 ```rust
-use rath::local::{ImageEncoding, ImageProcessor, ImageThumbnail, RenderImage, VideoThumbnail};
+use rath::processing::{ImageEncoding, ImageProcessor, ImageThumbnail, RenderImage, VideoThumbnail};
 use std::time::Duration;
 
 let images = ImageProcessor::new();
@@ -633,7 +871,7 @@ A video thumbnail defaults to the first displayed picture. An explicit timestamp
 Use `RenderStillClip` to hold a still or move between two `Rect` values. The frame count includes both endpoints. The output defaults to 24 fps and uses an exact even canvas. Supply two in-bounds crops matching that canvas's aspect ratio for a pan or zoom. The same overlay methods place layers on the finished moving picture.
 
 ```rust
-use rath::{images::Canvas, local::{AssembleVideo, Effect, Rect, RenderStillClip, Transition}};
+use rath::{images::Canvas, processing::{AssembleVideo, Effect, Rect, RenderStillClip, Transition}};
 
 media.execute(
     RenderStillClip::new(&photo, &opening, 96)
@@ -654,10 +892,10 @@ media.execute(
 
 The dissolve follows clip zero and overlaps 12 output frames. Two 96-frame clips therefore produce 180 frames. Fades apply to the final picture after overlays and preserve its frame count. A replacement soundtrack uses the edited output timeline.
 
-For audio, video and last-frame extraction, construct a `MediaProcessor` at startup. Its options check FFmpeg and ffprobe on PATH by default and accept explicit paths with `.with_tools(...)`. The original `LocalMediaOptions` and `MediaClient` names remain available.
+For audio, video and last-frame extraction, construct a `MediaProcessor` at startup. Its options check FFmpeg and ffprobe on PATH by default and accept explicit paths with `.with_tools(...)`.
 
 ```rust
-use rath::{RathError, local::{ExtractLastFrame, MediaProcessorOptions}};
+use rath::{RathError, processing::{ExtractLastFrame, MediaProcessorOptions}};
 use std::path::Path;
 
 async fn continuity_image(clip: &Path, png: &Path) -> Result<(), RathError> {
@@ -673,7 +911,7 @@ Extraction decodes the primary picture through EOF and writes its final frame as
 To finish a landscape clip that may have 704 or 720 lines, supply the accepted source sizes and the output canvas. This example centers the original picture on black, drops audio and verifies that the result contains exactly 24 frames.
 
 ```rust
-use rath::{images::Canvas, local::TrimVideoFrames};
+use rath::{images::Canvas, processing::TrimVideoFrames};
 
 let canvas = Canvas::exact(1280, 720);
 let accepted = [Canvas::exact(1280, 704), canvas];
@@ -685,6 +923,23 @@ client.execute(
 ```
 
 Use [package downloads](#package-downloads) to provision FFmpeg explicitly, then pass the returned executable paths to `.with_tools(...)`.
+
+## Local vision
+
+Enable `local-face-detection`, `local-pose`, or both. For a known file, use the direct constructors below. For configurable model selection, pass the file to `with_model_file` and select a model URL. Both paths use the same ONNX loader. It validates the graph and tensor shapes. Use [package downloads](#package-downloads) to verify the exact weights by checksum. The ONNX backend never downloads weights or invokes FFmpeg. An unknown export, missing file or incompatible graph fails at construction. ONNX URLs reject query parameters and model compatibility aliases. Registry construction alone loads no models.
+
+Use `Options::create` for built-ins or the corresponding registry method (`face_detection`, `head_pose`, `body_pose`) to include application factories. Reuse each client across requests. To mock one, implement `rath::processing::ExecuteLocal` for the borrowed request and pass the implementation to the client's `from_backend`. See the [face](tests/local_face_detection.rs) and [pose](tests/local_pose.rs) examples.
+
+### Migrating local callers to 0.4
+
+| Previous API | Replacement |
+| --- | --- |
+| `rath::local` | `rath::vision` for face and pose APIs, `rath::processing` for processors, `ImageInput`, `Rect`, diagnostics and execution traits |
+| `MediaClient`, `LocalMediaOptions`, `CropRect` | `MediaProcessor`, `MediaProcessorOptions`, `Rect` |
+| `FaceDetector::human`, `FaceDetector::anime` | Keep the calls under `rath::vision`. Model URLs are `onnx:///yunet` and `onnx:///animeface`. |
+| `HeadPoseEstimator::load`, `BodyPoseDetector::load` | Keep the calls under `rath::vision`. Model URLs are `onnx:///6drepnet` and `onnx:///yolox-pose-m`. |
+
+The `onnx` scheme is reserved in every build. Applications that used that external name must choose a new scheme and migrate any stored bindings before upgrading. Existing image inputs, source rectangles, request builders and `execute` calls keep the same behavior.
 
 ### Local face detection
 
@@ -698,16 +953,16 @@ Enable the `local-face-detection` feature. Use [package downloads](#package-down
 Load the selected model once and reuse it. The detector reads local weights and runs on the CPU offline, including on systems without FFmpeg.
 
 ```rust
-use rath::local::{DetectFaces, FaceDetector};
+use rath::vision::{DetectFaces, FaceDetector};
 
-let human = FaceDetector::human(&model_dir.join("yunet.onnx")).await?;
-let anime = FaceDetector::anime(&model_dir.join("anime-face.onnx")).await?;
+let human = FaceDetector::human(model_dir.join("yunet.onnx")).await?;
+let anime = FaceDetector::anime(model_dir.join("anime-face.onnx")).await?;
 
 let faces = human.execute(DetectFaces::new(&photo)).await?;
 let drawn_faces = anime.execute(DetectFaces::new(&encoded_illustration)).await?;
 ```
 
-Inputs are paths or encoded PNG, JPEG, and WebP bytes. Each detection contains a confidence score and a clipped `Rect` in the original encoded raster. Reuse that rectangle for a still crop or a pan/zoom endpoint. `CropRect` is an alias for `Rect`. Results appear highest confidence first. An empty list is a successful scan with zero detections. Use `.with_min_score(...)` to override the detector's default confidence threshold.
+Inputs are paths or encoded PNG, JPEG, and WebP bytes. Each detection contains a confidence score and a clipped `Rect` in the original encoded raster. Reuse that rectangle for a still crop or a pan/zoom endpoint. Results appear highest confidence first. An empty list is a successful scan with zero detections. Use `.with_min_score(...)` to override the detector's default confidence threshold.
 
 To run the real-model tests, place both model files and the [NASA astronaut fixture](https://raw.githubusercontent.com/scikit-image/scikit-image/v0.25.2/skimage/data/astronaut.png) as `astronaut.png` and the [CC0 anime portrait](https://commons.wikimedia.org/wiki/File:Anime_girl_portrait.jpg) as `anime-portrait.jpg` in one directory.
 
@@ -722,13 +977,13 @@ Enable `local-pose` and provision the weights with `downloads`. Each estimator c
 ```rust
 use rath::{
     downloads::{self, Package},
-    local::{BodyJoint, BodyPoseDetector, DetectBodyPoses, EstimateHeadPose, HeadPoseEstimator},
+    vision::{BodyJoint, BodyPoseDetector, DetectBodyPoses, EstimateHeadPose, HeadPoseEstimator},
 };
 
 let head_dir = downloads::install(Package::SixDRepNet, &data_dir).await?;
 let body_dir = downloads::install(Package::YoloxPose, &data_dir).await?;
-let head = HeadPoseEstimator::load(&head_dir.join("sixdrepnet.onnx")).await?;
-let body = BodyPoseDetector::load(&body_dir.join("yolox-pose.onnx")).await?;
+let head = HeadPoseEstimator::load(head_dir.join("sixdrepnet.onnx")).await?;
+let body = BodyPoseDetector::load(body_dir.join("yolox-pose.onnx")).await?;
 
 // Use a face detector's bounds or supply your own face rectangle.
 let orientation = head.execute(EstimateHeadPose::new(&photo, &face.bounds)).await?;

@@ -11,8 +11,9 @@ struct SpeechClient {
     url: ModelUrl,
 }
 
-impl ProviderFactory for SpeechProvider {
-    async fn tts(&self, url: &ModelUrl, _options: TtsOptions) -> Result<TtsClient, RathError> {
+impl ProviderFactory<TtsOptions> for SpeechProvider {
+    type Client = TtsClient;
+    async fn create(&self, url: &ModelUrl, _options: TtsOptions) -> Result<TtsClient, RathError> {
         Ok(TtsClient::from_backend(SpeechClient {
             http: reqwest::Client::new(),
             url: url.clone(),
@@ -74,7 +75,7 @@ fn decode(status: u16, body: &[u8], secrets: &[&str]) -> Result<TtsResponse, Rat
 async fn external_tts_executes_after_registry_is_dropped() {
     let (base, requests) = serve(200, r#"{"audio":"synthetic"}"#);
     let registry = ProviderRegistry::new()
-        .register("acme", SpeechProvider)
+        .with_tts_factory(rath::Provider::External("acme".into()), SpeechProvider)
         .unwrap();
     let client = registry
         .tts(
@@ -105,7 +106,7 @@ async fn external_tts_preserves_failures() {
     ] {
         let (base, requests) = serve(status, body);
         let registry = ProviderRegistry::new()
-            .register("acme", SpeechProvider)
+            .with_tts_factory(rath::Provider::External("acme".into()), SpeechProvider)
             .unwrap();
         let client = registry
             .tts(
@@ -136,11 +137,7 @@ async fn external_tts_preserves_failures() {
 /// A provider with no overridden constructors reports the unsupported capability and its identity.
 #[tokio::test]
 async fn unsupported_constructor_is_informative() {
-    struct Unsupported;
-    impl ProviderFactory for Unsupported {}
-    let registry = ProviderRegistry::default()
-        .register("acme", Unsupported)
-        .unwrap();
+    let registry = ProviderRegistry::default();
     let error = registry
         .tts("acme:///speech", TtsOptions::default())
         .await
@@ -160,7 +157,7 @@ async fn external_tts_requires_portable_settings_support() {
     use rath::audio::tts::TtsSettings;
     let (base, requests) = serve(200, "{}");
     let client = ProviderRegistry::new()
-        .register("acme", SpeechProvider)
+        .with_tts_factory(rath::Provider::External("acme".into()), SpeechProvider)
         .unwrap()
         .tts(
             &format!("acme:///speech?base_url={base}"),

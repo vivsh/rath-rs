@@ -11,7 +11,7 @@ use std::{
 };
 
 /// Translate native codec and filesystem errors with the failing source or watermark index.
-pub(super) fn failure(
+pub(crate) fn failure(
     op: &'static str,
     stage: LocalStage,
     index: Option<usize>,
@@ -277,7 +277,7 @@ fn read(
 }
 
 /// Blocking workers own their inputs through completion, including when the caller drops the future.
-pub(super) async fn decode(
+pub(crate) async fn decode(
     op: &'static str,
     stage: LocalStage,
     index: usize,

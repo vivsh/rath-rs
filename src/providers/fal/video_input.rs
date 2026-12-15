@@ -12,7 +12,7 @@ pub(super) const KLING_MOTION: &str = "fal-ai/kling-video/v3/pro/motion-control"
 pub(super) const LIP_SYNC: &str = "fal-ai/sync-lipsync/v2";
 pub(super) const WAN_T2V: &str = "fal-ai/wan/v2.2-a14b/text-to-video";
 
-const WAN_I2V: &str = "fal-ai/wan/v2.2-5b/image-to-video";
+pub(super) const WAN_I2V: &str = "fal-ai/wan/v2.2-5b/image-to-video";
 const VEO_START: &str = "fal-ai/veo3.1/fast/image-to-video";
 const VEO_FRAMES: &str = "fal-ai/veo3.1/fast/first-last-frame-to-video";
 const H3: &str = "minimax/h3-max-turbo/image-to-video";
@@ -66,67 +66,91 @@ pub(super) fn validate_config(config: &Option<Value>) -> Result<(), RathError> {
     Ok(())
 }
 
-/// Merges operation-local settings, with explicit native or typed inputs taking precedence.
-pub(super) fn payload(
-    model: &str,
+/// Encodes Wan image-to-video inputs. The typed frame replaces every previous media alias.
+pub(super) fn wan(
+    _: &str,
+    request: &VideoRequest,
+    fields: &mut crate::registry::InputFields,
+) -> Result<(), RathError> {
+    validate_operation(WAN_I2V, request, fields.native())?;
+    settings::wan(request.settings(), fields)?;
+    for key in TYPED_MEDIA {
+        fields.take_native(key);
+    }
+    let VideoInput::ImageToVideo { start_image, .. } = request.input() else {
+        return Err(unsupported("Wan requires an opening frame"));
+    };
+    if fields.validation_only() {
+        return video_media::validate_image(start_image);
+    }
+    fields.insert("prompt", Value::String(request.prompt().to_owned()))?;
+    fields.insert("image_url", Value::String(video_media::image(start_image)?))
+}
+
+const TYPED_MEDIA: [&str; 5] = [
+    "prompt",
+    "image_url",
+    "start_image_url",
+    "end_image_url",
+    "video_url",
+];
+
+/// Preserves native precedence without invoking the selected typed mapper.
+pub(super) fn native(
     defaults: &Option<Value>,
     request: &VideoRequest,
+    payload: &Value,
+    validation_only: bool,
 ) -> Result<Map<String, Value>, RathError> {
     validate_config(defaults)?;
     validate_config(&request.provider_config)?;
-    let mut payload = merged_config(defaults, &request.provider_config);
-    if let VideoInput::Native { payload: native } = &request.input {
-        if !request.prompt.is_empty() {
-            return Err(invalid("Native input requires an empty top-level prompt"));
-        }
-        let native = native
-            .as_object()
-            .ok_or_else(|| invalid("Native payload must be an object"))?;
-        payload.extend(native.clone());
-        return Ok(payload);
+    let Some(native) = payload.as_object().filter(|_| request.prompt.is_empty()) else {
+        return Err(invalid(
+            "Native requires an object and an empty top-level prompt",
+        ));
+    };
+    if validation_only {
+        return Ok(Map::new());
     }
-    validate_operation(model, request, &payload)?;
+    let mut fields = merged_config(defaults, &request.provider_config);
+    fields.extend(native.clone());
+    Ok(fields)
+}
+
+/// Validates the selected fal contract before writing any typed media.
+pub(super) fn translate(
+    model: &str,
+    request: &VideoRequest,
+    fields: &mut crate::registry::InputFields,
+) -> Result<(), RathError> {
+    validate_operation(model, request, fields.native())?;
+    let mut payload = fields.take_inputs();
     settings::apply(model, request.settings(), &mut payload)?;
-    for key in [
-        "prompt",
-        "image_url",
-        "start_image_url",
-        "end_image_url",
-        "video_url",
-    ] {
+    for key in TYPED_MEDIA {
         payload.remove(key);
     }
     if model == VEO_FRAMES {
         payload.remove("first_frame_url");
         payload.remove("last_frame_url");
     }
-    if !request.prompt.trim().is_empty() {
-        payload.insert("prompt".into(), Value::String(request.prompt.clone()));
+    if !fields.validation_only() {
+        if !request.prompt.trim().is_empty() {
+            payload.insert("prompt".into(), Value::String(request.prompt.clone()));
+        }
+        apply_media(model, &mut payload, &request.input)?;
     }
-    apply_media(model, &mut payload, &request.input)?;
-    Ok(payload)
+    fields.extend(payload)
 }
 
-/// Preflights semantic roles and portable controls without copying or encoding media assets.
-pub(super) fn validate(
-    model: &str,
-    defaults: &Option<Value>,
-    request: &VideoRequest,
-) -> Result<(), RathError> {
-    validate_config(defaults)?;
-    validate_config(&request.provider_config)?;
-    if let VideoInput::Native { payload } = &request.input {
-        return if request.prompt.is_empty() && payload.is_object() {
-            Ok(())
-        } else {
-            Err(invalid(
-                "Native requires an object and an empty top-level prompt",
-            ))
+/// The lip-sync algorithm selector is a fal-owned model field, reserved for all other mappings.
+pub(super) fn bind_lip_sync(input: &VideoInput, payload: &mut Map<String, Value>) {
+    if let VideoInput::LipSync { model, .. } = input {
+        let name = match model {
+            LipSyncModel::Standard => "lipsync-2",
+            LipSyncModel::Pro => "lipsync-2-pro",
         };
+        payload.insert("model".into(), Value::String(name.into()));
     }
-    let mut controls = merged_config(defaults, &request.provider_config);
-    validate_operation(model, request, &controls)?;
-    settings::apply(model, request.settings(), &mut controls)
 }
 
 /// Rejects unsupported operations and semantic conflicts before any network request.
@@ -221,13 +245,13 @@ fn apply_media(
                 VEO_FRAMES => ("first_frame_url", "last_frame_url"),
                 _ => ("image_url", "end_image_url"),
             };
-            payload.insert(
-                start_key.into(),
-                Value::String(video_media::image(start_image)?),
-            );
-            if let Some(image) = end_image {
-                payload.insert(end_key.into(), Value::String(video_media::image(image)?));
-            }
+            crate::video::translator::write_frames(
+                payload,
+                (Some(start_key), Some(end_key)),
+                start_image,
+                end_image.as_ref(),
+                video_media::image,
+            )?;
         }
         VideoInput::ReferenceToVideo { references } => {
             let mut urls = Vec::with_capacity(references.len());
@@ -261,10 +285,10 @@ fn apply_media(
         VideoInput::LipSync {
             video,
             audio,
-            model,
             sync_mode,
+            ..
         } => {
-            apply_lip_sync(payload, video, audio, model, sync_mode)?;
+            apply_lip_sync(payload, video, audio, sync_mode)?;
         }
         _ => {}
     }
@@ -276,7 +300,6 @@ fn apply_lip_sync(
     payload: &mut Map<String, Value>,
     video: &crate::video::VideoData,
     audio: &crate::audio::generation::AudioData,
-    model: &LipSyncModel,
     sync_mode: &LipSyncMode,
 ) -> Result<(), RathError> {
     payload.insert(
@@ -287,10 +310,6 @@ fn apply_lip_sync(
         "audio_url".into(),
         Value::String(video_media::audio(audio)?),
     );
-    let model = match model {
-        LipSyncModel::Standard => "lipsync-2",
-        LipSyncModel::Pro => "lipsync-2-pro",
-    };
     let mode = match sync_mode {
         LipSyncMode::CutOff => "cut_off",
         LipSyncMode::Loop => "loop",
@@ -298,7 +317,6 @@ fn apply_lip_sync(
         LipSyncMode::Silence => "silence",
         LipSyncMode::Remap => "remap",
     };
-    payload.insert("model".into(), Value::String(model.into()));
     payload.insert("sync_mode".into(), Value::String(mode.into()));
     Ok(())
 }

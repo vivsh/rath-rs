@@ -124,12 +124,10 @@ impl Rect {
         }
     }
 }
-/// Original name for a source rectangle.
-pub type CropRect = Rect;
 
 /// Intersection over union of two nonempty boxes in edge coordinates.
 #[cfg(any(feature = "local-face-detection", feature = "local-pose"))]
-pub(super) fn iou([l, t, r, b]: [f32; 4], [ll, tt, rr, bb]: [f32; 4]) -> f32 {
+pub(crate) fn iou([l, t, r, b]: [f32; 4], [ll, tt, rr, bb]: [f32; 4]) -> f32 {
     let overlap = (r.min(rr) - l.max(ll)).max(0.) * (b.min(bb) - t.max(tt)).max(0.);
     overlap / ((r - l) * (b - t) + (rr - ll) * (bb - tt) - overlap)
 }
@@ -211,7 +209,7 @@ impl RenderImage<'_> {
         self
     }
 }
-pub(super) fn invalid(op: &'static str, msg: &str) -> RathError {
+pub(crate) fn invalid(op: &'static str, msg: &str) -> RathError {
     LocalMediaDiagnostic::new(LocalStage::Validation, LocalIssue::InvalidRequest).error(op, msg)
 }
 pub(super) fn dimensions(canvas: Canvas, op: &'static str) -> Result<(u32, u32), RathError> {

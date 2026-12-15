@@ -2,7 +2,12 @@ use super::*;
 use crate::Provider;
 
 struct Empty;
-impl ProviderFactory for Empty {}
+impl ProviderFactory<LlmOptions> for Empty {
+    type Client = LlmClient;
+    async fn create(&self, _: &ModelUrl, _: LlmOptions) -> Result<LlmClient, RathError> {
+        panic!("a different capability reached the LLM factory")
+    }
+}
 
 /// Registration rejects duplicates, reserved aliases and malformed names without replacing factories.
 #[test]
@@ -16,6 +21,7 @@ fn registration_names_are_unambiguous() {
         "a/b",
         " a",
         "a ",
+        "onnx",
         "openai",
         "openrouter",
         "ollama",
@@ -27,21 +33,27 @@ fn registration_names_are_unambiguous() {
     ] {
         assert_eq!(
             ProviderRegistry::new()
-                .register(name, Empty)
+                .with_llm_factory(Provider::External(name.into()), Empty)
                 .err()
                 .unwrap()
                 .kind(),
             ErrorKind::Validation
         );
     }
-    let registry = ProviderRegistry::new().register("acme", Empty).unwrap();
+    let registry = ProviderRegistry::new()
+        .with_llm_factory(Provider::External("acme".into()), Empty)
+        .unwrap();
     assert_eq!(
-        registry.register("acme", Empty).err().unwrap().kind(),
+        registry
+            .with_llm_factory(Provider::External("acme".into()), Empty)
+            .err()
+            .unwrap()
+            .kind(),
         ErrorKind::Validation
     );
     assert!(
         ProviderRegistry::default()
-            .register("acme-2.test", Empty)
+            .with_llm_factory(Provider::External("acme-2.test".into()), Empty)
             .is_ok()
     );
 }
@@ -49,7 +61,9 @@ fn registration_names_are_unambiguous() {
 /// Every missing external capability is a typed error identifying its provider and operation.
 #[tokio::test]
 async fn capability_defaults_report_unsupported() {
-    let registry = ProviderRegistry::new().register("acme", Empty).unwrap();
+    let registry = ProviderRegistry::new()
+        .with_llm_factory(Provider::External("acme".into()), Empty)
+        .unwrap();
     let errors = [
         registry
             .image("acme:///m", ImageOptions::default())
@@ -92,7 +106,9 @@ async fn capability_defaults_report_unsupported() {
 /// Missing/disabled routes never use a registered alternative or an implicit built-in.
 #[tokio::test]
 async fn routing_has_no_fallback() {
-    let registry = ProviderRegistry::new().register("acme", Empty).unwrap();
+    let registry = ProviderRegistry::new()
+        .with_llm_factory(Provider::External("acme".into()), Empty)
+        .unwrap();
     for raw in ["unknown:///m", "openai:///m", "claude:///m"] {
         let error = registry
             .tts(raw, TtsOptions::default())
@@ -111,8 +127,9 @@ async fn routing_has_no_fallback() {
 #[tokio::test]
 async fn construction_error_preserves_causes_and_redacts_credentials() {
     struct Broken;
-    impl ProviderFactory for Broken {
-        async fn tts(&self, url: &ModelUrl, _: TtsOptions) -> Result<TtsClient, RathError> {
+    impl ProviderFactory<TtsOptions> for Broken {
+        type Client = TtsClient;
+        async fn create(&self, url: &ModelUrl, _: TtsOptions) -> Result<TtsClient, RathError> {
             Err(RathError::new(
                 ErrorKind::Validation,
                 format!("bad setting {}", url.api_key.as_deref().unwrap()),
@@ -121,7 +138,9 @@ async fn construction_error_preserves_causes_and_redacts_credentials() {
             .with_source(RathError::new(ErrorKind::Other, "unsupported format")))
         }
     }
-    let registry = ProviderRegistry::new().register("acme", Broken).unwrap();
+    let registry = ProviderRegistry::new()
+        .with_tts_factory(Provider::External("acme".into()), Broken)
+        .unwrap();
     let error = registry
         .tts("acme:///m?api_key_env=PATH", TtsOptions::default())
         .await
@@ -157,8 +176,8 @@ async fn builtin_errors_match_direct_construction() {
 }
 
 /// Passing external identity into internal built-in factories cannot dispatch or select credentials.
-#[test]
-fn legacy_factories_reject_external_values() {
+#[tokio::test]
+async fn legacy_factories_reject_external_values() {
     let mut url = ModelUrl::parse("fal:///m").unwrap();
     url.provider = Provider::External("acme".into());
     let errors = [
@@ -169,6 +188,7 @@ fn legacy_factories_reject_external_values() {
             .err()
             .unwrap(),
         crate::providers::create_video_client(&url, VideoOptions::default())
+            .await
             .err()
             .unwrap(),
         crate::providers::create_stt_client(&url, SttOptions::default())
@@ -187,6 +207,7 @@ fn legacy_factories_reject_external_values() {
             &url,
             crate::embeddings::EmbeddingOptions::default(),
         )
+        .await
         .err()
         .unwrap(),
     ];
@@ -194,4 +215,35 @@ fn legacy_factories_reject_external_values() {
         assert_eq!(error.kind(), ErrorKind::UnsupportedCapability);
         assert_eq!(error.provider(), Some(&url.provider));
     }
+}
+
+/// Local locators reject every query before looking up credentials, even without vision features.
+#[test]
+fn onnx_is_a_reserved_local_provider() {
+    let url = ModelUrl::parse("onnx:///yunet").unwrap();
+    assert_eq!(url.provider(), &Provider::Onnx);
+    assert!(url.api_key().is_none());
+    for query in [
+        "api_key_env=NEVER_LOOK_UP_THIS_NAME",
+        "base_url=https://example.invalid",
+        "cache=5m",
+        "temperature=0.1",
+        "thinking=low",
+        "api_key=PRIVATE",
+        "",
+    ] {
+        let raw = format!("onnx:///yunet?{query}");
+        let error = ModelUrl::parse(&raw).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidUrl);
+        assert_eq!(
+            error.message(),
+            "ONNX model URLs do not accept query parameters"
+        );
+        assert!(error.source().is_none());
+    }
+    let error = ProviderRegistry::new()
+        .with_compatible_model("onnx:///new", "onnx:///yunet")
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), ErrorKind::UnsupportedCapability);
 }

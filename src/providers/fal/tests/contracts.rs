@@ -23,10 +23,17 @@ fn builds_image_payload() {
     let request = ImageRequest::new("a brass astrolabe".into())
         .with_size("landscape_4_3".into())
         .with_provider_config(json!({"num_images": 1}));
-    let payload = image_payload("fal-ai/flux/schnell", &options, &request);
+    let payload = crate::registry::translation::fields(
+        &image::translate,
+        "fal-ai/flux/schnell",
+        &crate::images::ImagePlan::Complete(&request),
+        options.as_ref(),
+        request.provider_config(),
+    )
+    .unwrap();
     assert_eq!(payload["prompt"], "a brass astrolabe");
     assert_eq!(payload["image_size"], "landscape_4_3");
-    assert_eq!(payload["model"], "fal-ai/flux/schnell");
+    assert!(!payload.contains_key("model"));
     assert_eq!(payload["num_images"], 1);
     assert_eq!(payload["guidance_scale"], 3.5);
 }

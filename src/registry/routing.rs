@@ -1,76 +1,179 @@
-use super::{BuiltinProviderFactory, ProviderFactory, erased::ErasedProviderFactory, url};
-use crate::audio::music::{MusicClient, MusicOptions};
-use crate::audio::sound::{SoundClient, SoundOptions};
-use crate::audio::stt::{SttClient, SttOptions};
-use crate::audio::tts::{TtsClient, TtsOptions};
+use super::erased::{ErasedFactory, Factories};
+use super::translation::{self, ImageMapping, Mappings, Translator};
+use super::{BuiltinProviderFactory, ProviderFactory, url};
+use crate::audio::music::{MusicClient, MusicOptions, MusicRequest};
+use crate::audio::sound::{SoundClient, SoundOptions, SoundRequest};
+use crate::audio::stt::{SttClient, SttOptions, SttRequest};
+use crate::audio::tts::{TtsClient, TtsOptions, TtsRequest};
 use crate::audio::voice_clone::{VoiceCloneClient, VoiceCloneOptions};
 use crate::audio::voice_design::{VoiceDesignClient, VoiceDesignOptions};
 use crate::core::builtin;
 use crate::embeddings::{EmbeddingClient, EmbeddingOptions};
-use crate::images::{ImageClient, ImageOptions};
+use crate::images::{ImageClient, ImageOptions, ImagePlan};
 use crate::llm::{LlmClient, LlmOptions};
-use crate::video::{VideoClient, VideoOptions};
-use crate::{ErrorKind, ModelUrl, RathError};
+use crate::video::{VideoClient, VideoOptions, VideoRequest};
+#[cfg(feature = "local-pose")]
+use crate::vision::{BodyPoseDetector, BodyPoseOptions, HeadPoseEstimator, HeadPoseOptions};
+#[cfg(feature = "local-face-detection")]
+use crate::vision::{FaceDetectionOptions, FaceDetector};
+use crate::{ErrorKind, ModelUrl, Provider, RathError};
 use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// Generates type-checked registration for a single options/client pair.
+macro_rules! factory_method {
+    ($kind:ident, $bind:ident, $options:ident, $client:ident, $name:literal) => {
+        #[doc = concat!("Binds one ", $name, " factory. Duplicate bindings and reserved external schemes are errors.")]
+        pub fn $bind(
+            mut self,
+            provider: Provider,
+            factory: impl ProviderFactory<$options, Client = $client> + 'static,
+        ) -> Result<Self, RathError> {
+            let scheme = provider.as_str();
+            if matches!(provider, Provider::External(_))
+                && (!url::valid_scheme(scheme) || builtin(scheme).is_some())
+            {
+                return Err(RathError::new(
+                    ErrorKind::Validation, concat!("invalid or reserved external ", $name, " provider"),
+                ));
+            }
+            if self.$kind.contains_key(scheme) {
+                return Err(RathError::new(
+                    ErrorKind::Validation, format!("duplicate {} factory for {scheme}", $name),
+                ));
+            }
+            self.$kind.insert(scheme.into(), Box::new(factory));
+            Ok(self)
+        }
+    };
+}
+
+/// Keeps the six typed registration pairs identical, including guarded overlap rules.
+macro_rules! media_methods {
+    ($plain:ident, $guarded:ident, $register:ident, $rules:ident,
+     [$($bound:tt)+], $operation:literal, $kind:ident, $bind:ident, $options:ident, $client:ident) => {
+        factory_method!($kind, $bind, $options, $client, $operation);
+
+        #[doc = concat!("Opens the ", $operation, " client. Rejection or ambiguous translation is final.")]
+        pub async fn $kind(
+            &self,
+            raw: &str,
+            mut options: $options,
+        ) -> Result<$client, RathError> {
+            let url = self.model_url(raw, false)?;
+            super::prepare::native(options.provider_config.as_ref())?;
+            let factory = self.factory(&self.$kind, &url, $operation)?;
+            options.translator = translation::select(&self.$rules, &url, stringify!($kind))
+                .map_err(|error| construction_error(error, &url))?;
+            if options.translator.is_some() && !factory.accepts_translators() {
+                return Err(construction_error(RathError::new(
+                    ErrorKind::UnsupportedCapability,
+                    concat!("selected ", stringify!($kind), " factory does not accept translators"),
+                ), &url));
+            }
+            factory.create(&url, options).await.map_err(|error| construction_error(error, &url))
+        }
+
+        #[doc = concat!("Registers a mapping for ", $operation, " using a bare URL with at most one whole `**` segment.")]
+        /// Invalid patterns, unsupported providers and overlapping unguarded rules fail here.
+        pub fn $plain(
+            self,
+            pattern: &str,
+            translator: impl $($bound)+ + 'static,
+        ) -> Result<Self, RathError> {
+            self.$register(pattern, None, translator)
+        }
+
+        #[doc = concat!("Narrows the ", $operation, " URL pattern with a predicate on the model ID.")]
+        /// Only matching paths invoke the predicate. Multiple matches fail when opening the client.
+        pub fn $guarded(
+            self,
+            pattern: &str,
+            predicate: impl Fn(&str) -> bool + Send + Sync + 'static,
+            translator: impl $($bound)+ + 'static,
+        ) -> Result<Self, RathError> {
+            self.$register(pattern, Some(Box::new(predicate)), translator)
+        }
+
+        /// Checks support for the provider before retaining a mapping.
+        fn $register(
+            mut self,
+            pattern: &str,
+            predicate: Option<translation::Predicate>,
+            translator: impl $($bound)+ + 'static,
+        ) -> Result<Self, RathError> {
+            let (provider, path) = url::pattern(pattern)?;
+            if !$options::supports_translation(&provider)
+                && !self.$kind.get(provider.as_str()).is_some_and(|f| f.accepts_translators())
+            {
+                return Err($options::unsupported_translation(provider));
+            }
+            translation::register(
+                &mut self.$rules, &provider, path, predicate, Arc::new(translator), stringify!($kind),
+            )?;
+            Ok(self)
+        }
+    };
+}
+
+/// Vision clients share registry selection and never implicitly provision models.
+#[cfg(any(feature = "local-face-detection", feature = "local-pose"))]
+macro_rules! vision_methods {
+    ($kind:ident, $bind:ident, $options:ident, $client:ident, $name:literal) => {
+        factory_method!($kind, $bind, $options, $client, $name);
+
+        #[doc = concat!("Opens a ", $name, " client. Unknown models and invalid files fail during construction.")]
+        pub async fn $kind(&self, raw: &str, options: $options) -> Result<$client, RathError> {
+            let url = self.model_url(raw, false)?;
+            self.factory(&self.$kind, &url, $name)?
+                .create(&url, options)
+                .await
+                .map_err(|error| vision_error(error, &url))
+        }
+    };
+}
+
 /// Application-owned factories. Returned clients own their execution dependencies.
+#[derive(Default)]
 pub struct ProviderRegistry {
-    builtin_factory: Option<Box<dyn ErasedProviderFactory>>,
-    providers: BTreeMap<String, Box<dyn ErasedProviderFactory>>,
+    builtins: bool,
+    #[cfg(feature = "local-pose")]
+    body_pose: Factories<BodyPoseOptions, BodyPoseDetector>,
+    #[cfg(feature = "local-pose")]
+    head_pose: Factories<HeadPoseOptions, HeadPoseEstimator>,
+    #[cfg(feature = "local-face-detection")]
+    face_detection: Factories<FaceDetectionOptions, FaceDetector>,
+    llm: Factories<LlmOptions, LlmClient>,
+    embeddings: Factories<EmbeddingOptions, EmbeddingClient>,
+    voice_design: Factories<VoiceDesignOptions, VoiceDesignClient>,
+    voice_clone: Factories<VoiceCloneOptions, VoiceCloneClient>,
     pub(super) webhook_bindings: BTreeMap<String, Box<dyn super::webhook::ErasedWebhookVerifier>>,
+    image: Factories<ImageOptions, ImageClient>,
+    video: Factories<VideoOptions, VideoClient>,
+    tts: Factories<TtsOptions, TtsClient>,
+    stt: Factories<SttOptions, SttClient>,
+    sound: Factories<SoundOptions, SoundClient>,
+    music: Factories<MusicOptions, MusicClient>,
+    video_translators: Mappings<dyn Translator<VideoRequest>>,
+    image_translators: Mappings<ImageMapping>,
+    tts_translators: Mappings<dyn Translator<TtsRequest>>,
+    stt_translators: Mappings<dyn Translator<SttRequest>>,
+    sound_translators: Mappings<dyn Translator<SoundRequest>>,
+    music_translators: Mappings<dyn Translator<MusicRequest>>,
     compatible_models: BTreeMap<String, BTreeMap<String, String>>,
 }
-impl Default for ProviderRegistry {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 impl ProviderRegistry {
-    /// Starts with external registrations only.
+    /// Starts empty. Explicit capability factories can enable individual providers.
     pub fn new() -> Self {
-        Self {
-            builtin_factory: None,
-            providers: BTreeMap::new(),
-            webhook_bindings: BTreeMap::new(),
-            compatible_models: BTreeMap::new(),
-        }
+        Self::default()
     }
-    /// Enables built-in routing alongside external registrations.
+
+    /// Enables built-in capabilities wherever no explicit factory is bound.
     pub fn with_builtins() -> Self {
-        Self::with_builtin_factory(BuiltinProviderFactory)
-    }
-    /// Routes all built-in provider schemes through the supplied factory without I/O.
-    ///
-    /// URLs are validated and LLM URL controls take precedence over options before dispatch.
-    /// The registry owns the factory; returned clients must own their dependencies.
-    /// Unsupported capabilities are returned without falling back to Rath's built-ins.
-    /// Decorators must explicitly forward capabilities they do not replace.
-    /// External registrations and `Options::create` are unaffected.
-    pub fn with_builtin_factory<P: ProviderFactory + 'static>(factory: P) -> Self {
         Self {
-            builtin_factory: Some(Box::new(factory)),
-            ..Self::new()
+            builtins: true,
+            ..Self::default()
         }
-    }
-    /// Registers a factory without I/O; names are validated and never replaced.
-    pub fn register<P: ProviderFactory + 'static>(
-        mut self,
-        scheme: &str,
-        provider: P,
-    ) -> Result<Self, RathError> {
-        if !url::valid_scheme(scheme) {
-            return Err(RathError::new(
-                ErrorKind::Validation,
-                "provider scheme must match [a-z][a-z0-9.-]*",
-            ));
-        }
-        if builtin(scheme).is_some() || self.providers.contains_key(scheme) {
-            return Err(RathError::new(
-                ErrorKind::Validation,
-                format!("provider scheme '{scheme}' is reserved or already registered"),
-            ));
-        }
-        self.providers.insert(scheme.into(), Box::new(provider));
-        Ok(self)
     }
 
     /// Declares that a remote built-in model uses the contract of another model from that provider.
@@ -124,16 +227,26 @@ impl ProviderRegistry {
         Ok(url)
     }
 
-    /// Constructs llm using exactly one selected factory.
+    factory_method!(llm, with_llm_factory, LlmOptions, LlmClient, "llm");
+
+    /// Opens an LLM after applying URL precedence. Validation or factory errors are final.
     pub async fn llm(&self, raw: &str, options: LlmOptions) -> Result<LlmClient, RathError> {
         let url = self.model_url(raw, true)?;
         let options = super::prepare::llm(&url, options)?;
-        self.factory(&url)?
-            .llm(&url, options)
+        self.factory(&self.llm, &url, "llm")?
+            .create(&url, options)
             .await
             .map_err(|e| construction_error(e, &url))
     }
-    /// Constructs embeddings using exactly one selected factory.
+    factory_method!(
+        embeddings,
+        with_embeddings_factory,
+        EmbeddingOptions,
+        EmbeddingClient,
+        "embeddings"
+    );
+
+    /// Opens an embedding client. Invalid settings and local session failures are returned.
     pub async fn embeddings(
         &self,
         raw: &str,
@@ -141,66 +254,93 @@ impl ProviderRegistry {
     ) -> Result<EmbeddingClient, RathError> {
         let url = self.model_url(raw, false)?;
         super::prepare::native(options.provider_config.as_ref())?;
-        self.factory(&url)?
-            .embeddings(&url, options)
+        self.factory(&self.embeddings, &url, "embeddings")?
+            .create(&url, options)
             .await
             .map_err(|e| construction_error(e, &url))
     }
-    /// Constructs image using exactly one selected factory.
-    pub async fn image(&self, raw: &str, options: ImageOptions) -> Result<ImageClient, RathError> {
-        let url = self.model_url(raw, false)?;
-        super::prepare::native(options.provider_config.as_ref())?;
-        self.factory(&url)?
-            .image(&url, options)
-            .await
-            .map_err(|e| construction_error(e, &url))
-    }
-    /// Constructs video using exactly one selected factory.
-    pub async fn video(&self, raw: &str, options: VideoOptions) -> Result<VideoClient, RathError> {
-        let url = self.model_url(raw, false)?;
-        super::prepare::native(options.provider_config.as_ref())?;
-        self.factory(&url)?
-            .video(&url, options)
-            .await
-            .map_err(|e| construction_error(e, &url))
-    }
-    /// Constructs tts using exactly one selected factory.
-    pub async fn tts(&self, raw: &str, options: TtsOptions) -> Result<TtsClient, RathError> {
-        let url = self.model_url(raw, false)?;
-        super::prepare::native(options.provider_config.as_ref())?;
-        self.factory(&url)?
-            .tts(&url, options)
-            .await
-            .map_err(|e| construction_error(e, &url))
-    }
-    /// Constructs sound using exactly one selected factory.
-    pub async fn sound(&self, raw: &str, options: SoundOptions) -> Result<SoundClient, RathError> {
-        let url = self.model_url(raw, false)?;
-        super::prepare::native(options.provider_config.as_ref())?;
-        self.factory(&url)?
-            .sound(&url, options)
-            .await
-            .map_err(|e| construction_error(e, &url))
-    }
-    /// Constructs music using exactly one selected factory.
-    pub async fn music(&self, raw: &str, options: MusicOptions) -> Result<MusicClient, RathError> {
-        let url = self.model_url(raw, false)?;
-        super::prepare::native(options.provider_config.as_ref())?;
-        self.factory(&url)?
-            .music(&url, options)
-            .await
-            .map_err(|e| construction_error(e, &url))
-    }
-    /// Constructs stt using exactly one selected factory.
-    pub async fn stt(&self, raw: &str, options: SttOptions) -> Result<SttClient, RathError> {
-        let url = self.model_url(raw, false)?;
-        super::prepare::native(options.provider_config.as_ref())?;
-        self.factory(&url)?
-            .stt(&url, options)
-            .await
-            .map_err(|e| construction_error(e, &url))
-    }
-    /// Constructs voice design using exactly one selected factory.
+
+    media_methods!(
+        with_image_translator,
+        with_image_translator_if,
+        register_image_translator,
+        image_translators,
+        [for<'a> Translator<ImagePlan<'a>>],
+        "image",
+        image,
+        with_image_factory,
+        ImageOptions,
+        ImageClient
+    );
+    media_methods!(
+        with_video_translator,
+        with_video_translator_if,
+        register_video_translator,
+        video_translators,
+        [Translator<VideoRequest>],
+        "video",
+        video,
+        with_video_factory,
+        VideoOptions,
+        VideoClient
+    );
+    media_methods!(
+        with_tts_translator,
+        with_tts_translator_if,
+        register_tts_translator,
+        tts_translators,
+        [Translator<TtsRequest>],
+        "text-to-speech",
+        tts,
+        with_tts_factory,
+        TtsOptions,
+        TtsClient
+    );
+    media_methods!(
+        with_stt_translator,
+        with_stt_translator_if,
+        register_stt_translator,
+        stt_translators,
+        [Translator<SttRequest>],
+        "speech-to-text",
+        stt,
+        with_stt_factory,
+        SttOptions,
+        SttClient
+    );
+    media_methods!(
+        with_sound_translator,
+        with_sound_translator_if,
+        register_sound_translator,
+        sound_translators,
+        [Translator<SoundRequest>],
+        "sound",
+        sound,
+        with_sound_factory,
+        SoundOptions,
+        SoundClient
+    );
+    media_methods!(
+        with_music_translator,
+        with_music_translator_if,
+        register_music_translator,
+        music_translators,
+        [Translator<MusicRequest>],
+        "music",
+        music,
+        with_music_factory,
+        MusicOptions,
+        MusicClient
+    );
+    factory_method!(
+        voice_design,
+        with_voice_design_factory,
+        VoiceDesignOptions,
+        VoiceDesignClient,
+        "voice design"
+    );
+
+    /// Opens a voice design client without creating a preview. Factory errors are final.
     pub async fn voice_design(
         &self,
         raw: &str,
@@ -208,12 +348,20 @@ impl ProviderRegistry {
     ) -> Result<VoiceDesignClient, RathError> {
         let url = self.model_url(raw, false)?;
         super::prepare::native(options.provider_config.as_ref())?;
-        self.factory(&url)?
-            .voice_design(&url, options)
+        self.factory(&self.voice_design, &url, "voice design")?
+            .create(&url, options)
             .await
             .map_err(|e| construction_error(e, &url))
     }
-    /// Constructs voice clone using exactly one selected factory.
+    factory_method!(
+        voice_clone,
+        with_voice_clone_factory,
+        VoiceCloneOptions,
+        VoiceCloneClient,
+        "voice cloning"
+    );
+
+    /// Opens a voice cloning client without registering a voice. Factory errors are final.
     pub async fn voice_clone(
         &self,
         raw: &str,
@@ -221,31 +369,75 @@ impl ProviderRegistry {
     ) -> Result<VoiceCloneClient, RathError> {
         let url = self.model_url(raw, false)?;
         super::prepare::native(options.provider_config.as_ref())?;
-        self.factory(&url)?
-            .voice_clone(&url, options)
+        self.factory(&self.voice_clone, &url, "voice cloning")?
+            .create(&url, options)
             .await
             .map_err(|e| construction_error(e, &url))
     }
-    fn factory(&self, url: &ModelUrl) -> Result<&dyn ErasedProviderFactory, RathError> {
-        let factory = if builtin(url.provider.as_str()).is_some() {
-            self.builtin_factory.as_deref()
-        } else {
-            self.providers
-                .get(url.provider.as_str())
-                .map(|f| f.as_ref())
-        };
-        factory.ok_or_else(|| {
-            RathError::new(
-                ErrorKind::UnsupportedCapability,
-                format!(
-                    "provider '{}' is not enabled or registered",
-                    url.provider.as_str()
-                ),
-            )
-            .with_context(url.provider.clone(), "client construction")
-        })
+
+    #[cfg(feature = "local-face-detection")]
+    vision_methods!(
+        face_detection,
+        with_face_detection_factory,
+        FaceDetectionOptions,
+        FaceDetector,
+        "face detection"
+    );
+
+    #[cfg(feature = "local-pose")]
+    vision_methods!(
+        head_pose,
+        with_head_pose_factory,
+        HeadPoseOptions,
+        HeadPoseEstimator,
+        "head pose"
+    );
+    #[cfg(feature = "local-pose")]
+    vision_methods!(
+        body_pose,
+        with_body_pose_factory,
+        BodyPoseOptions,
+        BodyPoseDetector,
+        "body pose"
+    );
+
+    /// Selects the exact binding or an enabled built-in without retaining a second factory table.
+    fn factory<'a, O: 'static, C>(
+        &self,
+        bindings: &'a Factories<O, C>,
+        url: &ModelUrl,
+        capability: &'static str,
+    ) -> Result<&'a dyn ErasedFactory<O, C>, RathError>
+    where
+        BuiltinProviderFactory: ProviderFactory<O, Client = C>,
+    {
+        if let Some(factory) = bindings.get(url.provider().as_str()) {
+            return Ok(factory.as_ref());
+        }
+        if self.builtins && !matches!(url.provider(), Provider::External(_)) {
+            return Ok(&BuiltinProviderFactory);
+        }
+        Err(RathError::new(
+            ErrorKind::UnsupportedCapability,
+            format!(
+                "provider '{}' is not enabled or registered for {capability}",
+                url.provider().as_str()
+            ),
+        )
+        .with_context(url.provider().clone(), "client construction")
+        .with_source(RathError::unsupported(url.provider().clone(), capability)))
     }
 }
+
+/// Keep model-load operations and their local evidence visible without unpacking a wrapper.
+#[cfg(any(feature = "local-face-detection", feature = "local-pose"))]
+fn vision_error(error: RathError, url: &ModelUrl) -> RathError {
+    if url.provider == Provider::Onnx && error.local_media().is_some() {
+        return error;
+    }
+    construction_error(error, url)
+}
+
 fn construction_error(error: RathError, url: &ModelUrl) -> RathError {
     error
         .with_context(url.provider.clone(), "client construction")
@@ -260,27 +452,21 @@ fn compatibility_locator(raw: &str) -> Result<ModelUrl, RathError> {
         ));
     }
     let url = ModelUrl::parse(raw).map_err(|_| compatibility_error("invalid model locator"))?;
-    if url.provider == crate::Provider::FastEmbed {
+    if matches!(url.provider, Provider::FastEmbed | Provider::Onnx) {
         return Err(RathError::unsupported(
             url.provider,
             "remote model compatibility",
         ));
     }
-    let model = compatibility_key(&url);
-    let punctuation = match url.provider {
-        crate::Provider::Gemini => b"-_.".as_slice(),
-        crate::Provider::Fal => b"-_./".as_slice(),
-        _ => b"-_./:@+".as_slice(),
-    };
-    if model.is_empty()
-        || !model
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || punctuation.contains(&byte))
-        || model.split('/').any(|part| matches!(part, "." | ".."))
-    {
+    if !valid_model_path(&url) {
         return Err(compatibility_error("invalid model path for compatibility"));
     }
     Ok(url)
+}
+
+/// Accepts only provider model identifiers without path escapes or dot segments.
+pub(super) fn valid_model_path(url: &ModelUrl) -> bool {
+    url::valid_path(&url.provider, compatibility_key(url))
 }
 
 /// Gemini accepts an optional resource prefix for the same model identity.

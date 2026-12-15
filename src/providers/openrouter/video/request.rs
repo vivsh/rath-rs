@@ -4,7 +4,7 @@ use crate::images::ImageData;
 use crate::video::{VideoData, VideoInput, VideoReference, VideoRequest};
 use crate::{ErrorKind, Provider, RathError};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 pub(super) fn invalid(message: &str) -> RathError {
     RathError::new(ErrorKind::Validation, message)
@@ -22,84 +22,118 @@ pub(super) fn validate_config(config: Option<&Value>) -> Result<(), RathError> {
     Ok(())
 }
 
-/// Merges native controls while keeping model, callback and typed media bound by Rath.
-pub(super) fn prepare(
-    contract: &str,
+/// Combines the explicit native object with the client and request layers, without translation.
+pub(super) fn native(
     defaults: Option<&Value>,
     request: &VideoRequest,
+    native: &Value,
 ) -> Result<Value, RathError> {
-    validate_config(request.provider_config.as_ref())?;
-    let mut payload = crate::llm::native_defaults(
-        request.provider_config.clone().unwrap_or_else(|| json!({})),
-        defaults,
-    );
-    super::settings::apply(contract, request, &mut payload)?;
-    if let VideoInput::Native { payload: native } = request.input() {
-        if !request.prompt.is_empty() {
-            return Err(invalid(
-                "Native video input requires an empty top-level prompt",
-            ));
-        }
-        if !native.is_object() {
-            return Err(invalid("Native video payload must be an object"));
-        }
-        validate_config(Some(native))?;
-    } else {
-        if request.prompt().trim().is_empty() {
-            return Err(invalid("typed video requires a nonblank prompt"));
-        }
-        if [
-            "frame_images",
-            "input_references",
-            "task",
-            "previous_job_id",
-        ]
-        .iter()
-        .any(|key| payload.get(key).is_some())
-        {
-            return Err(invalid(
-                "native media or task fields require Native video input",
-            ));
-        }
+    validate_config(request.provider_config())?;
+    if !request.prompt.is_empty() {
+        return Err(invalid(
+            "Native video input requires an empty top-level prompt",
+        ));
     }
-    Ok(payload)
+    let object = native
+        .as_object()
+        .ok_or_else(|| invalid("Native video payload must be an object"))?;
+    validate_config(Some(native))?;
+    let mut fields = crate::registry::InputFields::new(defaults, request.provider_config())?;
+    let mut input = fields.take_inputs();
+    input.extend(object.clone());
+    Ok(Value::Object(input))
 }
 
-/// Encodes typed inputs on the target model after applying its selected compatibility contract.
-pub(super) fn payload(
-    model: &str,
+/// Applies verified role and setting limits before encoding nested frames or guidance.
+pub(super) fn translate(
     contract: &str,
-    defaults: Option<&Value>,
     request: &VideoRequest,
-) -> Result<Value, RathError> {
-    let mut payload = prepare(contract, defaults, request)?;
-    match &request.input {
-        VideoInput::Native { payload: native } => {
-            payload = crate::llm::native_defaults(native.clone(), Some(&payload));
+    fields: &mut crate::registry::InputFields,
+) -> Result<(), RathError> {
+    validate_config(request.provider_config())?;
+    let mut payload = Value::Object(fields.take_inputs());
+    super::settings::apply(contract, request, &mut payload)?;
+    if request.prompt().trim().is_empty() {
+        return Err(invalid("typed video requires a nonblank prompt"));
+    }
+    if [
+        "frame_images",
+        "input_references",
+        "task",
+        "previous_job_id",
+    ]
+    .iter()
+    .any(|key| payload.get(key).is_some())
+    {
+        return Err(invalid(
+            "native media or task fields require Native video input",
+        ));
+    }
+    let Value::Object(mut inputs) = payload else {
+        return Err(invalid("expected a video payload object"));
+    };
+    if !fields.validation_only() {
+        typed_inputs(request, &mut inputs)?;
+    }
+    fields.extend(inputs)
+}
+
+impl crate::video::VideoTranslator {
+    /// Uses OpenRouter's nested frames and visual references, with optional duration, audio,
+    /// aspect ratio or exact size. Register only for models that accept the supplied controls.
+    /// The application's pattern determines which models share this contract.
+    pub fn openrouter() -> impl crate::registry::Translator<VideoRequest> {
+        |_: &str, request: &VideoRequest, output: &mut crate::registry::InputFields| {
+            request.validate_settings()?;
+            let mut fields = Map::new();
+            typed_inputs(request, &mut fields)?;
+            let settings = request.settings();
+            if let Some(seconds) = settings.duration_seconds() {
+                fields.insert("duration".into(), json!(seconds));
+            }
+            if let Some(audio) = settings.generate_audio() {
+                fields.insert("generate_audio".into(), json!(audio));
+            }
+            if let Some(canvas) = settings.canvas() {
+                use crate::images::Canvas;
+                let (name, value) = match canvas {
+                    Canvas::Exact { width, height } => ("size", format!("{width}x{height}")),
+                    Canvas::AspectRatio { width, height } => {
+                        ("aspect_ratio", format!("{width}:{height}"))
+                    }
+                };
+                fields.insert(name.into(), Value::String(value));
+            }
+            output.extend(fields)
         }
-        VideoInput::TextToVideo
-        | VideoInput::ImageToVideo { .. }
-        | VideoInput::ReferenceToVideo { .. } => {
-            payload["prompt"] = json!(request.prompt);
-            if let VideoInput::ReferenceToVideo { references } = request.input() {
-                let assets = references
-                    .iter()
-                    .map(reference)
-                    .collect::<Result<Vec<_>, _>>()?;
-                payload["input_references"] = json!(assets);
-                payload["task"] = json!("generate");
+    }
+}
+
+/// Shares OpenRouter's role encoding between the verified contracts and application mappings.
+fn typed_inputs(request: &VideoRequest, fields: &mut Map<String, Value>) -> Result<(), RathError> {
+    if request.prompt().trim().is_empty() {
+        return Err(invalid("typed video requires a nonblank prompt"));
+    }
+    fields.insert("prompt".into(), json!(request.prompt()));
+    match request.input() {
+        VideoInput::TextToVideo => {}
+        VideoInput::ReferenceToVideo { references } => {
+            let assets = references
+                .iter()
+                .map(reference)
+                .collect::<Result<Vec<_>, _>>()?;
+            fields.insert("input_references".into(), Value::Array(assets));
+            fields.insert("task".into(), json!("generate"));
+        }
+        VideoInput::ImageToVideo {
+            start_image,
+            end_image,
+        } => {
+            let mut frames = vec![frame(start_image, "first_frame")?];
+            if let Some(end) = end_image {
+                frames.push(frame(end, "last_frame")?);
             }
-            if let VideoInput::ImageToVideo {
-                start_image,
-                end_image,
-            } = &request.input
-            {
-                let mut frames = vec![frame(start_image, "first_frame")?];
-                if let Some(end) = end_image {
-                    frames.push(frame(end, "last_frame")?);
-                }
-                payload["frame_images"] = json!(frames);
-            }
+            fields.insert("frame_images".into(), Value::Array(frames));
         }
         _ => {
             return Err(RathError::unsupported(
@@ -108,6 +142,15 @@ pub(super) fn payload(
             ));
         }
     }
+    Ok(())
+}
+
+/// Attaches the client's immutable model ID and the validated per-call callback.
+pub(super) fn envelope(
+    model: &str,
+    request: &VideoRequest,
+    mut payload: Value,
+) -> Result<Value, RathError> {
     payload["model"] = json!(model);
     if let Some(url) = &request.webhook_url {
         crate::jobs::check_webhook_url(url, true)?;

@@ -1,5 +1,7 @@
 //! URL-routed asynchronous video generation and authenticated completion events.
 mod client;
+pub(crate) mod translator;
+pub use translator::VideoTranslator;
 mod types;
 pub use crate::images::Canvas;
 pub use client::VideoOptions;

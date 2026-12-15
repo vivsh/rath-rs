@@ -1,6 +1,7 @@
 use super::super::tests::http::{json as reply, serve};
 use super::*;
 use crate::core::ModelUrl;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::json;
 

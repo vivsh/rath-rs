@@ -7,11 +7,22 @@ use crate::core::RathError;
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct TtsOptions {
+    pub(crate) translator: crate::registry::translation::Selection<TtsRequest>,
     /// Native provider defaults; must be an object and request settings take precedence.
     pub provider_config: Option<Value>,
 }
 
 impl TtsOptions {
+    /// Moves the native defaults and selected input mapping into a custom tts backend.
+    pub fn into_parts(
+        self,
+    ) -> (
+        Option<Value>,
+        Option<std::sync::Arc<dyn crate::registry::Translator<TtsRequest>>>,
+    ) {
+        (self.provider_config, self.translator)
+    }
+
     /// Builds a provider client for the given model URL.
     pub async fn create(self, model_url: &str) -> Result<TtsClient, RathError> {
         crate::registry::ProviderRegistry::with_builtins()

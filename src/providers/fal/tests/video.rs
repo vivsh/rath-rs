@@ -1,6 +1,7 @@
 use super::super::tests::http::{json as reply, serve};
 use super::*;
 use crate::images::ImageData;
+use crate::registry::ProviderFactory;
 use crate::video::VideoInput;
 use serde_json::json;
 
@@ -51,11 +52,91 @@ async fn image_to_video_end_to_end() {
     );
 }
 
-fn local_client(base: &str, model: &str) -> VideoClient {
+async fn local_client(base: &str, model: &str) -> VideoClient {
     let mut url = ModelUrl::parse(&format!("fal:///{model}")).unwrap();
     url.base_url = Some(base.into());
     url.api_key = Some("FAKE-SECRET".into());
-    new_client(&url, VideoOptions::default()).unwrap()
+    Fal.create(&url, VideoOptions::default()).await.unwrap()
+}
+
+/// Wan preflight checks roles and settings, leaving inline decoding to submission before HTTP.
+#[tokio::test]
+async fn wan_defers_inline_frame_encoding_until_submission() {
+    let (base, calls) = serve(vec![reply(json!({"request_id":"job-1"}))]);
+    let client = local_client(&base, video_input::WAN_I2V).await;
+    let frame = |data: &str| ImageData::Base64 {
+        mime_type: "image/png".into(),
+        data: data.into(),
+    };
+    let request = |data: &str, end_image| {
+        VideoRequest::new(
+            "Boat".into(),
+            VideoInput::ImageToVideo {
+                start_image: frame(data),
+                end_image,
+            },
+        )
+        .with_settings(crate::video::VideoSettings::default().with_duration_seconds(5))
+    };
+
+    let two_frames = request("YWJj", Some(frame("YWJj")));
+    assert_eq!(
+        client.validate(&two_frames).unwrap_err().kind(),
+        ErrorKind::UnsupportedCapability
+    );
+    let conflict = request("YWJj", None).with_provider_config(json!({"num_frames":81}));
+    assert!(
+        client
+            .validate(&conflict)
+            .unwrap_err()
+            .to_string()
+            .contains("num_frames")
+    );
+    assert!(
+        client
+            .validate(&request("", None))
+            .unwrap_err()
+            .to_string()
+            .contains("empty")
+    );
+    for start_image in [
+        ImageData::Base64 {
+            mime_type: "video/mp4".into(),
+            data: "YWJj".into(),
+        },
+        ImageData::Url {
+            url: "file:///frame.png".into(),
+        },
+    ] {
+        let invalid = VideoRequest::new(
+            "Boat".into(),
+            VideoInput::ImageToVideo {
+                start_image,
+                end_image: None,
+            },
+        );
+        assert_eq!(
+            client.validate(&invalid).unwrap_err().kind(),
+            ErrorKind::Validation
+        );
+    }
+
+    let malformed = request("!!!!", None);
+    client.validate(&malformed).unwrap();
+    let error = client.submit(&malformed).await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Validation);
+    assert!(error.to_string().contains("base64"));
+    assert!(calls.try_recv().is_err());
+
+    client.submit(&request("YWJj", None)).await.unwrap();
+    let wire = calls.try_recv().unwrap();
+    let body: Value = serde_json::from_str(wire.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "prompt":"Boat", "image_url":"data:image/png;base64,YWJj", "num_frames":121
+        })
+    );
 }
 
 fn native() -> VideoRequest {
@@ -76,6 +157,7 @@ async fn native_endpoint_end_to_end() {
         reply(json!({"video_url":"https://assets.example/native.mp4"})),
     ]);
     let result = local_client(&base, "owner/custom/video")
+        .await
         .finish_video(&native())
         .await
         .unwrap();
@@ -89,7 +171,7 @@ async fn native_endpoint_end_to_end() {
 /// Endpoint mismatch and invalid callback/input fail before any network request.
 #[tokio::test]
 async fn invalid_submissions_fail_before_network() {
-    let client = local_client("http://127.0.0.1:1", "owner/custom");
+    let client = local_client("http://127.0.0.1:1", "owner/custom").await;
     let req = VideoRequest {
         prompt: "typed".into(),
         ..Default::default()
@@ -143,7 +225,7 @@ async fn unsupported_providers_and_config_fail_at_construction() {
         ..Default::default()
     };
     assert_eq!(
-        new_client(&url, options).err().unwrap().kind(),
+        Fal.create(&url, options).await.err().unwrap().kind(),
         ErrorKind::Validation
     );
 }
@@ -156,6 +238,7 @@ async fn malicious_queue_urls_are_not_followed() {
             json!({"request_id":"job",field:"http://127.0.0.1:1/private"}),
         )]);
         let err = local_client(&base, "owner/custom")
+            .await
             .submit(&native())
             .await
             .unwrap_err();
@@ -166,6 +249,7 @@ async fn malicious_queue_urls_are_not_followed() {
         json!({"status":"COMPLETED","response_url":"http://127.0.0.1:1/private"}),
     )]);
     let err = local_client(&base, "owner/custom")
+        .await
         .poll(&job("owner/custom", "job"))
         .await
         .unwrap_err();
@@ -180,6 +264,7 @@ async fn video_redirects_are_not_followed() {
     let mime = format!("text/plain\r\nLocation: {sink}");
     let (base, calls) = serve(vec![(302, &mime, "redirect".into())]);
     let err = local_client(&base, "owner/custom")
+        .await
         .submit(&native())
         .await
         .unwrap_err();
@@ -199,6 +284,7 @@ async fn failures_never_resubmit() {
         ),
     ]);
     let err = local_client(&base, "owner/custom")
+        .await
         .finish_video(&native())
         .await
         .unwrap_err();
@@ -230,6 +316,7 @@ async fn invalid_outputs_fail_after_one_submission() {
             reply(output),
         ]);
         let err = local_client(&base, "owner/custom")
+            .await
             .finish_video(&native())
             .await
             .unwrap_err();
@@ -245,7 +332,7 @@ async fn pending_check_returns_without_waiting() {
     let mut url = ModelUrl::parse("fal:///owner/custom").unwrap();
     url.api_key = Some("FAKE-SECRET".into());
     url.base_url = Some(base);
-    let client = new_client(&url, VideoOptions::default()).unwrap();
+    let client = Fal.create(&url, VideoOptions::default()).await.unwrap();
     let status = client.poll(&job("owner/custom", "job")).await.unwrap();
     assert!(matches!(status, JobStatus::Running { .. }));
     let calls: Vec<_> = calls.try_iter().collect();
@@ -280,11 +367,12 @@ async fn lip_sync_resumes_after_restart() {
         },
     );
     let job = local_client(&base, video_input::LIP_SYNC)
+        .await
         .submit(&request)
         .await
         .unwrap();
     let receipt: JobReceipt = serde_json::from_str(&serde_json::to_string(&job).unwrap()).unwrap();
-    let fresh = local_client(&base, video_input::LIP_SYNC);
+    let fresh = local_client(&base, video_input::LIP_SYNC).await;
     assert!(matches!(
         fresh.poll(&receipt).await.unwrap(),
         JobStatus::Queued { .. }
@@ -338,6 +426,7 @@ async fn lip_sync_uses_provider_result_url() {
         reply(json!({"video":{"url":"https://assets.example/result.mp4"}})),
     ]);
     let state = local_client(&base, video_input::LIP_SYNC)
+        .await
         .poll(&job(video_input::LIP_SYNC, "job"))
         .await
         .unwrap();
@@ -354,6 +443,7 @@ async fn lip_sync_failures_and_transport() {
         json!({"status":"COMPLETED", "error":"failed FAKE-SECRET"}),
     )]);
     let status = local_client(&base, video_input::LIP_SYNC)
+        .await
         .poll(&job(video_input::LIP_SYNC, "job"))
         .await
         .unwrap();
@@ -361,6 +451,7 @@ async fn lip_sync_failures_and_transport() {
     assert!(!format!("{status:?}").contains("FAKE-SECRET"));
     assert_eq!(calls.try_iter().count(), 1);
     let error = local_client("http://127.0.0.1:1", video_input::LIP_SYNC)
+        .await
         .poll(&job(video_input::LIP_SYNC, "job"))
         .await
         .unwrap_err();
@@ -375,7 +466,7 @@ async fn lip_sync_failures_and_transport() {
 async fn lip_sync_invalid_before_http() {
     use crate::audio::generation::AudioData;
     let (base, calls) = serve(vec![reply(json!({"request_id":"unexpected"}))]);
-    let client = local_client(&base, video_input::LIP_SYNC);
+    let client = local_client(&base, video_input::LIP_SYNC).await;
     let mut request = lip_request();
     request.prompt = "unexpected".into();
     assert_eq!(
@@ -393,7 +484,7 @@ async fn lip_sync_invalid_before_http() {
         client.submit(&request).await.unwrap_err().kind(),
         ErrorKind::Validation
     );
-    let wrong = local_client(&base, video_input::KLING_MOTION);
+    let wrong = local_client(&base, video_input::KLING_MOTION).await;
     assert_eq!(
         wrong.submit(&lip_request()).await.unwrap_err().kind(),
         ErrorKind::UnsupportedCapability
@@ -411,6 +502,7 @@ async fn lip_sync_rejects_foreign_result() {
         json!({"status":"COMPLETED", "response_url":format!("{sink}/result")}),
     )]);
     let err = local_client(&base, video_input::LIP_SYNC)
+        .await
         .poll(&job(video_input::LIP_SYNC, "job"))
         .await
         .unwrap_err();
@@ -424,6 +516,7 @@ async fn lip_sync_rejects_foreign_result() {
 async fn motion_transfer_queue_route() {
     let (base, calls) = serve(vec![reply(json!({"status":"IN_PROGRESS"}))]);
     let status = local_client(&base, video_input::KLING_MOTION)
+        .await
         .poll(&job(video_input::KLING_MOTION, "job"))
         .await
         .unwrap();

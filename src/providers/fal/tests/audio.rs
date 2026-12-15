@@ -162,6 +162,45 @@ async fn qwen_clone_complete_path() {
     assert!(!wires[3].to_lowercase().contains("authorization"));
 }
 
+/// Kling registers one recording and restores its scoped ID from a fresh queue client.
+#[tokio::test]
+async fn kling_voice_registration_replays_its_scoped_identity() {
+    let (base, requests) = serve(vec![
+        reply(super::http::ack("fal-ai/kling-video")),
+        reply(json!({"status":"COMPLETED"})),
+        reply(json!({"voice_id":"registered-voice"})),
+    ]);
+    let mut url = ModelUrl::parse("fal:///fal-ai/kling-video/create-voice").unwrap();
+    url.base_url = Some(base);
+    url.api_key = Some("test-secret".into());
+    let client =
+        crate::providers::create_voice_clone_client(&url, VoiceCloneOptions::default()).unwrap();
+    let mut request = clone_request(vec![1, 2, 3], "audio/wav", "Hello");
+    request.samples[0].transcript = None;
+    let crate::Submission::Queued(job) = client.submit(&request).await.unwrap() else {
+        panic!("expected registration receipt")
+    };
+    let saved = serde_json::to_vec(&job).unwrap();
+    drop(client);
+    let client =
+        crate::providers::create_voice_clone_client(&url, VoiceCloneOptions::default()).unwrap();
+    let crate::JobStatus::Succeeded(voice) = client
+        .poll(&serde_json::from_slice(&saved).unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!("expected registered voice")
+    };
+    assert_eq!(voice, Voice::id("fal/kling-video", "registered-voice"));
+    let wires: Vec<_> = requests.try_iter().collect();
+    assert_eq!(wires.len(), 3);
+    let (_, body) = wires[0].split_once("\r\n\r\n").unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(body).unwrap(),
+        json!({"voice_url":"data:audio/wav;base64,AQID"})
+    );
+}
+
 /// Cloning rejects invalid inputs and speech endpoints before any HTTP request is made.
 #[tokio::test]
 async fn qwen_clone_validates_inputs_and_capability() {

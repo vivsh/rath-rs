@@ -1,9 +1,9 @@
 //! Shared ONNX loading and CPU tensor preparation for the still-image pose models.
-use super::{
+use crate::RathError;
+use crate::processing::{
     LocalIssue, LocalMediaDiagnostic, LocalStage, diagnostic::io_error, image::invalid, still,
     still_codec,
 };
-use crate::RathError;
 use image::RgbaImage;
 use std::{fs::File, io::BufReader, path::Path, sync::Arc};
 use tract_onnx::{
@@ -16,12 +16,11 @@ use tract_onnx::{
 /// Opens and compiles one supported model on the blocking pool. The caller retains its plan.
 pub(super) async fn load(
     op: &'static str,
-    path: &Path,
+    path: std::path::PathBuf,
     side: usize,
     input: &'static str,
     outputs: &'static [(&'static str, &'static [usize])],
 ) -> Result<Arc<TypedRunnableModel>, RathError> {
-    let path = path.to_owned();
     tokio::task::spawn_blocking(move || load_plan(op, &path, side, input, outputs))
         .await
         .map_err(|error| io_error(op, LocalStage::Validation, std::io::Error::other(error)))?

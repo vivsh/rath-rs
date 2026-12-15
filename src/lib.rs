@@ -18,7 +18,8 @@
 //!     match provider {
 //!         rath::Provider::Gemini | rath::Provider::Ollama | rath::Provider::OpenAi |
 //!         rath::Provider::OpenRouter | rath::Provider::Fal | rath::Provider::Anthropic |
-//!         rath::Provider::ElevenLabs | rath::Provider::FastEmbed | rath::Provider::External(_) => ()
+//!         rath::Provider::WaveSpeed | rath::Provider::Krea | rath::Provider::Replicate |
+//!         rath::Provider::ElevenLabs | rath::Provider::FastEmbed | rath::Provider::Onnx | rath::Provider::External(_) => ()
 //!     }
 //! }
 //! ```
@@ -50,12 +51,15 @@ pub mod images;
 pub mod llm;
 /// Single-step native still-image processing and FFmpeg-backed audio and video processing.
 #[cfg(feature = "local-media")]
-pub mod local;
+pub mod processing;
 mod providers;
 pub mod registry;
 #[cfg(any(feature = "downloads", feature = "local-media"))]
 mod staging;
 pub mod video;
+/// Typed face detection and pose estimation from borrowed still images.
+#[cfg(any(feature = "local-face-detection", feature = "local-pose"))]
+pub mod vision;
 
 pub use core::{
     ErrorBody, ErrorKind, GenerationMetadata, ModelUrl, Provider, ProviderCost, RathError,

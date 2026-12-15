@@ -69,7 +69,7 @@ struct ErrorDetails {
     retry_after: Option<String>,
     response_body: Option<ErrorBody>,
     #[cfg(feature = "local-media")]
-    local: Option<Box<crate::local::LocalMediaDiagnostic>>,
+    local: Option<Box<crate::processing::LocalMediaDiagnostic>>,
     #[source]
     source: Option<RathError>,
 }
@@ -136,7 +136,7 @@ impl RathError {
     pub fn with_local_media(
         mut self,
         operation: &'static str,
-        diagnostic: crate::local::LocalMediaDiagnostic,
+        diagnostic: crate::processing::LocalMediaDiagnostic,
     ) -> Self {
         if self.inner.operation.is_some() || self.inner.provider.is_some() {
             self = Self::new(self.kind(), "local media operation failed").with_source(self);
@@ -157,7 +157,7 @@ impl RathError {
 
     /// Borrows local media evidence for this level of the error chain.
     #[cfg(feature = "local-media")]
-    pub fn local_media(&self) -> Option<&crate::local::LocalMediaDiagnostic> {
+    pub fn local_media(&self) -> Option<&crate::processing::LocalMediaDiagnostic> {
         self.inner.local.as_deref()
     }
 

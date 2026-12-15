@@ -1,4 +1,4 @@
-use super::{anthropic, elevenlabs, fal, gemini, ollama, openai, openrouter};
+use super::{anthropic, elevenlabs, fal, gemini, ollama, openai, openrouter, queued_media};
 use crate::audio::music::{MusicClient, MusicOptions};
 use crate::audio::sound::{SoundClient, SoundOptions};
 use crate::audio::stt::{SttClient, SttOptions};
@@ -51,19 +51,18 @@ pub(crate) fn create_llm_client(
         Provider::OpenRouter => openrouter::new_client(url, options),
         Provider::Anthropic => anthropic::new_client(url, options),
         Provider::Ollama => ollama::new_client(url, options),
-        Provider::Fal | Provider::ElevenLabs | Provider::FastEmbed | Provider::External(_) => {
-            Err(RathError::unsupported(url.provider.clone(), "llm"))
-        }
+        _ => Err(RathError::unsupported(url.provider.clone(), "llm")),
     }
     .map_err(|error| construction_error(error, url))
 }
 
-/// Selects a supported embedding adapter or returns an unsupported capability error.
-pub(crate) fn create_embedding_client(
+/// Dispatches to the local session loader or a remote embedding backend without inference.
+pub(crate) async fn create_embedding_client(
     url: &ModelUrl,
     options: EmbeddingOptions,
 ) -> Result<EmbeddingClient, RathError> {
     match url.provider {
+        Provider::FastEmbed => return super::local_embeddings(url, options).await,
         Provider::Gemini => gemini::new_embedding_client(url, options),
         Provider::OpenAi => openai::new_embedding_client(url, options),
         Provider::Ollama => ollama::new_embedding_client(url, options),
@@ -81,6 +80,9 @@ pub(crate) fn create_image_client(
         Provider::Gemini => gemini::new_image_client(url, options),
         Provider::Fal => fal::new_image_client(url, options),
         Provider::OpenRouter => openrouter::new_image_client(url, options),
+        Provider::WaveSpeed | Provider::Krea | Provider::Replicate => {
+            queued_media::image(url, options)
+        }
         _ => Err(RathError::unsupported(url.provider.clone(), "image")),
     }
     .map_err(|error| construction_error(error, url))
@@ -148,14 +150,17 @@ pub(crate) fn create_stt_client(
 }
 
 /// Selects a supported video adapter or returns an unsupported capability error.
-pub(crate) fn create_video_client(
+pub(crate) async fn create_video_client(
     url: &ModelUrl,
     options: VideoOptions,
 ) -> Result<VideoClient, RathError> {
     match url.provider {
         Provider::Gemini => gemini::new_video_client(url, options),
-        Provider::Fal => fal::new_video_client(url, options),
+        Provider::Fal => crate::registry::ProviderFactory::create(&fal::Fal, url, options).await,
         Provider::OpenRouter => openrouter::new_video_client(url, options),
+        Provider::WaveSpeed | Provider::Krea | Provider::Replicate => {
+            queued_media::video(url, options)
+        }
         _ => Err(RathError::unsupported(url.provider.clone(), "video")),
     }
     .map_err(|error| construction_error(error, url))
@@ -170,8 +175,11 @@ fn construction_error(error: RathError, url: &ModelUrl) -> RathError {
         Provider::Anthropic => "ANTHROPIC_API_KEY",
         Provider::Ollama => "OLLAMA_API_KEY",
         Provider::Fal => "FAL_KEY",
+        Provider::WaveSpeed => "WAVESPEED_API_KEY",
+        Provider::Krea => "KREA_API_KEY",
+        Provider::Replicate => "REPLICATE_API_TOKEN",
         Provider::ElevenLabs => "ELEVENLABS_API_KEY",
-        Provider::FastEmbed | Provider::External(_) => {
+        Provider::Onnx | Provider::FastEmbed | Provider::External(_) => {
             return error
                 .with_context(url.provider.clone(), "client construction")
                 .sanitized(&url.api_key.as_deref().into_iter().collect::<Vec<_>>());

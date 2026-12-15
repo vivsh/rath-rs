@@ -14,8 +14,9 @@ struct Backend {
     url: ModelUrl,
     options: LlmOptions,
 }
-impl ProviderFactory for Factory {
-    async fn llm(&self, url: &ModelUrl, options: LlmOptions) -> Result<LlmClient, RathError> {
+impl ProviderFactory<LlmOptions> for Factory {
+    type Client = LlmClient;
+    async fn create(&self, url: &ModelUrl, options: LlmOptions) -> Result<LlmClient, RathError> {
         Ok(LlmClient::from_backend(Backend {
             url: url.clone(),
             options,
@@ -38,8 +39,10 @@ impl LlmBackend for Backend {
 }
 
 struct Reject(Arc<AtomicUsize>);
-impl ProviderFactory for Reject {
-    async fn llm(&self, url: &ModelUrl, _: LlmOptions) -> Result<LlmClient, RathError> {
+impl ProviderFactory<LlmOptions> for Reject {
+    type Client = LlmClient;
+    /// Return diagnostic evidence and a credential-bearing cause to exercise registry redaction.
+    async fn create(&self, url: &ModelUrl, _: LlmOptions) -> Result<LlmClient, RathError> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Err(
             RathError::new(ErrorKind::UnsupportedCapability, "custom factory refusal")
@@ -56,7 +59,9 @@ impl ProviderFactory for Reject {
 /// Built-in aliases retain identity, URL precedence and an executable client after registry disposal.
 #[tokio::test]
 async fn builtin_interception_precedence_and_lifetime() {
-    let registry = ProviderRegistry::with_builtin_factory(Factory);
+    let registry = ProviderRegistry::new()
+        .with_llm_factory(Provider::Anthropic, Factory)
+        .unwrap();
     let client = registry
         .llm(
             "claude:///nested/model?thinking=off&temperature=0.2&base_url=http://127.0.0.1:1",
@@ -81,9 +86,28 @@ async fn builtin_interception_precedence_and_lifetime() {
 #[tokio::test]
 async fn external_registrations_remain_independent() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let registry = ProviderRegistry::with_builtin_factory(Reject(calls.clone()))
-        .register("acme", Factory)
+    let shared = Arc::new(Reject(calls.clone()));
+    let mut isolated = ProviderRegistry::new();
+    for provider in Provider::builtins() {
+        isolated = isolated.with_llm_factory(provider, shared.clone()).unwrap();
+    }
+    let registry = isolated
+        .with_llm_factory(Provider::External("acme".into()), Factory)
         .unwrap();
+    for provider in Provider::builtins() {
+        let raw = format!("{}:///model", provider.as_str());
+        let error = registry
+            .llm(&raw, LlmOptions::default())
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.message(), "custom factory refusal");
+        assert_eq!(error.provider(), Some(&provider));
+    }
+    assert_eq!(
+        calls.swap(0, Ordering::SeqCst),
+        Provider::builtins().count()
+    );
     let client = registry
         .llm("acme:///model", LlmOptions::default())
         .await
@@ -100,7 +124,11 @@ async fn external_registrations_remain_independent() {
     assert_eq!(error.kind(), ErrorKind::UnsupportedCapability);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(
-        registry.register("ollama", Factory).err().unwrap().kind(),
+        registry
+            .with_llm_factory(Provider::External("ollama".into()), Factory)
+            .err()
+            .unwrap()
+            .kind(),
         ErrorKind::Validation
     );
 }
@@ -109,7 +137,9 @@ async fn external_registrations_remain_independent() {
 #[tokio::test]
 async fn custom_error_is_preserved_without_fallback() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let registry = ProviderRegistry::with_builtin_factory(Reject(calls.clone()));
+    let registry = ProviderRegistry::new()
+        .with_llm_factory(Provider::Ollama, Reject(calls.clone()))
+        .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let error = registry
         .llm("ollama:///model?api_key_env=PATH", LlmOptions::default())
@@ -136,7 +166,9 @@ async fn custom_error_is_preserved_without_fallback() {
 #[tokio::test]
 async fn validation_precedes_custom_dispatch() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let registry = ProviderRegistry::with_builtin_factory(Reject(calls.clone()));
+    let registry = ProviderRegistry::new()
+        .with_llm_factory(Provider::Ollama, Reject(calls.clone()))
+        .unwrap();
     let error = registry
         .llm(
             "ollama:///model?base_url=ftp://example.com",
@@ -156,4 +188,56 @@ async fn validation_precedes_custom_dispatch() {
         .unwrap();
     assert_eq!(error.kind(), ErrorKind::Validation);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+/// An explicit rejection on an enabled provider is final and leaves sibling capabilities usable.
+#[tokio::test]
+async fn override_rejection_does_not_disable_other_defaults() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let registry = ProviderRegistry::with_builtins()
+        .with_llm_factory(Provider::Ollama, Reject(calls.clone()))
+        .unwrap();
+    let error = registry
+        .llm("ollama:///test", Default::default())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.message(), "custom factory refusal");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    registry
+        .embeddings("ollama:///test", Default::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        registry
+            .with_llm_factory(Provider::Ollama, Factory)
+            .err()
+            .unwrap()
+            .kind(),
+        ErrorKind::Validation
+    );
+}
+
+/// Aliases resolve to the same registration key and the original compatibility target survives dispatch.
+#[tokio::test]
+async fn aliases_retain_their_target_and_contract() {
+    let registry = ProviderRegistry::with_builtins()
+        .with_compatible_model("claude:///studio-next", "anthropic:///studio-base")
+        .unwrap()
+        .with_llm_factory(Provider::Anthropic, Factory)
+        .unwrap();
+    for scheme in ["anthropic", "claude"] {
+        let client = registry
+            .llm(&format!("{scheme}:///studio-next"), Default::default())
+            .await
+            .unwrap();
+        assert_eq!(client.model_url().provider(), &Provider::Anthropic);
+        assert_eq!(client.model_url().model(), "studio-next");
+        assert_eq!(client.model_url().contract_model(), "studio-base");
+    }
+    assert!(
+        registry
+            .with_llm_factory(Provider::External("claude".into()), Factory)
+            .is_err()
+    );
 }

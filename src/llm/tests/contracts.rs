@@ -35,8 +35,9 @@ impl LlmBackend for DummyClient {
     }
 }
 
-impl crate::registry::ProviderFactory for DummyFactory {
-    async fn llm(&self, _: &ModelUrl, _: LlmOptions) -> Result<LlmClient, RathError> {
+impl crate::registry::ProviderFactory<LlmOptions> for DummyFactory {
+    type Client = LlmClient;
+    async fn create(&self, _: &ModelUrl, _: LlmOptions) -> Result<LlmClient, RathError> {
         Ok(LlmClient::from_backend(DummyClient::new()))
     }
 }
@@ -228,7 +229,10 @@ fn decode_output_text_parses_json_when_json_mode_enabled() {
 async fn factory_constructs_client() {
     use crate::registry::ProviderFactory;
     let url = ModelUrl::parse("openai:///test-model").unwrap();
-    let client = DummyFactory.llm(&url, LlmOptions::default()).await.unwrap();
+    let client = DummyFactory
+        .create(&url, LlmOptions::default())
+        .await
+        .unwrap();
     assert!(matches!(
         client.execute(&[Message::user("hi")]).await.unwrap().output,
         LlmOutput::Output(_)

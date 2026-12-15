@@ -3,6 +3,7 @@ use super::queue;
 use super::{FalClient, video_input, video_media, webhook};
 use crate::core::error::{http, provider_failure};
 use crate::core::{ModelUrl, Provider, RathError};
+use crate::registry::Translator;
 use crate::video::VideoBackend;
 use crate::video::{
     VideoClient, VideoData, VideoEvent, VideoJobStatus, VideoOptions, VideoRequest, VideoResponse,
@@ -11,13 +12,42 @@ use crate::{JobOperation, JobReceipt, JobStatus};
 use serde_json::Value;
 use std::time::Duration;
 
-/// Constructs a video-only transport without changing other Fal clients.
-pub(crate) fn new_client(url: &ModelUrl, options: VideoOptions) -> Result<VideoClient, RathError> {
-    if let Some(reference) = url.compatibility_model.as_deref() {
-        video_input::validate_reference_model(reference)?;
+/// Stateless constructor for the fal queue protocol.
+pub(crate) struct Fal;
+
+impl crate::registry::ProviderFactory<VideoOptions> for Fal {
+    type Client = VideoClient;
+    const ACCEPTS_TRANSLATORS: bool = true;
+
+    /// Resolves an application rule, Wan or the general fal video contract once.
+    async fn create(
+        &self,
+        url: &ModelUrl,
+        options: VideoOptions,
+    ) -> Result<VideoClient, RathError> {
+        if let Some(reference) = url.compatibility_model.as_deref() {
+            video_input::validate_reference_model(reference)?;
+        }
+        video_input::validate_config(&options.provider_config)?;
+        let defaults = options.provider_config;
+        match options.translator {
+            Some(mapper) => bind::<true>(url, defaults, mapper),
+            None if url.contract_model() == video_input::WAN_I2V => {
+                bind::<false>(url, defaults, std::sync::Arc::new(video_input::wan))
+            }
+            None => bind::<false>(url, defaults, std::sync::Arc::new(video_input::translate)),
+        }
     }
-    video_input::validate_config(&options.provider_config)?;
-    let mut client = FalClient::new(url, options.provider_config, "video")?;
+}
+
+/// The built-in queue envelope owns the lip-sync selector. Custom mappings own only their inputs.
+fn bind<const CUSTOM: bool>(
+    url: &ModelUrl,
+    defaults: Option<Value>,
+    mapper: std::sync::Arc<dyn Translator<VideoRequest>>,
+) -> Result<VideoClient, RathError> {
+    let mut client = FalClient::<_, CUSTOM>::new(url, defaults, "video")?;
+    client.translator = Some(mapper);
     if video_media::url(&client.queue_base_url)?.query().is_some() {
         return Err(video_input::invalid(
             "video base_url must not contain a query",
@@ -40,9 +70,32 @@ pub(crate) fn new_client(url: &ModelUrl, options: VideoOptions) -> Result<VideoC
     Ok(VideoClient::from_backend(client))
 }
 
-impl VideoBackend for FalClient {
+impl<const CUSTOM: bool> FalClient<dyn Translator<VideoRequest>, CUSTOM> {
+    /// Keeps native submissions outside typed mapping and attaches only provider-owned fields.
+    fn video_fields(
+        &self,
+        request: &VideoRequest,
+        validation_only: bool,
+    ) -> Result<serde_json::Map<String, Value>, RathError> {
+        if let crate::video::VideoInput::Native { payload } = request.input() {
+            return video_input::native(&self.provider_config, request, payload, validation_only);
+        }
+        let mut fields = self.translate(
+            request,
+            request.provider_config(),
+            "video input",
+            validation_only,
+        )?;
+        if !CUSTOM && !validation_only {
+            video_input::bind_lip_sync(request.input(), &mut fields);
+        }
+        Ok(fields)
+    }
+}
+
+impl<const CUSTOM: bool> VideoBackend for FalClient<dyn Translator<VideoRequest>, CUSTOM> {
     fn validate(&self, request: &VideoRequest) -> Result<(), RathError> {
-        video_input::validate(self.contract_model(), &self.provider_config, request)
+        self.video_fields(request, true).map(drop)
     }
     fn supports_webhook_url(&self) -> bool {
         true
@@ -51,12 +104,13 @@ impl VideoBackend for FalClient {
     async fn submit(&self, request: &VideoRequest) -> Result<JobReceipt, RathError> {
         VideoBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
     }
+    /// Constructs one video payload and sends it with the caller’s validated headers.
     async fn submit_with_headers(
         &self,
         request: &VideoRequest,
         headers: &::http::HeaderMap,
     ) -> Result<JobReceipt, RathError> {
-        let payload = video_input::payload(self.contract_model(), &self.provider_config, request)?;
+        let payload = self.video_fields(request, false)?;
         queue::submit(
             self,
             headers,
@@ -116,7 +170,10 @@ pub(super) fn extract_videos(raw: &Value) -> Vec<VideoData> {
 }
 
 /// Validates required video output fields and preserves the full result on failure.
-fn decode_video(response_raw: Value, client: &FalClient) -> Result<VideoResponse, RathError> {
+fn decode_video<const CUSTOM: bool>(
+    response_raw: Value,
+    client: &FalClient<impl ?Sized, CUSTOM>,
+) -> Result<VideoResponse, RathError> {
     let videos = extract_videos(&response_raw);
     if videos.is_empty() {
         return Err(
@@ -138,14 +195,20 @@ fn decode_video(response_raw: Value, client: &FalClient) -> Result<VideoResponse
 }
 
 /// Decodes a successful authenticated webhook into its serializable event payload.
-pub(super) fn completed_video(raw: Value, client: &FalClient) -> Result<VideoJobStatus, RathError> {
+pub(super) fn completed_video<const CUSTOM: bool>(
+    raw: Value,
+    client: &FalClient<impl ?Sized, CUSTOM>,
+) -> Result<VideoJobStatus, RathError> {
     Ok(VideoJobStatus::Succeeded {
         response: decode_video(raw, client)?,
     })
 }
 
 /// Recognizes failed-job envelopes without treating partial job output as a successful video.
-pub(super) fn video_failure(raw: &Value, client: &FalClient) -> Option<VideoJobStatus> {
+pub(super) fn video_failure<const CUSTOM: bool>(
+    raw: &Value,
+    client: &FalClient<impl ?Sized, CUSTOM>,
+) -> Option<VideoJobStatus> {
     raw.get("error").filter(|error| !error.is_null())?;
     let error = provider_failure(Provider::Fal, "video result", raw, &[&client.api_key]);
     Some(VideoJobStatus::Failed {

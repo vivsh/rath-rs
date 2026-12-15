@@ -9,7 +9,7 @@
 use rath::{
     ErrorKind,
     downloads::{self, Package},
-    local::MediaProcessorOptions,
+    processing::MediaProcessorOptions,
 };
 
 /// Explicit package installation supplies the executables needed with PATH empty.

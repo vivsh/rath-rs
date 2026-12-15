@@ -5,6 +5,7 @@ use super::*;
 fn serialized_identities_remain_distinct() {
     for (provider, wire) in [
         (Provider::OpenAi, serde_json::json!("OpenAi")),
+        (Provider::Onnx, serde_json::json!("Onnx")),
         (Provider::Fal, serde_json::json!("Fal")),
         (
             Provider::External("acme".into()),
@@ -17,4 +18,19 @@ fn serialized_identities_remain_distinct() {
     assert_eq!(Provider::External("acme".into()).as_str(), "acme");
     assert_eq!(builtin("claude"), Some(Provider::Anthropic));
     assert_eq!(builtin("acme"), None);
+}
+
+/// Every canonical provider has one unique spelling. Aliases must never create a second key.
+#[test]
+fn canonical_schemes_round_trip_once() {
+    let mut schemes = std::collections::BTreeSet::new();
+    for provider in Provider::builtins() {
+        assert!(schemes.insert(provider.as_str().to_owned()));
+        assert_eq!(builtin(provider.as_str()), Some(provider));
+    }
+    assert_eq!(schemes.len(), 12);
+    assert!(!schemes.contains("claude"));
+    assert!(schemes.contains("fastembed"));
+    assert!(schemes.contains("onnx"));
+    assert_eq!(builtin("claude"), builtin("anthropic"));
 }

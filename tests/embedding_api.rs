@@ -48,19 +48,37 @@ impl EmbeddingBackend for Backend {
         ))
     }
 }
-impl ProviderFactory for Factory {
-    async fn embeddings(
+impl ProviderFactory<EmbeddingOptions> for Factory {
+    type Client = EmbeddingClient;
+    /// Check local setup at the override boundary and supply a synthetic backend for external calls.
+    async fn create(
         &self,
-        _: &ModelUrl,
-        _: EmbeddingOptions,
+        url: &ModelUrl,
+        options: EmbeddingOptions,
     ) -> Result<EmbeddingClient, RathError> {
+        if url.provider() == &rath::Provider::FastEmbed {
+            assert_eq!(url.model(), "fixture");
+            let setup = options.fastembed.unwrap();
+            assert_eq!(setup.cache_dir(), std::path::Path::new("unused"));
+            assert_eq!(setup.revision(), "fixture-revision");
+            assert_eq!(setup.batch_size(), 3);
+            assert_eq!(setup.max_length(), 64);
+            assert_eq!(setup.intra_threads(), 2);
+            assert!(!setup.download());
+            return Err(RathError::new(
+                rath::ErrorKind::UnsupportedCapability,
+                "fixture rejected",
+            ));
+        }
         Ok(EmbeddingClient::from_backend(Backend))
     }
 }
 /// External extension authors need no async macro or crate-private API.
 #[tokio::test]
 async fn external_backend_survives_registry() {
-    let registry = ProviderRegistry::new().register("acme", Factory).unwrap();
+    let registry = ProviderRegistry::new()
+        .with_embeddings_factory(rath::Provider::External("acme".into()), Factory)
+        .unwrap();
     let client = registry
         .embeddings("acme:///model", EmbeddingOptions::default())
         .await
@@ -97,4 +115,30 @@ async fn openai_native_defaults_and_dimensions() {
     assert_eq!(payload["user"], "request");
     assert_eq!(payload["dimensions"], 2);
     assert_eq!(payload["model"], "bound");
+}
+
+/// A local override receives the original typed setup without native loading or a feature dependency.
+#[tokio::test]
+async fn fastembed_can_be_overridden_without_loading_a_session() {
+    use rath::Provider;
+    use rath::embeddings::FastEmbedOptions;
+
+    let registry = ProviderRegistry::with_builtins()
+        .with_embeddings_factory(Provider::FastEmbed, Factory)
+        .unwrap();
+    let setup = FastEmbedOptions::new("unused")
+        .with_revision("fixture-revision")
+        .with_batch_size(3)
+        .with_max_length(64)
+        .with_intra_threads(2);
+    let error = registry
+        .embeddings(
+            "fastembed:///fixture",
+            EmbeddingOptions::default().with_fastembed(setup),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.message(), "fixture rejected");
+    assert_eq!(error.provider(), Some(&Provider::FastEmbed));
 }

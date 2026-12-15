@@ -2,11 +2,10 @@
 
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use rath::{
-    RathError,
-    local::{
-        CropRect, DetectFaces, DetectedFace, ExecuteLocal, FaceDetector, ImageInput, LocalIssue,
-        Rect,
-    },
+    ErrorKind, ModelUrl, Provider, RathError,
+    processing::{ExecuteLocal, ImageInput, LocalIssue, Rect},
+    registry::{ProviderFactory, ProviderRegistry},
+    vision::{DetectFaces, DetectedFace, FaceDetectionOptions, FaceDetector},
 };
 use std::{io::Cursor, path::PathBuf};
 
@@ -27,7 +26,7 @@ async fn mock_returns_a_reusable_crop() {
         .execute(DetectFaces::new(b"fixture").with_min_score(0.75))
         .await
         .unwrap();
-    let crop: CropRect = Rect::new(10, 20, 30, 40);
+    let crop: Rect = Rect::new(10, 20, 30, 40);
     assert_eq!(faces[0].bounds, crop);
     assert_eq!(faces[0].score, 0.9);
 }
@@ -36,7 +35,11 @@ async fn mock_returns_a_reusable_crop() {
 #[tokio::test]
 async fn missing_model_reports_a_loading_failure() {
     let dir = tempfile::tempdir().unwrap();
-    let Err(error) = FaceDetector::human(&dir.path().join("missing.onnx")).await else {
+    let Err(error) = FaceDetectionOptions::default()
+        .with_model_file(dir.path().join("missing.onnx"))
+        .create("onnx:///yunet")
+        .await
+    else {
         panic!("missing model unexpectedly loaded");
     };
     assert_eq!(error.operation(), Some("load_face_detector"));
@@ -65,7 +68,7 @@ fn blank_image() -> Vec<u8> {
 #[ignore = "requires separately downloaded face model and fixture files"]
 async fn real_yunet_detects_human_face() {
     let dir = fixtures();
-    let detector = FaceDetector::human(&dir.join("yunet.onnx")).await.unwrap();
+    let detector = FaceDetector::human(dir.join("yunet.onnx")).await.unwrap();
     let photo = dir.join("astronaut.png");
     let faces = detector.execute(DetectFaces::new(&photo)).await.unwrap();
     let bounds = &faces.first().expect("expected the astronaut's face").bounds;
@@ -97,7 +100,7 @@ async fn real_yunet_detects_human_face() {
 #[ignore = "requires separately downloaded face model and fixture files"]
 async fn real_deepghs_detects_anime_face() {
     let dir = fixtures();
-    let detector = FaceDetector::anime(&dir.join("anime-face.onnx"))
+    let detector = FaceDetector::anime(dir.join("anime-face.onnx"))
         .await
         .unwrap();
     let image = dir.join("anime-portrait.jpg");
@@ -128,7 +131,11 @@ async fn real_deepghs_detects_anime_face() {
             .unwrap()
             .is_empty()
     );
-    let Err(error) = FaceDetector::anime(&dir.join("yunet.onnx")).await else {
+    let Err(error) = FaceDetectionOptions::default()
+        .with_model_file(dir.join("yunet.onnx"))
+        .create("onnx:///animeface")
+        .await
+    else {
         panic!("human weights unexpectedly loaded as an anime model");
     };
     assert_eq!(error.operation(), Some("load_face_detector"));
@@ -136,4 +143,173 @@ async fn real_deepghs_detects_anime_face() {
         error.local_media().unwrap().issue,
         LocalIssue::InvalidRequest
     );
+}
+
+impl ProviderFactory<FaceDetectionOptions> for FixtureDetector {
+    type Client = FaceDetector;
+    async fn create(
+        &self,
+        url: &ModelUrl,
+        options: FaceDetectionOptions,
+    ) -> Result<FaceDetector, RathError> {
+        assert_eq!(url.model(), "yunet");
+        assert_eq!(
+            options.model_file(),
+            Some(std::path::Path::new("mock.onnx"))
+        );
+        Ok(FaceDetector::from_backend(Self))
+    }
+}
+
+/// The selected factory sees the file but can inject a mock without touching it.
+#[tokio::test]
+async fn registered_faces_outlive_the_registry() {
+    let registry = ProviderRegistry::with_builtins()
+        .with_face_detection_factory(Provider::Onnx, FixtureDetector)
+        .unwrap();
+    let client = registry
+        .face_detection(
+            "onnx:///yunet",
+            FaceDetectionOptions::default().with_model_file("mock.onnx"),
+        )
+        .await
+        .unwrap();
+    drop(registry);
+    let bytes = b"fixture".to_vec();
+    let faces = client
+        .execute(DetectFaces::new(&bytes).with_min_score(0.75))
+        .await
+        .unwrap();
+    assert_eq!(faces[0].bounds, Rect::new(10, 20, 30, 40));
+    assert_eq!(bytes, b"fixture");
+}
+
+/// Invalid choices are rejected before any graph or media is opened.
+#[tokio::test]
+async fn missing_files_and_unsupported_routes_are_distinct() {
+    for (uri, expected) in [
+        ("onnx:///yunet", ErrorKind::Validation),
+        ("onnx:///unknown", ErrorKind::UnsupportedCapability),
+        ("fal:///yunet", ErrorKind::UnsupportedCapability),
+    ] {
+        let error = FaceDetectionOptions::default()
+            .create(uri)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), expected);
+    }
+}
+
+/// An explicit refusal is final, including when a built-in detector could open the same model.
+#[tokio::test]
+async fn selected_face_factory_cannot_fall_back() {
+    struct Reject;
+    impl ProviderFactory<FaceDetectionOptions> for Reject {
+        type Client = FaceDetector;
+        async fn create(
+            &self,
+            _: &ModelUrl,
+            _: FaceDetectionOptions,
+        ) -> Result<FaceDetector, RathError> {
+            Err(RathError::new(
+                ErrorKind::UnsupportedCapability,
+                "mock refused",
+            ))
+        }
+    }
+    let registry = ProviderRegistry::with_builtins()
+        .with_face_detection_factory(Provider::Onnx, Reject)
+        .unwrap();
+    let error = registry
+        .face_detection("onnx:///yunet", Default::default())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.message(), "mock refused");
+    assert_eq!(error.provider(), Some(&Provider::Onnx));
+    let error = registry
+        .face_detection("onnx:///yunet?api_key_env=NO_SECRET", Default::default())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), ErrorKind::InvalidUrl);
+    assert!(
+        registry
+            .with_face_detection_factory(Provider::Onnx, FixtureDetector)
+            .is_err()
+    );
+}
+
+/// The two exports keep their distinct source rectangles, scores and thresholds after construction.
+#[tokio::test]
+#[ignore = "requires separately downloaded face model and fixture files"]
+async fn real_face_factories_keep_source_coordinates_and_scores() {
+    let dir = fixtures();
+    let registry = ProviderRegistry::with_builtins();
+    for (url, model, input, expected, score) in [
+        (
+            "onnx:///yunet",
+            "yunet.onnx",
+            "astronaut.png",
+            Rect::new(178, 62, 92, 113),
+            0.943366,
+        ),
+        (
+            "onnx:///animeface",
+            "anime-face.onnx",
+            "anime-portrait.jpg",
+            Rect::new(169, 354, 563, 569),
+            0.854479,
+        ),
+    ] {
+        let client = registry
+            .face_detection(
+                url,
+                FaceDetectionOptions::default().with_model_file(dir.join(model)),
+            )
+            .await
+            .unwrap();
+        let bytes = tokio::fs::read(dir.join(input)).await.unwrap();
+        let request = DetectFaces::new(&bytes);
+        let faces = client.execute(request).await.unwrap();
+        assert_eq!(faces.len(), 1);
+        let bounds = &faces[0].bounds;
+        for (actual, want) in [
+            (bounds.x, expected.x),
+            (bounds.y, expected.y),
+            (bounds.width, expected.width),
+            (bounds.height, expected.height),
+        ] {
+            assert!(actual.abs_diff(want) <= 1, "{faces:?}");
+        }
+        assert!((faces[0].score - score).abs() < 0.001, "{faces:?}");
+        assert!(
+            client
+                .execute(request.with_min_score(1.))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+/// Swapping the real detector exports must fail during construction, before any inference.
+#[tokio::test]
+#[ignore = "requires separately downloaded face models"]
+async fn face_constructors_reject_swapped_weights() {
+    let dir = fixtures();
+    for error in [
+        FaceDetector::human(dir.join("anime-face.onnx"))
+            .await
+            .err()
+            .unwrap(),
+        FaceDetector::anime(dir.join("yunet.onnx"))
+            .await
+            .err()
+            .unwrap(),
+    ] {
+        assert_eq!(error.kind(), ErrorKind::Validation);
+        assert!(error.local_media().is_some());
+    }
 }

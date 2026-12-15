@@ -108,7 +108,7 @@ impl LocalMediaDiagnostic {
     }
 
     /// Classify this local issue and attach it to a provider-independent Rath error.
-    pub(super) fn error(self, op: &'static str, msg: impl Into<String>) -> RathError {
+    pub(crate) fn error(self, op: &'static str, msg: impl Into<String>) -> RathError {
         let kind = match self.issue {
             LocalIssue::InvalidRequest
             | LocalIssue::TargetExists
@@ -125,7 +125,7 @@ impl LocalMediaDiagnostic {
     }
 }
 
-pub(super) fn io_error(op: &'static str, stage: LocalStage, e: io::Error) -> RathError {
+pub(crate) fn io_error(op: &'static str, stage: LocalStage, e: io::Error) -> RathError {
     let issue = if stage == LocalStage::Commit && e.kind() == io::ErrorKind::AlreadyExists {
         LocalIssue::TargetExists
     } else {

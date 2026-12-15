@@ -67,8 +67,8 @@ async fn pan_zoom_endpoints_and_overlays() {
     let logo = png(RgbaImage::from_pixel(12, 12, Rgba([0, 0, 255, 255])));
     let timed = png(RgbaImage::from_pixel(12, 12, Rgba([255, 255, 255, 255])));
     let video = dir.path().join("pan.mp4");
-    let start = CropRect::new(0, 0, 96, 72);
-    let end = CropRect::new(48, 24, 64, 48);
+    let start = Rect::new(0, 0, 96, 72);
+    let end = Rect::new(48, 24, 64, 48);
     let canvas = Canvas::exact(64, 48);
     let r = MediaProcessorOptions::default().create().await.unwrap();
     r.execute(
@@ -91,7 +91,7 @@ async fn pan_zoom_endpoints_and_overlays() {
             .is_none()
     );
     let mut still = Vec::new();
-    for (i, crop) in [start, CropRect::new(24, 12, 80, 60), end]
+    for (i, crop) in [start, Rect::new(24, 12, 80, 60), end]
         .into_iter()
         .enumerate()
     {
@@ -131,16 +131,16 @@ async fn still_clip_single_frame_hold_and_invalid_moves() {
         .unwrap();
     let output = dir.path().join("hold.mp4");
     let r = MediaProcessorOptions::default().create().await.unwrap();
-    let crop = CropRect::new(0, 0, 64, 48);
+    let crop = Rect::new(0, 0, 64, 48);
     r.execute(RenderStillClip::new(&source, &output, 1).with_pan_zoom(crop.clone(), crop.clone()))
         .await
         .unwrap();
     assert_eq!(rgb(&output).await.len(), 64 * 48 * 3);
     let invalid = dir.path().join("invalid.mp4");
     for (frames, end) in [
-        (1, CropRect::new(8, 6, 48, 36)),
-        (2, CropRect::new(40, 28, 48, 36)),
-        (2, CropRect::new(8, 6, 48, 32)),
+        (1, Rect::new(8, 6, 48, 36)),
+        (2, Rect::new(40, 28, 48, 36)),
+        (2, Rect::new(8, 6, 48, 32)),
     ] {
         let error = r
             .execute(

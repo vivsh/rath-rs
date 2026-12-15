@@ -17,8 +17,9 @@ struct Client {
     submissions: Arc<AtomicUsize>,
 }
 
-impl ProviderFactory for VideoFixture {
-    async fn video(&self, url: &ModelUrl, _: VideoOptions) -> Result<VideoClient, RathError> {
+impl ProviderFactory<VideoOptions> for VideoFixture {
+    type Client = VideoClient;
+    async fn create(&self, url: &ModelUrl, _: VideoOptions) -> Result<VideoClient, RathError> {
         Ok(VideoClient::from_backend(Client {
             url: url.clone(),
             submissions: self.submissions.clone(),
@@ -66,8 +67,8 @@ impl VideoBackend for Client {
 
 fn registry(count: &Arc<AtomicUsize>) -> ProviderRegistry {
     ProviderRegistry::new()
-        .register(
-            "acme",
+        .with_video_factory(
+            Provider::External("acme".into()),
             VideoFixture {
                 submissions: count.clone(),
             },

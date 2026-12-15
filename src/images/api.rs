@@ -4,19 +4,88 @@ use serde_json::Value;
 use crate::core::RathError;
 
 /// Options used when constructing an image client.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct ImageOptions {
+    pub(crate) translator: Option<std::sync::Arc<crate::registry::translation::ImageMapping>>,
     /// Native settings; object-shaped defaults or request overrides.
     pub provider_config: Option<Value>,
 }
 
+impl std::fmt::Debug for ImageOptions {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.debug_struct("ImageOptions")
+            .field("translator", &self.translator.is_some())
+            .field("provider_config", &self.provider_config)
+            .finish()
+    }
+}
+
 impl ImageOptions {
+    /// Moves the native defaults and selected input mapping into a custom image backend.
+    pub fn into_parts(
+        self,
+    ) -> (
+        Option<Value>,
+        Option<std::sync::Arc<crate::registry::translation::ImageMapping>>,
+    ) {
+        (self.provider_config, self.translator)
+    }
+
     /// Builds a provider client for the given model URL.
     pub async fn create(self, model_url: &str) -> Result<ImageClient, RathError> {
         crate::registry::ProviderRegistry::with_builtins()
             .image(model_url, self)
             .await
+    }
+}
+
+/// Borrowed inputs for image generation or planning before every reference is available.
+#[derive(Clone, Copy, Debug)]
+pub enum ImagePlan<'a> {
+    /// All reference images are present. Translation may encode their inputs.
+    Complete(&'a ImageRequest),
+    /// Validate the prospective count and available controls without fabricating images.
+    Pending {
+        /// Request with the references available so far.
+        request: &'a ImageRequest,
+        /// Total number of references including pending inputs.
+        reference_count: usize,
+    },
+}
+
+impl<'a> ImagePlan<'a> {
+    pub(crate) fn new(request: &'a ImageRequest, reference_count: usize) -> Self {
+        if reference_count == request.references().len() {
+            Self::Complete(request)
+        } else {
+            Self::Pending {
+                request,
+                reference_count,
+            }
+        }
+    }
+
+    /// Borrows available inputs and the total planned reference count.
+    pub(crate) fn parts(&self) -> (&'a ImageRequest, usize) {
+        match self {
+            Self::Complete(request) => (request, request.references().len()),
+            Self::Pending {
+                request,
+                reference_count,
+            } => (request, *reference_count),
+        }
+    }
+
+    /// Returns the complete request or rejects pending plans for complete-only mappings.
+    pub fn complete(&self) -> Result<&'a ImageRequest, RathError> {
+        match self {
+            Self::Complete(request) => Ok(request),
+            Self::Pending { .. } => Err(RathError::new(
+                crate::ErrorKind::UnsupportedCapability,
+                "translator requires all planned image references",
+            )),
+        }
     }
 }
 
@@ -332,19 +401,38 @@ impl ImageRequest {
 impl ImageResponse {
     /// Verify the output count and any inline MIME types while HTTP adapters still own wire evidence.
     pub(crate) fn checked(self, settings: &ImageSettings) -> Result<Self, RathError> {
-        let message = if let Some(count) = settings.count()
-            && self.images.len() != count as usize
+        self.checked_output(settings.count(), settings.format())
+    }
+
+    /// Check the returned count while the transport can still retain the original response.
+    pub(crate) fn check_count(expected: Option<u32>, actual: usize) -> Result<(), RathError> {
+        if let Some(count) = expected
+            && actual != count as usize
         {
-            format!("requested {count} images, received {}", self.images.len())
-        } else if let Some(format) = settings.format()
+            return Err(RathError::new(
+                crate::ErrorKind::InvalidResponse,
+                format!("requested {count} images, received {actual}"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Applies the same output constraints to immediate results and restored jobs.
+    pub(crate) fn checked_output(
+        self,
+        count: Option<u32>,
+        format: Option<ImageFormat>,
+    ) -> Result<Self, RathError> {
+        let mut error = if let Err(error) = Self::check_count(count, self.images.len()) {
+            error
+        } else if let Some(format) = format
             && self.images.iter().any(|image| matches!(image, ImageData::Base64 { mime_type, .. } if !mime_type.eq_ignore_ascii_case(format.mime_type())))
         {
-            format!("inline image does not have the requested {} encoding", format.mime_type())
+            RathError::new(crate::ErrorKind::InvalidResponse, format!("inline image does not have the requested {} encoding", format.mime_type()))
         } else {
             return Ok(self);
         };
 
-        let mut error = RathError::new(crate::ErrorKind::InvalidResponse, message);
         if let Some(provider) = self.provider {
             error = error.with_context(provider, "image generation");
         }

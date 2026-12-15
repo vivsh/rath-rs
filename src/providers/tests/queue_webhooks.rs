@@ -188,12 +188,12 @@ fn clone_request() -> VoiceCloneRequest {
 #[tokio::test]
 async fn fal_submits_and_omits_callback_for_each_queue() {
     macro_rules! check {
-        ($factory:ident, $model:literal, $app:literal, $request:expr) => {{
+        ($factory:ident $(.$wait:ident)?, $model:literal, $app:literal, $request:expr) => {{
             let (base, calls) = serve(vec![json(ack($app)); 2]);
             let client = $factory(
                 &model_url(concat!("fal:///", $model), &base),
                 Default::default(),
-            )
+            )$(.$wait)?
             .unwrap();
             let request = $request;
             let mut legacy = serde_json::to_value(&request).unwrap();
@@ -267,7 +267,7 @@ async fn fal_submits_and_omits_callback_for_each_queue() {
         clone_request()
     );
     check!(
-        create_video_client,
+        create_video_client.await,
         "fal-ai/wan/v2.2-a14b/text-to-video",
         "fal-ai/wan",
         VideoRequest::new("hello".into(), VideoInput::TextToVideo)
@@ -279,8 +279,8 @@ async fn fal_submits_and_omits_callback_for_each_queue() {
 async fn unsupported_backends_refuse_before_transport() {
     let (base, calls) = serve(vec![(400, "application/json", "{}".into())]);
     macro_rules! reject {
-        ($factory:ident, $model:expr, $request:expr) => {{
-            let client = $factory(&model_url($model, &base), Default::default()).unwrap();
+        ($factory:ident $(.$wait:ident)?, $model:expr, $request:expr) => {{
+            let client = $factory(&model_url($model, &base), Default::default())$(.$wait)?.unwrap();
             let request = $request.with_webhook_url(CALLBACK.into());
             let plain = client.submit(&request).await.unwrap_err();
             let annotated = client
@@ -321,7 +321,7 @@ async fn unsupported_backends_refuse_before_transport() {
         clone_request()
     );
     reject!(
-        create_video_client,
+        create_video_client.await,
         "gemini:///veo-3.1-fast-generate-preview",
         VideoRequest::new("hello".into(), VideoInput::TextToVideo)
     );

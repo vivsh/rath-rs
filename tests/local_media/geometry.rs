@@ -35,7 +35,7 @@ async fn video_contain_rounds_to_nearest_even_size() {
         &["-c:v", "libx264"],
     )
     .await;
-    let client = LocalMediaOptions::default().create().await.unwrap();
+    let client = MediaProcessorOptions::default().create().await.unwrap();
     client
         .execute(
             TrimVideo::new(&source, &output, 1)
@@ -67,7 +67,7 @@ async fn anamorphic_watermark_uses_display_aspect() {
     let output = dir.path().join("marked.png");
     generate(&source, "color=black:s=100x100", &["-frames:v", "1"]).await;
     generate(&logo, "color=white:s=80x40,setsar=2", &["-frames:v", "1"]).await;
-    let client = LocalMediaOptions::default().create().await.unwrap();
+    let client = MediaProcessorOptions::default().create().await.unwrap();
     client
         .execute(
             RenderImage::new(&source, &output).with_overlay(
@@ -90,7 +90,7 @@ async fn anamorphic_watermark_uses_display_aspect() {
 #[ignore = "requires FFmpeg and ffprobe"]
 async fn exact_frame_padding_preserves_the_picture_and_strips_audio() {
     let dir = tempfile::tempdir().unwrap();
-    let client = LocalMediaOptions::default().create().await.unwrap();
+    let client = MediaProcessorOptions::default().create().await.unwrap();
     for (width, height, output_w, output_h) in [
         (1280, 704, 1280, 720),
         (704, 1280, 720, 1280),

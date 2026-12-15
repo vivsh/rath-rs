@@ -8,10 +8,21 @@ use serde_json::Value;
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct MusicOptions {
+    pub(crate) translator: crate::registry::translation::Selection<MusicRequest>,
     /// Object-shaped provider defaults.
     pub provider_config: Option<Value>,
 }
 impl MusicOptions {
+    /// Moves the native defaults and selected input mapping into a custom music backend.
+    pub fn into_parts(
+        self,
+    ) -> (
+        Option<Value>,
+        Option<std::sync::Arc<dyn crate::registry::Translator<MusicRequest>>>,
+    ) {
+        (self.provider_config, self.translator)
+    }
+
     /// Constructs a model-bound client without submitting generation.
     pub async fn create(self, model_url: &str) -> Result<MusicClient, RathError> {
         crate::registry::ProviderRegistry::with_builtins()

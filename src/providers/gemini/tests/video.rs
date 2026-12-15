@@ -17,8 +17,10 @@ fn url(base: &str, model: &str) -> ModelUrl {
     url
 }
 
-fn client(base: &str, options: VideoOptions) -> VideoClient {
-    crate::providers::create_video_client(&url(base, MODEL), options).unwrap()
+async fn client(base: &str, options: VideoOptions) -> VideoClient {
+    crate::providers::create_video_client(&url(base, MODEL), options)
+        .await
+        .unwrap()
 }
 
 fn options() -> VideoOptions {
@@ -54,6 +56,7 @@ async fn generates_through_real_factory_and_long_running_operation() {
         (200, success(ID)),
     ]);
     let response = client(&base, options())
+        .await
         .finish_video(&text())
         .await
         .unwrap();
@@ -87,7 +90,9 @@ async fn routes_models_and_retains_operation_receipts() {
         let id = format!("models/{model}/operations/abc-123");
         let raw = json!({"name":id, "metadata":{"private":"caller-owned"}});
         let (base, requests) = serve(vec![(200, raw.clone())]);
-        let client = crate::providers::create_video_client(&url(&base, model), options()).unwrap();
+        let client = crate::providers::create_video_client(&url(&base, model), options())
+            .await
+            .unwrap();
         let job = client.submit(&text()).await.unwrap();
         assert_eq!(job.id, id);
         assert_eq!(job.provider, Provider::Gemini);
@@ -118,7 +123,7 @@ async fn maps_inline_frames_and_excludes_local_verification_settings() {
     )
     .with_provider_config(json!({"parameters":{"resolution":"1080p", "durationSeconds":8}}));
     let original = request.clone();
-    client(&base, options).submit(&request).await.unwrap();
+    client(&base, options).await.submit(&request).await.unwrap();
     assert_eq!(
         serde_json::to_value(&request).unwrap(),
         serde_json::to_value(original).unwrap()
@@ -181,7 +186,7 @@ fn rejects_invalid_generation_controls_locally() {
 #[tokio::test]
 async fn unsupported_inputs_never_send_requests() {
     let (base, requests) = serve(vec![]);
-    let client = client(&base, options());
+    let client = client(&base, options()).await;
     let requests_to_reject = [
         text().with_webhook_url("https://example.test/hooks".into()),
         VideoRequest::new(
@@ -212,7 +217,7 @@ async fn unsupported_inputs_never_send_requests() {
 #[tokio::test]
 async fn rejects_operation_routing_injection_without_http() {
     let (base, requests) = serve(vec![]);
-    let client = client(&base, options());
+    let client = client(&base, options()).await;
     for id in [
         "https://attacker.test/job",
         "operations/job",
@@ -246,7 +251,7 @@ async fn maps_remote_failures_and_filtered_output() {
         json!({"name":ID,"done":true,"response":{"generateVideoResponse":{"raiMediaFilteredCount":1,"raiMediaFilteredReasons":["blocked"]}}}),
     ] {
         let (base, requests) = serve(vec![(200, raw)]);
-        let client = client(&base, options());
+        let client = client(&base, options()).await;
         let JobStatus::Failed(error) = client
             .poll(&JobReceipt::new(
                 ID.into(),
@@ -281,6 +286,7 @@ async fn rejects_malformed_and_contradictory_operations() {
     for raw in cases {
         let (base, requests) = serve(vec![(200, raw)]);
         let error = client(&base, options())
+            .await
             .poll(&JobReceipt::new(
                 ID.into(),
                 Provider::Gemini,
@@ -302,7 +308,11 @@ async fn normalizes_transport_failures_without_retrying() {
             status,
             json!({"error":{"message":format!("{KEY} rejected")}}),
         )]);
-        let error = client(&base, options()).submit(&text()).await.unwrap_err();
+        let error = client(&base, options())
+            .await
+            .submit(&text())
+            .await
+            .unwrap_err();
         assert_eq!(error.http_status(), Some(status));
         assert!(!format!("{error:?}").contains(KEY));
         assert_eq!(requests.try_iter().count(), 1);
@@ -314,6 +324,7 @@ async fn normalizes_transport_failures_without_retrying() {
 async fn webhook_parser_is_optional() {
     let (base, requests) = serve(vec![]);
     let error = client(&base, options())
+        .await
         .parse_webhook(&::http::HeaderMap::new(), b"{}")
         .await
         .unwrap_err();

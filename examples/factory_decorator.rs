@@ -1,14 +1,7 @@
-//! Transparent generic factory composition: explicitly forward every capability.
-use rath::audio::stt::{SttClient, SttOptions};
-use rath::audio::tts::{TtsClient, TtsOptions};
-use rath::audio::voice_clone::{VoiceCloneClient, VoiceCloneOptions};
-use rath::audio::voice_design::{VoiceDesignClient, VoiceDesignOptions};
-use rath::embeddings::{EmbeddingClient, EmbeddingOptions};
-use rath::images::{ImageClient, ImageOptions};
+//! Decorates LLM construction for a single provider while other capabilities stay independent.
 use rath::llm::{LlmClient, LlmOptions};
-use rath::registry::ProviderFactory;
-use rath::video::{VideoClient, VideoOptions};
-use rath::{ModelUrl, RathError};
+use rath::registry::{BuiltinProviderFactory, ProviderFactory, ProviderRegistry};
+use rath::{ModelUrl, Provider, RathError};
 
 /// Adds a diagnostic LLM name while preserving all other construction behavior.
 pub struct NamedFactory<F> {
@@ -20,43 +13,18 @@ impl<F> NamedFactory<F> {
         Self { inner }
     }
 }
-impl<F: ProviderFactory> ProviderFactory for NamedFactory<F> {
-    async fn llm(&self, url: &ModelUrl, options: LlmOptions) -> Result<LlmClient, RathError> {
-        let options = options.with_name("decorated");
-        self.inner.llm(url, options).await
-    }
-    async fn embeddings(
-        &self,
-        url: &ModelUrl,
-        options: EmbeddingOptions,
-    ) -> Result<EmbeddingClient, RathError> {
-        self.inner.embeddings(url, options).await
-    }
-    async fn image(&self, url: &ModelUrl, options: ImageOptions) -> Result<ImageClient, RathError> {
-        self.inner.image(url, options).await
-    }
-    async fn video(&self, url: &ModelUrl, options: VideoOptions) -> Result<VideoClient, RathError> {
-        self.inner.video(url, options).await
-    }
-    async fn tts(&self, url: &ModelUrl, options: TtsOptions) -> Result<TtsClient, RathError> {
-        self.inner.tts(url, options).await
-    }
-    async fn stt(&self, url: &ModelUrl, options: SttOptions) -> Result<SttClient, RathError> {
-        self.inner.stt(url, options).await
-    }
-    async fn voice_design(
-        &self,
-        url: &ModelUrl,
-        options: VoiceDesignOptions,
-    ) -> Result<VoiceDesignClient, RathError> {
-        self.inner.voice_design(url, options).await
-    }
-    async fn voice_clone(
-        &self,
-        url: &ModelUrl,
-        options: VoiceCloneOptions,
-    ) -> Result<VoiceCloneClient, RathError> {
-        self.inner.voice_clone(url, options).await
+impl<F> ProviderFactory<LlmOptions> for NamedFactory<F>
+where
+    F: ProviderFactory<LlmOptions, Client = LlmClient>,
+{
+    type Client = LlmClient;
+    async fn create(&self, url: &ModelUrl, options: LlmOptions) -> Result<LlmClient, RathError> {
+        self.inner.create(url, options.with_name("decorated")).await
     }
 }
-fn main() {}
+
+fn main() -> Result<(), RathError> {
+    let _registry = ProviderRegistry::with_builtins()
+        .with_llm_factory(Provider::Ollama, NamedFactory::new(BuiltinProviderFactory))?;
+    Ok(())
+}

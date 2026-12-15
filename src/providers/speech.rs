@@ -20,6 +20,24 @@ pub(super) fn payload(
 ) -> Result<Value, RathError> {
     validate_config(defaults)?;
     validate_config(request.provider_config.as_ref())?;
+    if let Some(voice) = &request.voice {
+        voice.validate(scope)?;
+    }
+    let mut payload = native_defaults(
+        native_defaults(json!({"model":model}), request.provider_config.as_ref()),
+        defaults,
+    );
+    apply_inputs(provider, contract, request, &mut payload)?;
+    Ok(payload)
+}
+
+/// Applies the same typed speech fields after the provider has checked the target voice scope.
+fn apply_inputs(
+    provider: Provider,
+    contract: &str,
+    request: &TtsRequest,
+    payload: &mut Value,
+) -> Result<(), RathError> {
     if request.input.trim().is_empty() {
         return Err(invalid("speech input must not be blank"));
     }
@@ -31,15 +49,8 @@ pub(super) fn payload(
             "typed TTS language/instructions",
         ));
     }
-    let mut payload = native_defaults(
-        native_defaults(
-            json!({"model": model, "input": request.input}),
-            request.provider_config.as_ref(),
-        ),
-        defaults,
-    );
+    payload["input"] = json!(request.input);
     if let Some(voice) = &request.voice {
-        voice.validate(scope)?;
         let VoiceData::Id(id) = &voice.data else {
             return Err(RathError::unsupported(
                 provider,
@@ -48,27 +59,60 @@ pub(super) fn payload(
         };
         payload["voice"] = json!(id);
     }
-    apply_settings(&provider, contract, defaults, request, &mut payload)?;
+    apply_settings(&provider, contract, request, payload)?;
     if let Some(format) = request.format() {
         payload["response_format"] = json!(format);
     }
     if let Some(instructions) = &request.instructions {
         payload["instructions"] = json!(instructions);
     }
-    if provider == Provider::OpenRouter
-        && (payload
-            .get("timestamp_granularities")
-            .is_some_and(|v| !v.is_null())
-            || payload
-                .get("stream_format")
-                .is_some_and(|v| !v.is_null() && v != "audio"))
+    Ok(())
+}
+
+/// Maps a buffered OpenRouter speech request. The backend supplies the target model.
+pub(super) fn openrouter(
+    model: &str,
+    request: &TtsRequest,
+    fields: &mut crate::registry::InputFields,
+) -> Result<(), RathError> {
+    let mut payload = Value::Object(fields.take_inputs());
+    apply_inputs(Provider::OpenRouter, model, request, &mut payload)?;
+    let Value::Object(inputs) = payload else {
+        return Err(invalid("expected a speech input object"));
+    };
+    fields.extend(inputs)
+}
+
+/// Application mappings use a target-scoped voice because they do not declare a shared voice family.
+pub(super) fn validate_translated_input(
+    provider: Provider,
+    model: &str,
+    request: &TtsRequest,
+) -> Result<(), RathError> {
+    if request.input().trim().is_empty() {
+        return Err(invalid("speech input must not be blank"));
+    }
+    if let Some(voice) = request.voice() {
+        voice.validate(&format!("{}/{model}", provider.as_str()))?;
+    }
+    Ok(())
+}
+
+/// The speech endpoint decoder requires buffered audio, including for translated requests.
+pub(super) fn validate_buffered(payload: &Value) -> Result<(), RathError> {
+    if payload
+        .get("timestamp_granularities")
+        .is_some_and(|v| !v.is_null())
+        || payload
+            .get("stream_format")
+            .is_some_and(|v| !v.is_null() && v != "audio")
     {
         return Err(RathError::unsupported(
-            provider,
+            Provider::OpenRouter,
             "non-audio speech response",
         ));
     }
-    Ok(payload)
+    Ok(())
 }
 
 /// Adds an adapter-owned leaf to a native control object without replacing adjacent overrides.
@@ -93,7 +137,6 @@ pub(super) fn set_field(
 fn apply_settings(
     provider: &Provider,
     contract: &str,
-    defaults: Option<&Value>,
     request: &TtsRequest,
     payload: &mut Value,
 ) -> Result<(), RathError> {
@@ -111,7 +154,11 @@ fn apply_settings(
         ));
     }
     if let Some(speed) = settings.speed() {
-        request.check_native(defaults, "/speed")?;
+        if payload.get("speed").is_some() {
+            return Err(invalid(
+                "portable speech setting conflicts with native /speed",
+            ));
+        }
         if !(0.25..=4.0).contains(&speed) {
             return Err(RathError::unsupported(
                 provider.clone(),
@@ -121,7 +168,11 @@ fn apply_settings(
         payload["speed"] = json!(speed);
     }
     if let Some(format) = settings.format() {
-        request.check_native(defaults, "/response_format")?;
+        if payload.get("response_format").is_some() {
+            return Err(invalid(
+                "portable speech setting conflicts with native /response_format",
+            ));
+        }
         if kokoro && format != crate::audio::tts::TtsFormat::Mp3 {
             return Err(RathError::unsupported(
                 provider.clone(),

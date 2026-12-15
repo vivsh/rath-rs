@@ -13,26 +13,8 @@ pub(super) fn apply(
     if settings.is_empty() {
         return Ok(());
     }
-    for (used, key) in [
-        (settings.duration_seconds().is_some(), "duration"),
-        (settings.generate_audio().is_some(), "generate_audio"),
-        (settings.canvas().is_some(), "aspect_ratio"),
-        (
-            matches!(settings.canvas(), Some(Canvas::Exact { .. })),
-            "resolution",
-        ),
-    ] {
-        if used && fields.contains_key(key) {
-            return Err(invalid(&format!(
-                "portable video setting conflicts with native {key}"
-            )));
-        }
-    }
-    if let Some(seconds) = settings.duration_seconds()
-        && model == WAN_I2V
-    {
-        wan_duration(fields, seconds)?;
-    } else if let Some(seconds) = settings.duration_seconds() {
+    validate_collisions(settings, fields)?;
+    if let Some(seconds) = settings.duration_seconds() {
         let value = match model {
             KLING_I2V | KLING_T2V if (3..=15).contains(&seconds) => json!(seconds.to_string()),
             SEED_FRAMES | SEED_REFS if (4..=30).contains(&seconds) => json!(seconds.to_string()),
@@ -85,8 +67,52 @@ pub(super) fn apply(
     Ok(())
 }
 
+/// Checks native fields before a route maps portable controls.
+fn validate_collisions(
+    settings: &VideoSettings,
+    fields: &Map<String, Value>,
+) -> Result<(), RathError> {
+    for (used, key) in [
+        (settings.duration_seconds().is_some(), "duration"),
+        (settings.generate_audio().is_some(), "generate_audio"),
+        (settings.canvas().is_some(), "aspect_ratio"),
+        (
+            matches!(settings.canvas(), Some(Canvas::Exact { .. })),
+            "resolution",
+        ),
+    ] {
+        if used && fields.contains_key(key) {
+            return Err(invalid(&format!(
+                "portable video setting conflicts with native {key}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Applies the Wan contract using the effective native frame rate and interpolation settings.
+pub(super) fn wan(
+    settings: &VideoSettings,
+    fields: &mut crate::registry::InputFields,
+) -> Result<(), RathError> {
+    validate_collisions(settings, fields.native())?;
+    if let Some(seconds) = settings.duration_seconds() {
+        let count = wan_duration(fields.native(), seconds)?;
+        fields.insert("num_frames", json!(count))?;
+    }
+    if settings.generate_audio().is_some() {
+        return Err(unsupported("explicit generated audio on this route"));
+    }
+    if let Some(canvas) = settings.canvas() {
+        let mut geometry = Map::new();
+        apply_canvas(WAN_I2V, canvas, &mut geometry)?;
+        fields.extend(geometry)?;
+    }
+    Ok(())
+}
+
 /// Wan counts both boundary frames. Keep the caller's cadence and interpolation policy.
-fn wan_duration(fields: &mut Map<String, Value>, seconds: u32) -> Result<(), RathError> {
+fn wan_duration(fields: &Map<String, Value>, seconds: u32) -> Result<u64, RathError> {
     if fields.contains_key("num_frames") {
         return Err(invalid(
             "portable duration conflicts with native num_frames",
@@ -113,8 +139,7 @@ fn wan_duration(fields: &mut Map<String, Value>, seconds: u32) -> Result<(), Rat
     if !(17..=161).contains(&frames) {
         return Err(unsupported("requested Wan duration at this frame rate"));
     }
-    fields.insert("num_frames".into(), json!(frames));
-    Ok(())
+    Ok(frames)
 }
 
 /// Maps only explicitly supported ratios and exact resolution/ratio pairs.
