@@ -3,13 +3,15 @@ use crate::{JobReceipt, JobStatus, Submission};
 use std::future::Future;
 
 /// Model-bound provider operations with borrowing, Send futures.
-pub trait TtsBackend: Send + Sync {
+pub trait SpeechBackend: Send + Sync {
     /// Checks a model's local synthesis contract. Custom backends opt into portable settings here.
-    fn validate(&self, request: &TtsRequest) -> Result<(), RathError> {
-        if !request.settings().is_empty() {
+    fn validate(&self, request: &SpeechRequest) -> Result<(), RathError> {
+        if !request.settings().is_empty()
+            || matches!(request.input(), SpeechInput::SpeechToSpeech { .. })
+        {
             return Err(RathError::new(
                 crate::ErrorKind::UnsupportedCapability,
-                "portable settings are unsupported by this speech backend",
+                "portable settings or supplied speech are unsupported by this speech backend",
             ));
         }
         Ok(())
@@ -21,13 +23,13 @@ pub trait TtsBackend: Send + Sync {
     /// Submits once. Returns the typed output or acknowledged receipt according to provider delivery.
     fn submit(
         &self,
-        request: &TtsRequest,
-    ) -> impl Future<Output = Result<Submission<TtsResponse>, RathError>> + Send;
+        request: &SpeechRequest,
+    ) -> impl Future<Output = Result<Submission<SpeechResponse>, RathError>> + Send;
     /// Checks the receipt once. A failed check leaves the receipt available for another attempt.
     fn poll(
         &self,
         _receipt: &JobReceipt,
-    ) -> impl Future<Output = Result<JobStatus<TtsResponse>, RathError>> + Send {
+    ) -> impl Future<Output = Result<JobStatus<SpeechResponse>, RathError>> + Send {
         async {
             Err(RathError::new(
                 crate::ErrorKind::UnsupportedCapability,
@@ -38,9 +40,9 @@ pub trait TtsBackend: Send + Sync {
     /// Performs `submit` with validated headers on its selected HTTP request. Unsupported by default.
     fn submit_with_headers(
         &self,
-        _request: &TtsRequest,
+        _request: &SpeechRequest,
         _headers: &::http::HeaderMap,
-    ) -> impl Future<Output = Result<Submission<TtsResponse>, RathError>> + Send {
+    ) -> impl Future<Output = Result<Submission<SpeechResponse>, RathError>> + Send {
         async { Err(crate::provider_call::unsupported()) }
     }
     /// Performs `poll` with validated headers on its selected HTTP request. Unsupported by default.
@@ -48,28 +50,31 @@ pub trait TtsBackend: Send + Sync {
         &self,
         _receipt: &JobReceipt,
         _headers: &::http::HeaderMap,
-    ) -> impl Future<Output = Result<JobStatus<TtsResponse>, RathError>> + Send {
+    ) -> impl Future<Output = Result<JobStatus<SpeechResponse>, RathError>> + Send {
         async { Err(crate::provider_call::unsupported()) }
     }
 }
 
 /// Owned model-bound capability handle.
-pub struct TtsClient {
-    inner: Box<dyn ErasedTtsBackend>,
+pub struct SpeechClient {
+    inner: Box<dyn ErasedSpeechBackend>,
 }
 
 /// Check callback support and portable settings before consulting the selected backend.
-fn validate_request<B: TtsBackend>(backend: &B, request: &TtsRequest) -> Result<(), RathError> {
+fn validate_request<B: SpeechBackend>(
+    backend: &B,
+    request: &SpeechRequest,
+) -> Result<(), RathError> {
     if let Some(url) = request.webhook_url() {
-        crate::jobs::check_webhook_url(url, TtsBackend::supports_webhook_url(backend))?;
+        crate::jobs::check_webhook_url(url, SpeechBackend::supports_webhook_url(backend))?;
     }
     request.validate_settings()?;
-    TtsBackend::validate(backend, request)
+    SpeechBackend::validate(backend, request)
 }
 
 crate::audio::dispatch::audio_job_client! {
-    client: TtsClient, backend: TtsBackend, erased: ErasedTtsBackend,
-    request: TtsRequest, submitted: Submission<TtsResponse>, output: TtsResponse,
+    client: SpeechClient, backend: SpeechBackend, erased: ErasedSpeechBackend,
+    request: SpeechRequest, submitted: Submission<SpeechResponse>, output: SpeechResponse,
     /// Checks the bound model and request locally. Submission applies the same checks before dispatch.
     validate: validate_request,
 }

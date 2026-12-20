@@ -47,6 +47,10 @@ pub mod embeddings;
 pub mod fal {
     pub use crate::providers::fal::verify_webhook;
 }
+/// WaveSpeed-specific media utilities.
+pub mod wavespeed {
+    pub use crate::providers::queued_media::upload::upload;
+}
 pub mod images;
 pub mod llm;
 /// Single-step native still-image processing and FFmpeg-backed audio and video processing.
@@ -56,6 +60,9 @@ mod providers;
 pub mod registry;
 #[cfg(any(feature = "downloads", feature = "local-media"))]
 mod staging;
+/// Scripted backends for application orchestration tests.
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod video;
 /// Typed face detection and pose estimation from borrowed still images.
 #[cfg(any(feature = "local-face-detection", feature = "local-pose"))]

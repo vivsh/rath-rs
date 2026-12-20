@@ -1,16 +1,16 @@
 use super::*;
 use crate::Provider;
-use crate::{JobOperation, JobReceipt, JobStatus, audio::generation::AudioResponse};
+use crate::{JobOperation, JobReceipt, JobStatus, Submission, audio::generation::AudioResponse};
 
 struct Fake;
 impl MusicBackend for Fake {
-    async fn submit(&self, _: &MusicRequest) -> Result<JobReceipt, RathError> {
-        Ok(JobReceipt::new(
+    async fn submit(&self, _: &MusicRequest) -> Result<Submission<AudioResponse>, RathError> {
+        Ok(Submission::Queued(JobReceipt::new(
             "fake".into(),
             Provider::Fal,
             "fixture".into(),
-            JobOperation::Music,
-        ))
+            JobOperation::Music { count: None },
+        )))
     }
     async fn poll(&self, _: &JobReceipt) -> Result<JobStatus<AudioResponse>, RathError> {
         Ok(JobStatus::Running { retry_after: None })
@@ -21,10 +21,13 @@ impl MusicBackend for Fake {
 #[tokio::test]
 async fn injected_music_backend() {
     let client = MusicClient::from_backend(Fake);
-    let receipt = client
+    let Submission::Queued(receipt) = client
         .submit(&MusicRequest::new("rain".into()))
         .await
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("expected queued music")
+    };
     assert!(matches!(
         client.poll(&receipt).await.unwrap(),
         JobStatus::Running { .. }

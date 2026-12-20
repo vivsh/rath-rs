@@ -38,7 +38,7 @@ fn apply_inputs(
     request: &TtsRequest,
     payload: &mut Value,
 ) -> Result<(), RathError> {
-    if request.input.trim().is_empty() {
+    if request.text_input()?.trim().is_empty() {
         return Err(invalid("speech input must not be blank"));
     }
     if request.language().is_some()
@@ -49,7 +49,7 @@ fn apply_inputs(
             "typed TTS language/instructions",
         ));
     }
-    payload["input"] = json!(request.input);
+    payload["input"] = json!(request.text_input()?);
     if let Some(voice) = &request.voice {
         let VoiceData::Id(id) = &voice.data else {
             return Err(RathError::unsupported(
@@ -89,11 +89,33 @@ pub(super) fn validate_translated_input(
     model: &str,
     request: &TtsRequest,
 ) -> Result<(), RathError> {
-    if request.input().trim().is_empty() {
-        return Err(invalid("speech input must not be blank"));
+    match request.input() {
+        crate::audio::speech::SpeechInput::TextToSpeech { text } if text.trim().is_empty() => {
+            return Err(invalid("speech input must not be blank"));
+        }
+        crate::audio::speech::SpeechInput::SpeechToSpeech { .. }
+            if !matches!(provider, Provider::Fal | Provider::WaveSpeed) =>
+        {
+            return Err(RathError::unsupported(
+                provider,
+                "speech conversion on this transport",
+            ));
+        }
+        _ => {}
     }
     if let Some(voice) = request.voice() {
-        voice.validate(&format!("{}/{model}", provider.as_str()))?;
+        // WaveSpeed documents cloned MiniMax voices as reusable across its HD and Turbo family.
+        let minimax = provider == Provider::WaveSpeed
+            && voice.scope == "wavespeed/minimax"
+            && model.starts_with("minimax/speech-")
+            && ["-hd", "-turbo", "-hd-preview", "-turbo-preview"]
+                .iter()
+                .any(|suffix| model.ends_with(suffix));
+        if minimax {
+            voice.validate("wavespeed/minimax")?;
+        } else {
+            voice.validate(&format!("{}/{model}", provider.as_str()))?;
+        }
     }
     Ok(())
 }

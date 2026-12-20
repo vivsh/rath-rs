@@ -1,5 +1,7 @@
 //! Model-bound music generation.
 
+use super::generation::{AudioData, AudioFormat, AudioInput};
+pub use super::translator::MusicTranslator;
 use crate::RathError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -74,6 +76,10 @@ pub struct MusicSettings {
     duration: Option<MusicDuration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     instrumental: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    format: Option<AudioFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    count: Option<u32>,
 }
 
 impl MusicSettings {
@@ -95,8 +101,29 @@ impl MusicSettings {
     pub fn instrumental(&self) -> Option<bool> {
         self.instrumental
     }
+    /// Requests a supported output audio encoding.
+    pub fn with_format(mut self, format: AudioFormat) -> Self {
+        self.format = Some(format);
+        self
+    }
+    /// Returns the requested output encoding.
+    pub fn format(&self) -> Option<AudioFormat> {
+        self.format
+    }
+    /// Requests a positive count of generated tracks.
+    pub fn with_count(mut self, count: u32) -> Self {
+        self.count = Some(count);
+        self
+    }
+    /// Returns the requested track count.
+    pub fn count(&self) -> Option<u32> {
+        self.count
+    }
     fn is_empty(&self) -> bool {
-        self.duration.is_none() && self.instrumental.is_none()
+        self.duration.is_none()
+            && self.instrumental.is_none()
+            && self.format.is_none()
+            && self.count.is_none()
     }
 }
 
@@ -109,6 +136,12 @@ pub struct MusicRequest {
     pub webhook_url: Option<String>,
     /// Nonblank description.
     pub prompt: String,
+    #[serde(default, skip_serializing_if = "AudioInput::is_text")]
+    input: AudioInput,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    references: Vec<AudioData>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lyrics: Option<String>,
     /// Legacy duration in seconds, interpreted according to the selected endpoint.
     pub duration_seconds: Option<f64>,
     /// Legacy instrumental control, including prompt direction on Lyria.
@@ -126,6 +159,33 @@ impl MusicRequest {
             ..Self::default()
         }
     }
+    /// Selects the primary recording or prompt-driven generation.
+    pub fn with_input(mut self, input: AudioInput) -> Self {
+        self.input = input;
+        self
+    }
+    /// Borrows the primary input.
+    pub fn input(&self) -> &AudioInput {
+        &self.input
+    }
+    /// Appends supplemental audio guidance in caller order.
+    pub fn with_reference(mut self, audio: AudioData) -> Self {
+        self.references.push(audio);
+        self
+    }
+    /// Borrows the ordered guidance recordings.
+    pub fn references(&self) -> &[AudioData] {
+        &self.references
+    }
+    /// Supplies exact lyrics, including line breaks and section markers.
+    pub fn with_lyrics(mut self, lyrics: impl Into<String>) -> Self {
+        self.lyrics = Some(lyrics.into());
+        self
+    }
+    /// Borrows the exact supplied lyrics.
+    pub fn lyrics(&self) -> Option<&str> {
+        self.lyrics.as_deref()
+    }
     /// Replaces portable controls. A legacy and portable value for the same control is ambiguous.
     pub fn with_settings(mut self, settings: MusicSettings) -> Self {
         self.settings = settings;
@@ -137,7 +197,22 @@ impl MusicRequest {
     }
 
     /// Rejects malformed portable values and duplicate legacy controls before backend dispatch.
-    fn validate_settings(&self) -> Result<(), RathError> {
+    pub(crate) fn validate_settings(&self) -> Result<(), RathError> {
+        if self.settings.count() == Some(0) {
+            return Err(RathError::new(
+                crate::ErrorKind::Validation,
+                "music output count must be positive",
+            ));
+        }
+        if let Some(lyrics) = self.lyrics()
+            && (lyrics.trim().is_empty()
+                || self.settings.instrumental().or(self.instrumental) == Some(true))
+        {
+            return Err(RathError::new(
+                crate::ErrorKind::Validation,
+                "lyrics must be nonblank and cannot accompany instrumental-only generation",
+            ));
+        }
         if self
             .settings
             .duration

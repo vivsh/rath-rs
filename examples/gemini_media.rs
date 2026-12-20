@@ -46,7 +46,7 @@ pub async fn generate_media(mime: String, audio: Vec<u8>) -> Result<(), RathErro
         .await?;
     let rath::Submission::Complete(speech) = tts
         .submit(
-            &TtsRequest::new(transcript.text)
+            &TtsRequest::new(transcript.text.into())
                 .with_voice(Voice::id("gemini", "Kore"))
                 .with_language("en-IN".into())
                 .with_instructions("Speak warmly".into()),

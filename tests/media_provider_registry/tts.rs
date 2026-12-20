@@ -31,7 +31,7 @@ impl TtsBackend for SpeechClient {
         let response = self
             .http
             .post(self.url.base_url().unwrap())
-            .json(&json!({"model":self.url.model(),"input":request.input()}))
+            .json(&json!({"model":self.url.model(),"input":request.text_input()?}))
             .send()
             .await
             .map_err(|e| RathError::from_error(ErrorKind::Transport, &e, &secrets))?;

@@ -1,5 +1,8 @@
 //! OpenRouter's buffered media endpoints and model-bound request settings.
 
+mod stt;
+pub(crate) use stt::new_stt_client;
+
 use super::{DEFAULT_API_KEY_ENV, DEFAULT_BASE_URL};
 use crate::audio::generation::{AudioData, AudioResponse};
 use crate::audio::sound::{SoundBackend, SoundClient, SoundOptions, SoundRequest};
@@ -202,10 +205,14 @@ fn validate_qwen_image(
     for (specified, key) in [
         (settings.count().is_some(), "n"),
         (settings.format().is_some(), "output_format"),
-        (settings.canvas().is_some(), "size"),
+        (
+            settings.canvas().is_some() || settings.resolution().is_some(),
+            "size",
+        ),
         (settings.canvas().is_some(), "aspect_ratio"),
         (
-            matches!(settings.canvas(), Some(crate::images::Canvas::Exact { .. })),
+            matches!(settings.canvas(), Some(crate::images::Canvas::Exact { .. }))
+                || settings.resolution().is_some(),
             "resolution",
         ),
     ] {
@@ -234,6 +241,9 @@ fn validate_qwen_image(
                 "Qwen Image 3 Pro requires 262144 to 4194304 pixels and an aspect ratio within 8:1",
             ));
         }
+    }
+    if let Some(resolution) = settings.resolution() {
+        resolution.label(&["1K", "2K"])?;
     }
     Ok(())
 }
@@ -331,6 +341,13 @@ impl TtsBackend for OpenRouterMediaClient<dyn crate::registry::Translator<TtsReq
 
 /// Encodes a sound-only cue for Seed. Bracketed text directs effects in the speech API.
 fn seed_sound(_: &str, request: &SoundRequest, fields: &mut InputFields) -> Result<(), RathError> {
+    if request.settings().format().is_some() {
+        return Err(RathError::unsupported(
+            Provider::OpenRouter,
+            "portable sound output format",
+        ));
+    }
+    request.input().validate_prompt_only(request.references())?;
     let brief = request.prompt.trim();
     if brief.is_empty() {
         return Err(RathError::new(
@@ -488,6 +505,9 @@ fn translate_image(
     if let Some(crate::images::Canvas::Exact { width, height }) = request.settings().canvas() {
         fields.insert("size", json!(format!("{width}x{height}")))?;
     }
+    if let Some(resolution) = request.settings().resolution() {
+        fields.insert("resolution", json!(resolution.label(&["1K", "2K"])?))?;
+    }
     if let Some(ratio) = request
         .settings()
         .canvas()
@@ -499,9 +519,18 @@ fn translate_image(
         fields.insert("n", json!(count))?;
     }
     if !request.references().is_empty() {
-        fields.insert("input_references",Value::Array(request.references().iter().map(|reference|
-            json!({"type":"image_url","image_url":{"url":reference.reference_uri()}})
-        ).collect()))?;
+        fields.insert(
+            "input_references",
+            Value::Array(
+                request
+                    .references()
+                    .iter()
+                    .map(|reference| {
+                        crate::images::translator::openrouter_reference(reference.reference_uri())
+                    })
+                    .collect(),
+            ),
+        )?;
     }
     Ok(())
 }

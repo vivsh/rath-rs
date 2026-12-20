@@ -1,6 +1,8 @@
+pub use super::translator::SttTranslator;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::generation::AudioData;
 use crate::core::RathError;
 
 /// Options used when constructing a speech-to-text client.
@@ -63,10 +65,8 @@ pub struct SttRequest {
     /// Per-request HTTPS completion callback for supported queued providers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook_url: Option<String>,
-    /// Input MIME type; Fal requires an `audio/*` type without parameters.
-    pub mime_type: String,
-    /// Complete encoded audio file; Fal sends a base64 data URI and rejects empty bytes.
-    pub data: Vec<u8>,
+    #[serde(flatten, with = "super::generation::source_wire")]
+    audio: AudioData,
     /// Native request settings, such as language or diarization, overriding client defaults.
     pub provider_config: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "SttSettings::is_empty")]
@@ -109,14 +109,23 @@ impl SttOptions {
 impl SttRequest {
     /// Constructs required values; optional controls start unset.
     pub fn new(mime_type: String, data: Vec<u8>) -> Self {
+        Self::from_audio(AudioData::Bytes { mime_type, data })
+    }
+
+    /// Constructs a request from a hosted or inline recording.
+    pub fn from_audio(audio: AudioData) -> Self {
         Self {
-            mime_type,
-            data,
+            audio,
             provider_config: None,
             webhook_url: None,
             settings: SttSettings::default(),
         }
     }
+    /// Borrows the recording without downloading or encoding it.
+    pub fn audio(&self) -> &AudioData {
+        &self.audio
+    }
+
     /// Replaces this recording's portable transcription settings.
     pub fn with_settings(mut self, settings: SttSettings) -> Self {
         self.settings = settings;
@@ -129,7 +138,7 @@ impl SttRequest {
     }
 
     /// Checks the syntax independently of the bound model, including for restored requests.
-    fn validate_settings(&self) -> Result<(), RathError> {
+    pub(crate) fn validate_settings(&self) -> Result<(), RathError> {
         if let Some(code) = self.settings.language()
             && (!(2..=3).contains(&code.len()) || !code.bytes().all(|b| b.is_ascii_lowercase()))
         {

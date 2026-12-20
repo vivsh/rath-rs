@@ -22,6 +22,10 @@ const SEED_REFS: &str = "bytedance/seedance-2.5/us/reference-to-video";
 const MOTION_26: &str = "fal-ai/kling-video/v2.6/standard/motion-control";
 const MOTION_STD: &str = "fal-ai/kling-video/v3/standard/motion-control";
 
+fn media_error(error: RathError) -> RathError {
+    error.with_context(Provider::Fal, "video input")
+}
+
 fn unsupported(detail: &str) -> RathError {
     RathError::unsupported(Provider::Fal, detail)
 }
@@ -81,10 +85,13 @@ pub(super) fn wan(
         return Err(unsupported("Wan requires an opening frame"));
     };
     if fields.validation_only() {
-        return video_media::validate_image(start_image);
+        return video_media::validate_image(start_image).map_err(media_error);
     }
     fields.insert("prompt", Value::String(request.prompt().to_owned()))?;
-    fields.insert("image_url", Value::String(video_media::image(start_image)?))
+    fields.insert(
+        "image_url",
+        Value::String(video_media::image(start_image).map_err(media_error)?),
+    )
 }
 
 const TYPED_MEDIA: [&str; 5] = [
@@ -137,7 +144,7 @@ pub(super) fn translate(
         if !request.prompt.trim().is_empty() {
             payload.insert("prompt".into(), Value::String(request.prompt.clone()));
         }
-        apply_media(model, &mut payload, &request.input)?;
+        apply_media(model, &mut payload, request).map_err(media_error)?;
     }
     fields.extend(payload)
 }
@@ -159,7 +166,13 @@ fn validate_operation(
     request: &VideoRequest,
     payload: &Map<String, Value>,
 ) -> Result<(), RathError> {
+    let references = request.standalone_references().map_err(media_error)?;
     let compatible = match &request.input {
+        VideoInput::SpeechToVideo { .. }
+        | VideoInput::VideoToVideo { .. }
+        | VideoInput::ExtendVideo { .. }
+        | VideoInput::DialogueToVideo { .. } => false,
+        VideoInput::TextToVideo if !references.is_empty() => model == SEED_REFS,
         VideoInput::TextToVideo => matches!(model, KLING_T2V | WAN_T2V | H3),
         VideoInput::ImageToVideo { end_image, .. } => match model {
             WAN_I2V | VEO_START => end_image.is_none(),
@@ -203,7 +216,13 @@ fn validate_operation(
             "motion transfer requires character_orientation: image or video",
         ));
     }
-    if let VideoInput::ReferenceToVideo { references } = &request.input {
+    if !references.is_empty() {
+        if references
+            .iter()
+            .any(|r| matches!(r, VideoReference::Audio(_)))
+        {
+            return Err(unsupported("audio references on this video route"));
+        }
         if ["image_urls", "video_urls", "audio_urls", "task"]
             .iter()
             .any(|key| payload.contains_key(*key))
@@ -233,9 +252,9 @@ fn validate_operation(
 fn apply_media(
     model: &str,
     payload: &mut Map<String, Value>,
-    input: &VideoInput,
+    request: &VideoRequest,
 ) -> Result<(), RathError> {
-    match input {
+    match request.input() {
         VideoInput::ImageToVideo {
             start_image,
             end_image,
@@ -253,12 +272,18 @@ fn apply_media(
                 video_media::image,
             )?;
         }
-        VideoInput::ReferenceToVideo { references } => {
+        VideoInput::TextToVideo | VideoInput::ReferenceToVideo { .. }
+            if !request.references().is_empty() =>
+        {
+            let references = request.references();
             let mut urls = Vec::with_capacity(references.len());
             for reference in references {
                 urls.push(match reference {
                     VideoReference::Image(image) => video_media::image(image)?,
-                    VideoReference::Video(video) => video_media::video(video)?,
+                    VideoReference::Video(video) => video_media::video(video, false)?,
+                    VideoReference::Audio(_) => {
+                        return Err(unsupported("audio references on this video route"));
+                    }
                 });
             }
             let key = if matches!(references.first(), Some(VideoReference::Video(_))) {
@@ -279,7 +304,7 @@ fn apply_media(
             );
             payload.insert(
                 "video_url".into(),
-                Value::String(video_media::video(driving_video)?),
+                Value::String(video_media::video(driving_video, false)?),
             );
         }
         VideoInput::LipSync {
@@ -304,11 +329,11 @@ fn apply_lip_sync(
 ) -> Result<(), RathError> {
     payload.insert(
         "video_url".into(),
-        Value::String(video_media::video(video)?),
+        Value::String(video_media::video(video, false)?),
     );
     payload.insert(
         "audio_url".into(),
-        Value::String(video_media::audio(audio)?),
+        Value::String(video_media::audio(audio, false)?),
     );
     let mode = match sync_mode {
         LipSyncMode::CutOff => "cut_off",

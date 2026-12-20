@@ -48,7 +48,11 @@ fn bind<const CUSTOM: bool>(
 ) -> Result<VideoClient, RathError> {
     let mut client = FalClient::<_, CUSTOM>::new(url, defaults, "video")?;
     client.translator = Some(mapper);
-    if video_media::url(&client.queue_base_url)?.query().is_some() {
+    if video_media::url(&client.queue_base_url)
+        .map_err(|e| e.with_context(Provider::Fal, "video input"))?
+        .query()
+        .is_some()
+    {
         return Err(video_input::invalid(
             "video base_url must not contain a query",
         ));
@@ -153,20 +157,19 @@ pub(super) fn queue_model(model: &str) -> &str {
 }
 
 /// Extracts existing supported result shapes without following media URLs.
-pub(super) fn extract_videos(raw: &Value) -> Vec<VideoData> {
-    let mut videos = Vec::new();
-    if let Some(items) = raw.get("videos").and_then(Value::as_array) {
-        videos.extend(items.iter().filter_map(extract_video));
-    }
-    if let Some(video) = raw.get("video").and_then(extract_video) {
-        videos.push(video);
-    }
-    if let Some(url) = raw.get("video_url").and_then(Value::as_str) {
-        videos.push(VideoData::Url {
-            url: url.to_string(),
-        });
-    }
-    videos
+pub(super) fn extract_videos(raw: &Value, api_key: &str) -> Result<Vec<VideoData>, RathError> {
+    super::media_result::files(raw, "videos", &["video", "video_url"], |value| {
+        let video = match super::media_result::file(value, "video/mp4", "video/", api_key)? {
+            super::media_result::File::Url(url) => VideoData::Url {
+                url: url.to_owned(),
+            },
+            super::media_result::File::Inline { mime, data } => VideoData::Base64 {
+                mime_type: mime.to_owned(),
+                data: data.to_owned(),
+            },
+        };
+        Ok(video)
+    })
 }
 
 /// Validates required video output fields and preserves the full result on failure.
@@ -174,21 +177,12 @@ fn decode_video<const CUSTOM: bool>(
     response_raw: Value,
     client: &FalClient<impl ?Sized, CUSTOM>,
 ) -> Result<VideoResponse, RathError> {
-    let videos = extract_videos(&response_raw);
-    if videos.is_empty() {
-        return Err(
-            RathError::invalid("missing video(s), video_url or video data", &response_raw)
-                .with_context(Provider::Fal, "video result")
-                .sanitized(&[&client.api_key]),
-        );
-    }
-    for video in &videos {
-        video_media::video(video).map_err(|_| {
-            RathError::invalid("invalid video media", &response_raw)
-                .with_context(Provider::Fal, "video result")
-                .sanitized(&[&client.api_key])
-        })?;
-    }
+    let videos = extract_videos(&response_raw, &client.api_key).map_err(|error| {
+        error
+            .with_context(Provider::Fal, "video result")
+            .with_response(&response_raw)
+            .sanitized(&[&client.api_key])
+    })?;
     Ok(VideoResponse::new(videos)
         .with_provider(crate::Provider::Fal)
         .with_raw_metadata(response_raw))
@@ -236,29 +230,6 @@ pub(super) fn video_status_from_pending(raw: Value) -> VideoJobStatus {
             raw_metadata: Some(raw),
         },
     }
-}
-
-/// Recognizes a remote video or encoded media in native Fal result objects.
-fn extract_video(value: &Value) -> Option<VideoData> {
-    let url = value.get("url").and_then(Value::as_str);
-    if let Some(url) = url {
-        return Some(VideoData::Url {
-            url: url.to_string(),
-        });
-    }
-    let data = value
-        .get("base64")
-        .or_else(|| value.get("data"))
-        .and_then(Value::as_str)?;
-    let mime_type = value
-        .get("content_type")
-        .or_else(|| value.get("mime_type"))
-        .and_then(Value::as_str)
-        .unwrap_or("video/mp4");
-    Some(VideoData::Base64 {
-        mime_type: mime_type.to_string(),
-        data: data.to_string(),
-    })
 }
 
 #[cfg(test)]

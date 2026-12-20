@@ -1,6 +1,6 @@
 use crate::audio::generation::AudioData;
 
-use crate::images::{Canvas, ImageData};
+use crate::images::{Canvas, ImageData, ResolutionTier};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -19,7 +19,36 @@ pub enum VideoInput {
         /// Closing frame when supported by the endpoint.
         end_image: Option<ImageData>,
     },
-    /// Guides generation with ordered visual references. These are independent of boundary frames.
+    /// Generate a performance driven by the supplied recording.
+    SpeechToVideo {
+        /// Optional portrait for models that condition the performance on an image.
+        image: Option<ImageData>,
+        /// The recording that drives the performance.
+        audio: AudioData,
+    },
+    /// Transform the supplied video, optionally using a separate audio track.
+    VideoToVideo {
+        /// Source to edit. Guidance clips belong in the request's references.
+        video: VideoData,
+        /// Input recording for routes supporting audio-driven editing.
+        audio: Option<AudioData>,
+    },
+    /// Extend an existing video by appending a new segment.
+    ExtendVideo {
+        /// Source clip to continue.
+        video: VideoData,
+    },
+    /// Generate a multi-person performance from positional audio tracks.
+    DialogueToVideo {
+        /// Visual input.
+        source: DialogueSource,
+        /// Tracks in the configured spatial order.
+        tracks: Vec<AudioData>,
+        /// Playback timing for the tracks.
+        order: DialogueOrder,
+    },
+    /// Prompt with ordered guidance. Retained for existing callers and saved requests.
+    /// New callers can add references with [VideoRequest::with_reference].
     ReferenceToVideo {
         /// Guidance assets in prompt order; mixed media types require a compatible route.
         references: Vec<VideoReference>,
@@ -49,7 +78,49 @@ pub enum VideoInput {
     },
 }
 
-/// One ordered visual guidance asset, with no implicit timing or frame role.
+/// Visual source for a multi-speaker performance.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum DialogueSource {
+    /// Animate a still image.
+    Image(ImageData),
+    /// Drive an existing video.
+    Video(VideoData),
+}
+
+/// Playback order for positional dialogue tracks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum DialogueOrder {
+    /// Play the tracks concurrently.
+    Simultaneous,
+    /// Play in track order.
+    Sequential,
+    /// Play in reverse track order.
+    ReverseSequential,
+}
+
+/// Whether interleaving between reference modalities is significant.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ReferenceOrder {
+    /// Preserve the complete sequence of references.
+    #[default]
+    Ordered,
+    /// Preserve order within each modality; different modalities may be grouped.
+    PerKind,
+}
+
+impl ReferenceOrder {
+    fn is_ordered(&self) -> bool {
+        *self == Self::Ordered
+    }
+}
+
+/// Ordered guidance independent of primary frames, speech and edit sources.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -58,6 +129,8 @@ pub enum VideoReference {
     Image(ImageData),
     /// Video guidance, distinct from a motion-transfer driver or an extension source.
     Video(VideoData),
+    /// Sound or voice guidance, distinct from the recording driving a performance.
+    Audio(AudioData),
 }
 
 /// Model used by the Fal Sync Lipsync v2 endpoint.
@@ -93,10 +166,15 @@ pub enum LipSyncMode {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[non_exhaustive]
 pub struct VideoRequest {
-    /// Required for typed T2V/I2V, optional for motion, and empty for LipSync and Native.
+    /// The selected route determines whether a prompt is required, optional or forbidden.
     pub(crate) prompt: String,
     /// Generation operation and its media.
     pub(crate) input: VideoInput,
+    /// Additional guidance. Legacy ReferenceToVideo requests retain their list in the input.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) references: Vec<VideoReference>,
+    #[serde(default, skip_serializing_if = "ReferenceOrder::is_ordered")]
+    pub(crate) reference_order: ReferenceOrder,
     /// Optional HTTPS completion callback, transported outside model input.
     pub(crate) webhook_url: Option<String>,
     /// Object-shaped native controls overriding client defaults.
@@ -113,6 +191,8 @@ pub struct VideoSettings {
     duration_seconds: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     canvas: Option<Canvas>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resolution: Option<ResolutionTier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     generate_audio: Option<bool>,
 }
@@ -136,6 +216,15 @@ impl VideoSettings {
     pub fn canvas(&self) -> Option<Canvas> {
         self.canvas
     }
+    /// Requests a model-defined resolution tier, independently of aspect ratio.
+    pub fn with_resolution(mut self, resolution: ResolutionTier) -> Self {
+        self.resolution = Some(resolution);
+        self
+    }
+    /// Returns the requested resolution tier, if specified.
+    pub fn resolution(&self) -> Option<&ResolutionTier> {
+        self.resolution.as_ref()
+    }
     /// Explicitly enables or disables provider-generated audio.
     pub fn with_generate_audio(mut self, generate: bool) -> Self {
         self.generate_audio = Some(generate);
@@ -146,7 +235,10 @@ impl VideoSettings {
         self.generate_audio
     }
     pub(crate) fn is_empty(&self) -> bool {
-        self.duration_seconds.is_none() && self.canvas.is_none() && self.generate_audio.is_none()
+        self.duration_seconds.is_none()
+            && self.canvas.is_none()
+            && self.resolution.is_none()
+            && self.generate_audio.is_none()
     }
 }
 
@@ -238,7 +330,24 @@ impl VideoRequest {
         {
             return Err(RathError::new(
                 Validation,
-                "reference-to-video requires at least one visual reference",
+                "reference-to-video requires at least one reference",
+            ));
+        }
+        if matches!(&self.input, VideoInput::DialogueToVideo { tracks, .. } if tracks.len() < 2) {
+            return Err(RathError::new(
+                Validation,
+                "dialogue requires at least two driving tracks",
+            ));
+        }
+        if !self.references.is_empty()
+            && matches!(
+                self.input,
+                VideoInput::ReferenceToVideo { .. } | VideoInput::Native { .. }
+            )
+        {
+            return Err(RathError::new(
+                Validation,
+                "request references conflict with a native payload or an existing reference list",
             ));
         }
         if self.settings.duration_seconds() == Some(0) {
@@ -267,6 +376,9 @@ impl VideoRequest {
                 "use native controls with a Native video input",
             ));
         }
+        if let Some(resolution) = self.settings.resolution() {
+            resolution.validate_canvas(self.settings.canvas())?;
+        }
         Ok(())
     }
 
@@ -286,6 +398,50 @@ impl VideoRequest {
     pub fn input(&self) -> &VideoInput {
         &self.input
     }
+    /// Appends one guidance asset in prompt order. Unsupported combinations fail before dispatch.
+    pub fn with_reference(mut self, reference: VideoReference) -> Self {
+        match &mut self.input {
+            VideoInput::ReferenceToVideo { references } => references.push(reference),
+            _ => self.references.push(reference),
+        }
+        self
+    }
+
+    /// Explicitly permits grouping across modalities when PerKind is selected.
+    pub fn with_reference_order(mut self, order: ReferenceOrder) -> Self {
+        self.reference_order = order;
+        self
+    }
+
+    /// Returns the caller's reference order requirement.
+    pub fn reference_order(&self) -> ReferenceOrder {
+        self.reference_order
+    }
+
+    /// Borrows all guidance in caller order, including the original reference-only input form.
+    pub fn references(&self) -> &[VideoReference] {
+        match &self.input {
+            VideoInput::ReferenceToVideo { references } => references,
+            _ => &self.references,
+        }
+    }
+
+    /// Existing provider contracts allow guidance only on a prompt without a primary media input.
+    pub(crate) fn standalone_references(&self) -> Result<&[VideoReference], crate::RathError> {
+        if !self.references().is_empty()
+            && !matches!(
+                self.input,
+                VideoInput::TextToVideo | VideoInput::ReferenceToVideo { .. }
+            )
+        {
+            return Err(crate::RathError::new(
+                crate::ErrorKind::UnsupportedCapability,
+                "this route cannot combine references with a primary media input",
+            ));
+        }
+        Ok(self.references())
+    }
+
     /// Returns the optional per-submission callback.
     pub fn webhook_url(&self) -> Option<&str> {
         self.webhook_url.as_deref()

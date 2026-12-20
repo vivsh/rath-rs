@@ -293,7 +293,9 @@ async fn music_uses_target_routes_and_reference_contract() {
     let request = MusicRequest::new("jazz".into())
         .with_duration_seconds(18.0)
         .with_webhook_url("https://hooks.example/finished".into());
-    let receipt = client.submit(&request).await.unwrap();
+    let rath::Submission::Queued(receipt) = client.submit(&request).await.unwrap() else {
+        panic!("expected queued music")
+    };
     drop(client);
     assert_eq!(receipt.provider_model, "example/music/v3");
     let receipt: JobReceipt =
@@ -1564,7 +1566,9 @@ async fn portable_music_switches_by_locator() {
             .unwrap();
         client.validate(&restored).unwrap();
         assert!(calls.try_recv().is_err());
-        let receipt = client.submit(&restored).await.unwrap();
+        let rath::Submission::Queued(receipt) = client.submit(&restored).await.unwrap() else {
+            panic!("expected queued music")
+        };
         assert_eq!(receipt.provider_model, model);
         let wire = calls.try_recv().unwrap();
         assert!(wire.starts_with(&format!("POST /{model}?fal_webhook=")));
@@ -1982,3 +1986,6 @@ mod transcription;
 
 #[path = "compatible_models/voices.rs"]
 mod voices;
+
+#[path = "compatible_models/video.rs"]
+mod video;

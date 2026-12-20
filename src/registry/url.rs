@@ -12,8 +12,13 @@ pub(super) fn valid_scheme(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-".contains(&b))
 }
 
+/// Checks that an explicitly registered provider has a valid nonreserved external scheme.
+pub(crate) fn valid_registration_provider(provider: &Provider) -> bool {
+    !matches!(provider, Provider::External(name) if !valid_scheme(name) || builtin(name).is_some())
+}
+
 /// Parses a built-in or external URL and rejects controls outside the requested capability.
-pub(super) fn parse_for(raw: &str, llm: bool) -> Result<ModelUrl, RathError> {
+pub(crate) fn parse_for(raw: &str, llm: bool) -> Result<ModelUrl, RathError> {
     let (scheme, rest) = split_locator(raw)?;
     if builtin(scheme).is_some() {
         let url = ModelUrl::parse(raw)?;

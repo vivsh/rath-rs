@@ -11,11 +11,12 @@ fn voice_data_round_trips_and_checks_scope() {
             reference_text: Some("Hello".into()),
         },
         VoiceData::ReferenceAudio {
-            samples: vec![VoiceSample {
-                mime_type: "audio/wav".into(),
-                data: vec![1],
-                transcript: None,
-            }],
+            samples: vec![VoiceSample::new(
+                crate::audio::generation::AudioData::Bytes {
+                    mime_type: "audio/wav".into(),
+                    data: vec![1],
+                },
+            )],
         },
     ] {
         let voice = Voice {
@@ -43,10 +44,13 @@ fn reference_recordings_require_valid_audio_metadata() {
         ("audio/wav", vec![1], Some(" ".into())),
     ] {
         assert!(
-            validate_samples(&[VoiceSample {
-                mime_type: mime.into(),
-                data,
-                transcript
+            validate_samples(&[{
+                let mut sample = VoiceSample::new(crate::audio::generation::AudioData::Bytes {
+                    mime_type: mime.into(),
+                    data,
+                });
+                sample.transcript = transcript;
+                sample
             }])
             .is_err()
         );

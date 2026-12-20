@@ -125,27 +125,27 @@ builtin_media!(
     TtsOptions,
     TtsClient,
     "tts",
-    Provider::Fal | Provider::OpenRouter,
+    Provider::Fal | Provider::OpenRouter | Provider::WaveSpeed,
     create_tts_client
 );
 builtin_media!(
     SttOptions,
     SttClient,
     "stt",
-    Provider::Fal,
+    Provider::Fal | Provider::WaveSpeed | Provider::OpenRouter,
     create_stt_client
 );
 builtin_media!(
     SoundOptions,
     SoundClient,
     "sound",
-    Provider::Fal | Provider::OpenRouter,
+    Provider::Fal | Provider::OpenRouter | Provider::WaveSpeed,
     create_sound_client
 );
 builtin_media!(
     MusicOptions,
     MusicClient,
     "music",
-    Provider::Fal,
+    Provider::Fal | Provider::WaveSpeed,
     create_music_client
 );

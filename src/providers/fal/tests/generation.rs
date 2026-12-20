@@ -106,7 +106,9 @@ async fn ace_step_music_uses_its_native_controls() {
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Validation);
-    let receipt = client.submit(&request).await.unwrap();
+    let Submission::Queued(receipt) = client.submit(&request).await.unwrap() else {
+        panic!("expected queued music")
+    };
     assert_eq!(receipt.provider_model, ACE_STEP);
     let request = calls.recv().unwrap();
     assert!(request.starts_with("POST /fal-ai/ace-step/prompt-to-audio "));
@@ -137,7 +139,9 @@ async fn music_mapping_and_restart() {
         .with_duration_seconds(3.1236)
         .with_instrumental(false)
         .with_provider_config(json!({"music_length_ms": 5000}));
-    let receipt = music(&base, options).submit(&request).await.unwrap();
+    let Submission::Queued(receipt) = music(&base, options).submit(&request).await.unwrap() else {
+        panic!("expected queued music")
+    };
     let receipt: JobReceipt =
         serde_json::from_str(&serde_json::to_string(&receipt).unwrap()).unwrap();
     let fresh = music(&base, MusicOptions::default());
@@ -568,12 +572,15 @@ async fn music_webhook_transport() {
     let client = music(&base, MusicOptions::default());
     let callback = "https://hooks.example/music?work=a%2Fb&stage=one";
     let request = MusicRequest::new("jazz".into());
-    let job = client
+    let crate::Submission::Queued(job) = client
         .with_provider_header("X-Work", "one")
         .unwrap()
         .submit(&request.clone().with_webhook_url(callback.into()))
         .await
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("expected queued music")
+    };
     client.submit(&request).await.unwrap();
     assert!(
         !serde_json::to_string(&job)

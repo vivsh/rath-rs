@@ -1,7 +1,12 @@
 //! Model-bound image and video adapters for queued media APIs.
+mod audio;
 pub(crate) mod billing;
+pub(super) use audio::{music, sound, speech, stt};
 mod request;
 mod response;
+pub(crate) mod upload;
+mod voice;
+pub(super) use voice::clone_voice;
 pub(crate) mod webhook;
 
 use crate::core::error::http;
@@ -90,6 +95,7 @@ impl<M: ?Sized> Backend<M> {
         translator: Arc<M>,
         operation: &'static str,
     ) -> Result<Self, RathError> {
+        request::require_exact_binding(url)?;
         crate::registry::prepare::native(defaults.as_ref())?;
         let (endpoint, key_env) = match url.provider {
             Provider::WaveSpeed => ("https://api.wavespeed.ai/api/v3", "WAVESPEED_API_KEY"),
@@ -239,6 +245,21 @@ impl<M: ?Sized> Backend<M> {
         expected: &JobOperation,
         operation: &'static str,
     ) -> Result<JobStatus<Vec<String>>, RathError> {
+        self.validate_receipt(receipt, expected, operation)?;
+        let image_count = match receipt.operation {
+            JobOperation::Image { count, .. } => count,
+            _ => None,
+        };
+        self.read_job(&receipt.id, headers, operation, image_count)
+            .await
+    }
+
+    fn validate_receipt(
+        &self,
+        receipt: &JobReceipt,
+        expected: &JobOperation,
+        operation: &'static str,
+    ) -> Result<(), RathError> {
         receipt
             .validate(self.provider.clone(), &self.model, expected)
             .map_err(|error| self.error(operation, error))?;
@@ -252,12 +273,7 @@ impl<M: ?Sized> Backend<M> {
                 request::invalid("receipt routes differ from the bound job"),
             ));
         }
-        let image_count = match receipt.operation {
-            JobOperation::Image { count, .. } => count,
-            _ => None,
-        };
-        self.read_job(&receipt.id, headers, operation, image_count)
-            .await
+        Ok(())
     }
 
     /// Reads one status from the configured API origin and attaches diagnostics to the job ID.
@@ -268,6 +284,21 @@ impl<M: ?Sized> Backend<M> {
         operation: &'static str,
         image_count: Option<u32>,
     ) -> Result<JobStatus<Vec<String>>, RathError> {
+        self.read_decoded(id, headers, operation, |job| {
+            let urls = response::media_outputs(&self.provider, job, &[&self.key])?;
+            ImageResponse::check_count(image_count, urls.len())?;
+            Ok(urls)
+        })
+        .await
+    }
+
+    async fn read_decoded<T>(
+        &self,
+        id: &str,
+        headers: &HeaderMap,
+        operation: &'static str,
+        decode: impl FnOnce(&Value) -> Result<T, RathError>,
+    ) -> Result<JobStatus<T>, RathError> {
         let secrets = [self.key.as_str()];
         let request = crate::provider_call::attach(
             self.http.get(self.poll_url(id)?).bearer_auth(&self.key),
@@ -287,10 +318,14 @@ impl<M: ?Sized> Backend<M> {
             |wire, bytes| {
                 let job = response::job(&self.provider, wire)?;
                 response::check_job(&self.provider, &self.model, &job, Some(id), &secrets)?;
-                let mut status = response::status(&self.provider, operation, &job, hint, &secrets)?;
-                if let JobStatus::Succeeded(urls) = &status {
-                    ImageResponse::check_count(image_count, urls.len())?;
-                }
+                let mut status = response::status_decoded(
+                    &self.provider,
+                    operation,
+                    &job,
+                    hint,
+                    &secrets,
+                    decode,
+                )?;
                 if let JobStatus::Failed(error) = &mut status {
                     *error = http::enrich(
                         add_id(error.clone()),

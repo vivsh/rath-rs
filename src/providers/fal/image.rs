@@ -1,5 +1,5 @@
 //! Portable Image mappings for the built-in fal routes.
-use crate::images::{Canvas, ImageFormat, ImageRequest};
+use crate::images::{Canvas, ImageFormat, ImageRequest, ResolutionTier};
 use crate::{ErrorKind, Provider, RathError};
 use crate::{images::ImagePlan, registry::InputFields};
 use serde_json::{Map, Value, json};
@@ -89,6 +89,15 @@ fn geometry(family: &str, canvas: Canvas) -> Result<(&'static str, Value), RathE
     Ok(("image_size", json!(preset)))
 }
 
+fn resolution_label(family: &str, resolution: &ResolutionTier) -> Result<&'static str, RathError> {
+    let labels: &[&str] = match family {
+        BANANA2 => &["0.5K", "1K", "2K", "4K"],
+        BANANA_PRO => &["1K", "2K", "4K"],
+        _ => return Err(unsupported("resolution tier on this image route")),
+    };
+    resolution.label(labels)
+}
+
 /// Checks prospective references without fabricating or encoding missing media.
 pub(super) fn translate(
     model: &str,
@@ -138,6 +147,8 @@ fn validate(
         (masked, "mask_url"),
         (settings.count().is_some(), "num_images"),
         (settings.format().is_some(), "output_format"),
+        (settings.resolution().is_some(), "resolution"),
+        (settings.resolution().is_some(), "image_size"),
     ] {
         if specified && native(key) {
             return Err(RathError::new(
@@ -179,6 +190,9 @@ fn validate(
             ));
         }
     }
+    if let Some(resolution) = settings.resolution() {
+        resolution_label(family, resolution)?;
+    }
     Ok(())
 }
 
@@ -192,6 +206,13 @@ fn apply(
         let (family, _, _) = contract(model)?;
         let (key, value) = geometry(family, canvas)?;
         payload.insert(key.into(), value);
+    }
+    if let Some(resolution) = request.settings().resolution() {
+        let (family, _, _) = contract(model)?;
+        payload.insert(
+            "resolution".into(),
+            json!(resolution_label(family, resolution)?),
+        );
     }
     if let Some(count) = request.settings().count() {
         payload.insert("num_images".into(), json!(count));

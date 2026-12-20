@@ -1,5 +1,6 @@
 //! Native ElevenLabs voice operations; no local persistence or remote-resource cleanup.
-use crate::audio::tts::TtsBackend;
+use crate::audio::generation::AudioData;
+use crate::audio::tts::{SpeechInput, TtsBackend};
 use crate::audio::voice_clone::VoiceCloneBackend;
 use crate::audio::voice_design::VoiceDesignBackend;
 use crate::audio::{
@@ -150,6 +151,9 @@ fn clone_name(request: &VoiceCloneRequest) -> Result<&str, RathError> {
 impl VoiceCloneBackend for ElevenLabsClient {
     fn validate(&self, request: &VoiceCloneRequest) -> Result<(), RathError> {
         validate_samples(&request.samples)?;
+        for sample in &request.samples {
+            sample.audio().inline_len()?;
+        }
         clone_name(request)?;
         validate_config(request.provider_config.as_ref())?;
         if [
@@ -210,9 +214,10 @@ fn clone_form(client: &ElevenLabsClient, request: &VoiceCloneRequest) -> Result<
         }
     }
     for (index, sample) in request.samples.iter().enumerate() {
-        let file = Part::bytes(sample.data.clone())
+        let (mime, bytes) = sample.audio().inline_bytes()?;
+        let file = Part::bytes(bytes.into_owned())
             .file_name(format!("sample-{index}"))
-            .mime_str(&sample.mime_type)
+            .mime_str(mime)
             .map_err(|error| {
                 http::transport(
                     Provider::ElevenLabs,
@@ -314,7 +319,11 @@ impl ElevenLabsClient {
 impl TtsBackend for ElevenLabsClient {
     fn validate(&self, request: &TtsRequest) -> Result<(), RathError> {
         self.speech_target(request)?;
-        speech_payload(self, request).map(drop)
+        if conversion_model(self.url.contract_model()) {
+            conversion_config(self, request).map(drop)
+        } else {
+            speech_payload(self, request).map(drop)
+        }
     }
     async fn submit(
         &self,
@@ -328,19 +337,29 @@ impl TtsBackend for ElevenLabsClient {
         headers: &::http::HeaderMap,
     ) -> Result<crate::Submission<TtsResponse>, RathError> {
         let (id, format) = self.speech_target(request)?;
-        let payload = speech_payload(self, request)?;
-        let response = http::send(
-            crate::provider_call::attach(
+        let (builder, operation) = if conversion_model(self.url.contract_model()) {
+            let form = conversion_form(self, request)?;
+            (
+                self.post(&format!("voice-changer/{id}?output_format={format}"))
+                    .multipart(form),
+                "speech conversion",
+            )
+        } else {
+            let payload = speech_payload(self, request)?;
+            (
                 self.post(&format!("text-to-speech/{id}?output_format={format}"))
                     .json(&payload),
-                headers,
-            )?,
+                "speech synthesis",
+            )
+        };
+        let response = http::send(
+            crate::provider_call::attach(builder, headers)?,
             Provider::ElevenLabs,
-            "speech synthesis",
+            operation,
             &[self.api_key()],
         )
         .await?;
-        read_audio(self, response)
+        read_audio(self, response, operation)
             .await
             .map(crate::Submission::Complete)
     }
@@ -350,6 +369,7 @@ impl TtsBackend for ElevenLabsClient {
 async fn read_audio(
     client: &ElevenLabsClient,
     response: reqwest::Response,
+    operation: &'static str,
 ) -> Result<TtsResponse, RathError> {
     let request_id = http::request_id(&response, &[client.api_key()]);
     let mime_type = response
@@ -365,7 +385,7 @@ async fn read_audio(
     let data = http::read_checked(
         response,
         Provider::ElevenLabs,
-        "speech synthesis",
+        operation,
         &[client.api_key()],
         |bytes| {
             if bytes.is_empty() || !crate::audio::voice::valid_audio_mime(&mime_type) {
@@ -388,7 +408,7 @@ fn speech_payload(
     client: &ElevenLabsClient,
     request: &TtsRequest,
 ) -> Result<Map<String, Value>, RathError> {
-    if request.input.trim().is_empty() {
+    if request.text_input()?.trim().is_empty() {
         return Err(invalid("speech input must not be blank"));
     }
     if request.instructions.is_some() || request.language().is_some() {
@@ -404,14 +424,91 @@ fn speech_payload(
         }
         super::speech::set_field(&mut payload, "voice_settings", "speed", json!(speed))?;
     }
-    payload.insert("text".into(), json!(request.input));
+    payload.insert("text".into(), json!(request.text_input()?));
     payload.insert("model_id".into(), json!(client.url.model()));
     Ok(payload)
+}
+
+fn conversion_model(model: &str) -> bool {
+    matches!(
+        model,
+        "eleven_multilingual_sts_v2" | "eleven_english_sts_v2"
+    )
+}
+
+/// Validate conversion-only media and native multipart fields without constructing the form.
+fn conversion_config(
+    client: &ElevenLabsClient,
+    request: &TtsRequest,
+) -> Result<Map<String, Value>, RathError> {
+    let SpeechInput::SpeechToSpeech {
+        audio: audio @ (AudioData::Base64 { .. } | AudioData::Bytes { .. }),
+    } = request.input()
+    else {
+        return Err(unsupported(
+            "ElevenLabs voice conversion requires inline audio",
+        ));
+    };
+    if request.instructions().is_some()
+        || request.language().is_some()
+        || request.settings().speed().is_some()
+    {
+        return Err(unsupported(
+            "explicit language, instructions or speed for voice conversion",
+        ));
+    }
+    crate::core::media::audio(audio, true)?;
+    let mut config = client.config(request.provider_config())?;
+    for key in config.keys() {
+        if !matches!(
+            key.as_str(),
+            "voice_settings"
+                | "seed"
+                | "remove_background_noise"
+                | "file_format"
+                | "voice_changer_mode"
+        ) {
+            return Err(invalid(&format!(
+                "unsupported native ElevenLabs voice conversion field {key}",
+            )));
+        }
+    }
+    config.insert("model_id".into(), json!(client.url.model()));
+    Ok(config)
+}
+
+/// Encode the checked source recording and operation-local native controls as multipart.
+fn conversion_form(client: &ElevenLabsClient, request: &TtsRequest) -> Result<Form, RathError> {
+    let config = conversion_config(client, request)?;
+    let SpeechInput::SpeechToSpeech { audio } = request.input() else {
+        return Err(unsupported(
+            "ElevenLabs voice conversion requires inline audio",
+        ));
+    };
+    let (mime_type, bytes) = audio.inline_bytes()?;
+    let part = Part::bytes(bytes.into_owned())
+        .file_name("source")
+        .mime_str(mime_type)
+        .map_err(|_| invalid("invalid source audio MIME type"))?;
+    let mut form = Form::new().part("audio", part);
+    for (key, value) in config {
+        if !value.is_null() {
+            form = form.text(
+                key,
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| value.to_string()),
+            );
+        }
+    }
+    Ok(form)
 }
 
 fn validate_tts_model(model: &str) -> Result<(), RathError> {
     match model {
         "eleven_multilingual_v2" | "eleven_v3" | "eleven_turbo_v2_5" => Ok(()),
+        model if conversion_model(model) => Ok(()),
         _ => Err(unsupported("speech model")),
     }
 }

@@ -1,5 +1,7 @@
 //! Model-bound sound generation.
 
+use super::generation::{AudioData, AudioFormat, AudioInput};
+pub use super::translator::SoundTranslator;
 use crate::RathError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -47,6 +49,8 @@ pub struct SoundSettings {
     duration_seconds: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     looped: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    format: Option<AudioFormat>,
 }
 
 impl SoundSettings {
@@ -72,8 +76,17 @@ impl SoundSettings {
         self.looped
     }
 
+    /// Requests a supported output audio encoding.
+    pub fn with_format(mut self, format: AudioFormat) -> Self {
+        self.format = Some(format);
+        self
+    }
+    /// Returns the requested output encoding.
+    pub fn format(&self) -> Option<AudioFormat> {
+        self.format
+    }
     fn is_empty(&self) -> bool {
-        self.duration_seconds.is_none() && self.looped.is_none()
+        self.duration_seconds.is_none() && self.looped.is_none() && self.format.is_none()
     }
 }
 
@@ -97,6 +110,10 @@ pub struct SoundRequest {
     pub webhook_url: Option<String>,
     /// Nonblank description.
     pub prompt: String,
+    #[serde(default, skip_serializing_if = "AudioInput::is_text")]
+    input: AudioInput,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    references: Vec<AudioData>,
     /// Legacy target duration in seconds, taking precedence over native options.
     pub duration_seconds: Option<f64>,
     /// Legacy looping preference, taking precedence over native options.
@@ -114,6 +131,24 @@ impl SoundRequest {
             ..Self::default()
         }
     }
+    /// Selects the primary recording or prompt-driven generation.
+    pub fn with_input(mut self, input: AudioInput) -> Self {
+        self.input = input;
+        self
+    }
+    /// Borrows the primary input.
+    pub fn input(&self) -> &AudioInput {
+        &self.input
+    }
+    /// Appends supplemental audio guidance in caller order.
+    pub fn with_reference(mut self, audio: AudioData) -> Self {
+        self.references.push(audio);
+        self
+    }
+    /// Borrows the ordered guidance recordings.
+    pub fn references(&self) -> &[AudioData] {
+        &self.references
+    }
     /// Replaces the portable controls for this request.
     pub fn with_settings(mut self, settings: SoundSettings) -> Self {
         self.settings = settings;
@@ -126,7 +161,7 @@ impl SoundRequest {
     }
 
     /// Rejects invalid portable durations and overlapping legacy controls before dispatch.
-    fn validate_settings(&self) -> Result<(), RathError> {
+    pub(crate) fn validate_settings(&self) -> Result<(), RathError> {
         if self
             .settings
             .duration_seconds

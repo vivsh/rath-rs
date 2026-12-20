@@ -20,13 +20,13 @@ impl SoundBackend for Fake {
     }
 }
 impl MusicBackend for Fake {
-    async fn submit(&self, _: &MusicRequest) -> Result<JobReceipt, RathError> {
-        Ok(JobReceipt::new(
+    async fn submit(&self, _: &MusicRequest) -> Result<Submission<AudioResponse>, RathError> {
+        Ok(Submission::Queued(JobReceipt::new(
             "music".into(),
             Provider::External("audio-test".into()),
             "music-model".into(),
-            JobOperation::Music,
-        ))
+            JobOperation::Music { count: None },
+        )))
     }
     async fn poll(&self, _: &JobReceipt) -> Result<JobStatus<AudioResponse>, RathError> {
         Ok(JobStatus::Running { retry_after: None })
@@ -70,10 +70,13 @@ async fn external_audio_factory() {
     else {
         panic!("expected queued sound")
     };
-    let m = music
+    let Submission::Queued(m) = music
         .submit(&MusicRequest::new("jazz".into()))
         .await
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("expected queued music")
+    };
     assert_eq!(s.id, "sound");
     assert_eq!(m.id, "music");
     assert!(matches!(
@@ -101,7 +104,9 @@ async fn legacy_backend_requires_header_opt_in() {
             .kind(),
         rath::ErrorKind::UnsupportedCapability
     );
-    assert_eq!(client.submit(&request).await.unwrap().id, "music");
+    assert!(
+        matches!(client.submit(&request).await.unwrap(), Submission::Queued(job) if job.id == "music")
+    );
 }
 
 /// Existing custom backends opt out of callbacks by default and still accept ordinary submissions.
@@ -126,5 +131,7 @@ async fn legacy_backend_requires_webhook_opt_in() {
             .kind(),
         rath::ErrorKind::UnsupportedCapability
     );
-    assert_eq!(client.submit(&request).await.unwrap().id, "music");
+    assert!(
+        matches!(client.submit(&request).await.unwrap(), Submission::Queued(job) if job.id == "music")
+    );
 }

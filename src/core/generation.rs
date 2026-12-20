@@ -96,20 +96,7 @@ pub trait GenerationMetadata {
     fn fetch_provider_cost(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Option<ProviderCost>, RathError>> + Send + '_>> {
-        if let Some(cost) = self.provider_cost() {
-            return Box::pin(std::future::ready(Ok(Some(cost.clone()))));
-        }
-        if self.provider() == Some(&Provider::Fal)
-            && let Some(id) = self.provider_request_id()
-        {
-            return Box::pin(crate::providers::fal::billing::lookup(id));
-        }
-        if self.provider() == Some(&Provider::WaveSpeed)
-            && let Some(id) = self.provider_request_id()
-        {
-            return Box::pin(crate::providers::queued_media::billing::lookup(id));
-        }
-        Box::pin(std::future::ready(Ok(None)))
+        crate::registry::billing::fetch_default(self)
     }
 }
 

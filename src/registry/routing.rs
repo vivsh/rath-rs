@@ -7,7 +7,6 @@ use crate::audio::stt::{SttClient, SttOptions, SttRequest};
 use crate::audio::tts::{TtsClient, TtsOptions, TtsRequest};
 use crate::audio::voice_clone::{VoiceCloneClient, VoiceCloneOptions};
 use crate::audio::voice_design::{VoiceDesignClient, VoiceDesignOptions};
-use crate::core::builtin;
 use crate::embeddings::{EmbeddingClient, EmbeddingOptions};
 use crate::images::{ImageClient, ImageOptions, ImagePlan};
 use crate::llm::{LlmClient, LlmOptions};
@@ -30,8 +29,7 @@ macro_rules! factory_method {
             factory: impl ProviderFactory<$options, Client = $client> + 'static,
         ) -> Result<Self, RathError> {
             let scheme = provider.as_str();
-            if matches!(provider, Provider::External(_))
-                && (!url::valid_scheme(scheme) || builtin(scheme).is_some())
+            if !url::valid_registration_provider(&provider)
             {
                 return Err(RathError::new(
                     ErrorKind::Validation, concat!("invalid or reserved external ", $name, " provider"),
@@ -136,7 +134,9 @@ macro_rules! vision_methods {
 /// Application-owned factories. Returned clients own their execution dependencies.
 #[derive(Default)]
 pub struct ProviderRegistry {
-    builtins: bool,
+    pub(super) builtins: bool,
+    pub(super) billing: BTreeMap<String, Box<dyn super::billing::ErasedBilling>>,
+    pub(super) media_uploads: BTreeMap<String, Box<dyn super::media_upload::ErasedMediaUpload>>,
     #[cfg(feature = "local-pose")]
     body_pose: Factories<BodyPoseOptions, BodyPoseDetector>,
     #[cfg(feature = "local-pose")]
@@ -296,6 +296,39 @@ impl ProviderRegistry {
         TtsOptions,
         TtsClient
     );
+    /// Opens a speech synthesis or conversion client.
+    pub async fn speech(&self, raw: &str, options: TtsOptions) -> Result<TtsClient, RathError> {
+        self.tts(raw, options).await
+    }
+
+    /// Registers a speech mapping using the same rules as the legacy TTS name.
+    pub fn with_speech_translator(
+        self,
+        pattern: &str,
+        translator: impl Translator<TtsRequest> + 'static,
+    ) -> Result<Self, RathError> {
+        self.with_tts_translator(pattern, translator)
+    }
+
+    /// Registers a speech mapping guarded by the actual model ID.
+    pub fn with_speech_translator_if(
+        self,
+        pattern: &str,
+        predicate: impl Fn(&str) -> bool + Send + Sync + 'static,
+        translator: impl Translator<TtsRequest> + 'static,
+    ) -> Result<Self, RathError> {
+        self.with_tts_translator_if(pattern, predicate, translator)
+    }
+
+    /// Binds a speech factory, sharing legacy TTS registrations.
+    pub fn with_speech_factory(
+        self,
+        provider: Provider,
+        factory: impl ProviderFactory<TtsOptions, Client = TtsClient> + 'static,
+    ) -> Result<Self, RathError> {
+        self.with_tts_factory(provider, factory)
+    }
+
     media_methods!(
         with_stt_translator,
         with_stt_translator_if,

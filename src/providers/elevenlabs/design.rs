@@ -116,11 +116,11 @@ fn decode_preview(
         RathError::invalid("invalid preview base64", raw)
             .with_source(RathError::from_native_error(ErrorKind::Deserialize, &error))
     })?;
-    let sample = VoiceSample {
+    let sample = VoiceSample::new(crate::audio::generation::AudioData::Bytes {
         mime_type: mime.into(),
         data,
-        transcript: Some(transcript.into()),
-    };
+    })
+    .with_transcript(transcript);
     validate_samples(std::slice::from_ref(&sample))
         .map_err(|_| RathError::invalid("invalid preview audio", raw))?;
     Ok(VoicePreview {

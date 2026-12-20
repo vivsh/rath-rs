@@ -87,9 +87,9 @@ impl MusicBackend for Studio {
     fn submit(
         &self,
         _: &MusicRequest,
-    ) -> impl Future<Output = Result<JobReceipt, RathError>> + Send {
+    ) -> impl Future<Output = Result<Submission<AudioResponse>, RathError>> + Send {
         self.0.submit.fetch_add(1, Relaxed);
-        async { Ok(job(JobOperation::Music)) }
+        async { Ok(Submission::Queued(job(JobOperation::Music { count: None }))) }
     }
 
     /// Simulate loss of the submission acknowledgement with sensitive provider evidence.
@@ -97,7 +97,7 @@ impl MusicBackend for Studio {
         &self,
         _: &MusicRequest,
         headers: &HeaderMap,
-    ) -> impl Future<Output = Result<JobReceipt, RathError>> + Send {
+    ) -> impl Future<Output = Result<Submission<AudioResponse>, RathError>> + Send {
         self.0.submit_headers.fetch_add(1, Relaxed);
         async move {
             let secret = headers["x-work"].to_str().unwrap();
@@ -110,7 +110,10 @@ impl MusicBackend for Studio {
 
     async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<AudioResponse>, RathError> {
         self.0.poll.fetch_add(1, Relaxed);
-        assert!(matches!(receipt.operation, JobOperation::Music));
+        assert!(matches!(
+            receipt.operation,
+            JobOperation::Music { count: None }
+        ));
         Ok(JobStatus::Running {
             retry_after: Some("3".into()),
         })
@@ -123,7 +126,10 @@ impl MusicBackend for Studio {
         headers: &HeaderMap,
     ) -> Result<JobStatus<AudioResponse>, RathError> {
         self.0.poll_headers.fetch_add(1, Relaxed);
-        assert!(matches!(receipt.operation, JobOperation::Music));
+        assert!(matches!(
+            receipt.operation,
+            JobOperation::Music { count: None }
+        ));
         Ok(JobStatus::Failed(echoed_error(
             headers["x-work"].to_str().unwrap(),
         )))
@@ -167,7 +173,7 @@ async fn sound_preserves_direct_and_queued_delivery() {
         panic!("expected direct sound");
     };
     assert!(
-        matches!(response.audio, AudioData::Url { url } if url == "https://example.test/sound")
+        matches!(response.single_audio().unwrap(), AudioData::Url { url } if url == "https://example.test/sound")
     );
     let request = request.with_webhook_url("https://example.test/done".into());
     let mut headers = HeaderMap::new();
@@ -229,9 +235,13 @@ async fn music_preflight_and_lost_acknowledgement_never_replay() {
 async fn music_restores_a_receipt_and_redacts_confirmed_failure() {
     let calls = Arc::new(Calls::default());
     let client = MusicClient::from_backend(Studio(calls.clone()));
-    let receipt: JobReceipt = MusicBackend::submit(&client, &MusicRequest::new("fixture".into()))
-        .await
-        .unwrap();
+    let Submission::Queued(receipt) =
+        MusicBackend::submit(&client, &MusicRequest::new("fixture".into()))
+            .await
+            .unwrap()
+    else {
+        panic!("expected queued music")
+    };
     let saved = serde_json::to_vec(&receipt).unwrap();
     drop(client);
     let client = MusicClient::from_backend(Studio(calls.clone()));
@@ -261,11 +271,13 @@ async fn music_restores_a_receipt_and_redacts_confirmed_failure() {
 }
 
 fn clone_request() -> VoiceCloneRequest {
-    VoiceCloneRequest::new(vec![VoiceSample {
-        mime_type: "audio/wav".into(),
-        data: vec![1, 2, 3],
-        transcript: Some("reference words".into()),
-    }])
+    VoiceCloneRequest::new(vec![
+        VoiceSample::new(rath::audio::generation::AudioData::Bytes {
+            mime_type: "audio/wav".into(),
+            data: vec![1, 2, 3],
+        })
+        .with_transcript("reference words"),
+    ])
 }
 
 impl VoiceCloneBackend for Studio {
@@ -293,6 +305,7 @@ impl VoiceCloneBackend for Studio {
             assert!(headers["x-work"].is_sensitive());
             Ok(Submission::Queued(job(JobOperation::VoiceClone {
                 transcript: request.samples[0].transcript.clone(),
+                voice_id: None,
             })))
         }
     }
@@ -300,7 +313,7 @@ impl VoiceCloneBackend for Studio {
     async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<Voice>, RathError> {
         self.0.poll.fetch_add(1, Relaxed);
         assert!(
-            matches!(&receipt.operation, JobOperation::VoiceClone { transcript: Some(words) } if words == "reference words")
+            matches!(&receipt.operation, JobOperation::VoiceClone { transcript: Some(words), .. } if words == "reference words")
         );
         Ok(JobStatus::Succeeded(Voice::id("studio", "queued")))
     }

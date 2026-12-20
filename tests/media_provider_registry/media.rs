@@ -88,7 +88,7 @@ impl SttBackend for Client {
         Ok(rath::Submission::Complete({
             let mut value = SttResponse::new("hello".into());
             value.raw_metadata = Some(json!({"model":self.url.model(),
-            "config":self.config,"bytes":request.data.len()}));
+            "config":self.config,"bytes":request.audio().inline_bytes().unwrap().1.len()}));
             value
         }))
     }
@@ -129,11 +129,11 @@ impl VoiceCloneBackend for Client {
 }
 
 fn sample(text: &str) -> VoiceSample {
-    VoiceSample {
+    VoiceSample::new(rath::audio::generation::AudioData::Bytes {
         mime_type: "audio/wav".into(),
         data: vec![1, 2],
-        transcript: Some(text.into()),
-    }
+    })
+    .with_transcript(text)
 }
 
 /// Images and transcription use existing public types and preserve constructor options exactly.

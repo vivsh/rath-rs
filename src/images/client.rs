@@ -168,25 +168,7 @@ impl ImageClient {
                 "planned reference count is below supplied count",
             ));
         }
-        if request.settings().count() == Some(0) {
-            return Err(RathError::new(Validation, "image count must be positive"));
-        }
-        if let Some(Canvas::Exact { width, height } | Canvas::AspectRatio { width, height }) =
-            request.settings().canvas()
-        {
-            if width == 0 || height == 0 {
-                return Err(RathError::new(
-                    Validation,
-                    "canvas dimensions must be positive",
-                ));
-            }
-            if request.size().is_some() {
-                return Err(RathError::new(
-                    Validation,
-                    "canvas conflicts with legacy size",
-                ));
-            }
-        }
+        request.validate_settings()?;
         self.inner.validate_plan(request, reference_count)?;
         if let Some((source, mask)) = request.masked_edit() {
             source.validate_reference()?;

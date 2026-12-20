@@ -4,11 +4,13 @@ use super::http::{json as reply, serve};
 use crate::audio::tts::{TtsOptions, TtsRequest};
 use crate::core::ModelUrl;
 fn clone_request(data: Vec<u8>, mime: &str, text: &str) -> VoiceCloneRequest {
-    VoiceCloneRequest::new(vec![VoiceSample {
-        data,
-        mime_type: mime.into(),
-        transcript: Some(text.into()),
-    }])
+    VoiceCloneRequest::new(vec![
+        VoiceSample::new(crate::audio::generation::AudioData::Bytes {
+            mime_type: mime.into(),
+            data,
+        })
+        .with_transcript(text),
+    ])
 }
 use crate::audio::{
     voice::{Voice, VoiceData, VoiceSample},
@@ -92,7 +94,13 @@ async fn qwen_audio(url: &ModelUrl, config: &serde_json::Value) -> Vec<u8> {
             Some("Hello")
         );
         assert!(result.previews[0].registration_token.is_none());
-        result.previews[0].sample.data.clone()
+        result.previews[0]
+            .sample
+            .audio()
+            .inline_bytes()
+            .unwrap()
+            .1
+            .into_owned()
     } else {
         let client = crate::providers::create_tts_client(url, TtsOptions::default()).unwrap();
         client
@@ -450,7 +458,7 @@ async fn minimax_clone_returns_an_id_from_a_saved_receipt() {
         panic!("expected a queued clone")
     };
     assert!(matches!(&job.operation, crate::JobOperation::VoiceClone {
-        transcript: Some(text)
+        transcript: Some(text), ..
     } if text == "Sample transcript"));
     let job = serde_json::from_slice(&serde_json::to_vec(&job).unwrap()).unwrap();
     let client =

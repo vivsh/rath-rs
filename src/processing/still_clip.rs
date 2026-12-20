@@ -25,6 +25,10 @@ pub struct RenderStillClip<'a> {
 }
 
 impl<'a> RenderStillClip<'a> {
+    #[cfg(feature = "testing")]
+    pub(crate) fn output(&self) -> &'a Path {
+        self.output
+    }
     /// Borrows an encoded still and a new destination. Defaults to 24 fps and a stationary view.
     pub fn new(input: impl Into<ImageInput<'a>>, output: &'a Path, frames: u32) -> Self {
         Self {

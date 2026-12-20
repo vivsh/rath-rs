@@ -144,6 +144,7 @@ fn sound(
     request: &SoundRequest,
     fields: &mut crate::registry::InputFields,
 ) -> Result<(), RathError> {
+    request.input().validate_prompt_only(request.references())?;
     let mut payload = config(fields, &request.prompt)?;
     let (prompt_key, duration_key, min, max) = match model {
         SOUND => ("text", "duration_seconds", 0.5, 22.0),
@@ -152,6 +153,12 @@ fn sound(
         _ => return Err(RathError::unsupported(Provider::Fal, "sound model")),
     };
     let settings = request.settings();
+    if settings.format().is_some() {
+        return Err(RathError::unsupported(
+            Provider::Fal,
+            "portable sound output format",
+        ));
+    }
     if settings.duration_seconds().is_some() && payload.contains_key(duration_key) {
         return Err(invalid(&format!(
             "portable sound setting conflicts with native {duration_key}"
@@ -213,14 +220,14 @@ impl<const CUSTOM: bool> MusicBackend
     }
 
     /// Validates and submits one music request.
-    async fn submit(&self, request: &MusicRequest) -> Result<JobReceipt, RathError> {
+    async fn submit(&self, request: &MusicRequest) -> Result<Submission<AudioResponse>, RathError> {
         MusicBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
     }
     async fn submit_with_headers(
         &self,
         request: &MusicRequest,
         headers: &::http::HeaderMap,
-    ) -> Result<JobReceipt, RathError> {
+    ) -> Result<Submission<AudioResponse>, RathError> {
         let payload = self.translate(
             request,
             request.provider_config.as_ref(),
@@ -230,11 +237,14 @@ impl<const CUSTOM: bool> MusicBackend
         queue::submit(
             self,
             headers,
-            JobOperation::Music,
+            JobOperation::Music {
+                count: request.settings().count(),
+            },
             payload,
             request.webhook_url.as_deref(),
         )
         .await
+        .map(Submission::Queued)
     }
     async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<AudioResponse>, RathError> {
         MusicBackend::poll_with_headers(self, job, &::http::HeaderMap::new()).await
@@ -244,9 +254,19 @@ impl<const CUSTOM: bool> MusicBackend
         job: &JobReceipt,
         headers: &::http::HeaderMap,
     ) -> Result<JobStatus<AudioResponse>, RathError> {
-        queue::poll(self, headers, job, &JobOperation::Music, |raw| {
-            audio_result(self, raw).map(|result| result.with_provider_request_id(&job.id))
-        })
+        queue::poll(
+            self,
+            headers,
+            job,
+            &JobOperation::Music { count: None },
+            |raw| {
+                let result = audio_result(self, raw)?;
+                if let JobOperation::Music { count } = job.operation {
+                    result.check_count(count)?;
+                }
+                Ok(result.with_provider_request_id(&job.id))
+            },
+        )
         .await
     }
 }
@@ -257,6 +277,7 @@ fn music(
     request: &MusicRequest,
     fields: &mut crate::registry::InputFields,
 ) -> Result<(), RathError> {
+    request.input().validate_prompt_only(request.references())?;
     let mut payload = config(fields, &request.prompt)?;
     if payload.contains_key("composition_plan") {
         return Err(invalid(
@@ -264,7 +285,25 @@ fn music(
         ));
     }
     let settings = request.settings();
+    if settings.format().is_some() || settings.count().is_some() {
+        return Err(RathError::unsupported(
+            Provider::Fal,
+            "portable music output format or count",
+        ));
+    }
     validate_music_settings(model, settings, &payload)?;
+    if let Some(lyrics) = request.lyrics() {
+        if model != MINIMAX_MUSIC_3 {
+            return Err(RathError::unsupported(
+                Provider::Fal,
+                "exact lyrics on this music route",
+            ));
+        }
+        if payload.contains_key("lyrics") {
+            return Err(invalid("typed lyrics conflict with native lyrics"));
+        }
+        payload.insert("lyrics".into(), Value::String(lyrics.to_owned()));
+    }
     let seconds = settings
         .duration()
         .map(MusicDuration::seconds)
@@ -460,59 +499,78 @@ fn audio_result<const CUSTOM: bool>(
     client: &FalClient<impl ?Sized, CUSTOM>,
     raw: Value,
 ) -> Result<AudioResponse, RathError> {
-    let url = raw
-        .get("audio")
-        .and_then(|v| v.get("url"))
+    // Sonilo provides every track in audios and repeats the first in audio for preview.
+    if let Some(audios) = raw.get("audios") {
+        let list = audios
+            .as_array()
+            .filter(|items| !items.is_empty())
+            .ok_or_else(|| RathError::invalid("invalid or empty audios array", &raw))?;
+        let outputs = list
+            .iter()
+            .map(|item| audio_file(client, item))
+            .collect::<Result<Vec<_>, _>>()?;
+        for (field, preview) in super::media_result::audio_fields(&raw) {
+            if audio_file(client, preview)? != outputs[0] {
+                return Err(RathError::invalid(
+                    format!("{field} preview differs from first generated track"),
+                    &raw,
+                ));
+            }
+        }
+        return AudioResponse::from_audios(outputs)
+            .map(|result| result.with_provider(Provider::Fal).with_raw_metadata(raw));
+    }
+    let value = super::media_result::audio_field(&raw, CUSTOM)?;
+    let output = audio_file(client, value)?;
+    Ok(AudioResponse::new(output).with_provider(Provider::Fal))
+}
+
+fn audio_file<const CUSTOM: bool>(
+    client: &FalClient<impl ?Sized, CUSTOM>,
+    audio: &Value,
+) -> Result<AudioData, RathError> {
+    let url = audio
+        .get("url")
         .and_then(Value::as_str)
         .or_else(|| {
-            (client.contract_model() == LYRIA_35)
-                .then(|| raw.get("audio").and_then(Value::as_str))
+            (client.contract_model() == LYRIA_35 || CUSTOM)
+                .then(|| audio.as_str())
                 .flatten()
         })
         .ok_or_else(|| {
-            RathError::invalid("missing audio.url", &raw).sanitized(&[&client.api_key])
+            RathError::invalid("missing audio.url", audio).sanitized(&[&client.api_key])
         })?;
-    if client.contract_model() == STABLE_SFX && url.starts_with("data:") {
+    if (client.contract_model() == STABLE_SFX || CUSTOM) && url.starts_with("data:") {
         return stable_inline_audio(url);
     }
     queue::parse_url(url, "audio URL")?;
     if !client.api_key.is_empty() && url.contains(&client.api_key) {
         return Err(invalid("audio URL contains a credential"));
     }
-    if let Some(mime) = raw.get("audio").and_then(|v| v.get("content_type")) {
+    if let Some(mime) = audio.get("content_type") {
         let valid = mime
             .as_str()
             .is_some_and(crate::audio::voice::valid_audio_mime);
         let stable_binary =
             client.contract_model() == STABLE_SFX && mime == "application/octet-stream";
-        if !valid && !stable_binary {
-            return Err(RathError::invalid("invalid audio content_type", &raw)
+        if !valid && !stable_binary && !(CUSTOM && mime.is_null()) {
+            return Err(RathError::invalid("invalid audio content_type", audio)
                 .sanitized(&[&client.api_key]));
         }
     }
-    Ok(AudioResponse::new(AudioData::Url { url: url.into() }).with_provider(Provider::Fal))
+    Ok(AudioData::Url { url: url.into() })
 }
 
 /// Decodes Stable Audio's inline output when the caller requests native sync_mode.
-fn stable_inline_audio(url: &str) -> Result<AudioResponse, RathError> {
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    let (mime, data) = url
-        .strip_prefix("data:")
-        .and_then(|s| s.split_once(";base64,"))
-        .filter(|(mime, data)| {
-            crate::audio::voice::valid_audio_mime(mime) && !mime.contains(';') && !data.is_empty()
-        })
-        .ok_or_else(|| {
-            RathError::new(ErrorKind::InvalidResponse, "invalid Stable Audio data URI")
-        })?;
-    STANDARD
-        .decode(data)
-        .map_err(|_| RathError::new(ErrorKind::InvalidResponse, "invalid Stable Audio base64"))?;
-    Ok(AudioResponse::new(AudioData::Base64 {
+fn stable_inline_audio(url: &str) -> Result<AudioData, RathError> {
+    let (mime, data) = crate::core::media::data_uri(url, "audio/").map_err(|cause| {
+        RathError::new(ErrorKind::InvalidResponse, "invalid Stable Audio data URI")
+            .with_source(cause)
+    })?;
+    Ok(AudioData::Base64 {
         mime_type: mime.into(),
         data: data.into(),
     })
-    .with_provider(Provider::Fal))
 }
 
 #[cfg(test)]

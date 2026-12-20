@@ -5,7 +5,7 @@ mod media;
 mod streaming;
 mod usage;
 mod video;
-pub(crate) use media::{new_image_client, new_sound_client, new_tts_client};
+pub(crate) use media::{new_image_client, new_sound_client, new_stt_client, new_tts_client};
 pub(crate) use video::{new_video_client, verify_openrouter_video_webhook};
 
 use reqwest::Client as HttpClient;

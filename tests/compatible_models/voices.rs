@@ -25,11 +25,11 @@ fn design_request() -> VoiceDesignRequest {
 
 /// This 11-second PCM recording repeats the existing spoken Hindi fixture eighteen times.
 fn sample() -> VoiceSample {
-    VoiceSample {
-        data: include_bytes!("fixtures/clone-reference.wav").to_vec(),
+    VoiceSample::new(rath::audio::generation::AudioData::Bytes {
         mime_type: "audio/wav".into(),
-        transcript: Some(["नमस्ते"; 18].join(" ")),
-    }
+        data: include_bytes!("fixtures/clone-reference.wav").to_vec(),
+    })
+    .with_transcript(["नमस्ते"; 18].join(" "))
 }
 
 /// A restored design request switches between ElevenLabs models and retains native defaults and overrides.
@@ -91,7 +91,10 @@ async fn clone_switches_by_model_url() {
         done,
         reply(json!({"custom_voice_id":"voice123"})),
     ]);
-    let audio = format!("data:audio/wav;base64,{}", STANDARD.encode(&reference.data));
+    let audio = format!(
+        "data:audio/wav;base64,{}",
+        STANDARD.encode(reference.audio().inline_bytes().unwrap().1)
+    );
     for route in [QWEN, MINIMAX] {
         let url = endpoint(route, &base);
         let client = VoiceCloneOptions::default().create(&url).await.unwrap();

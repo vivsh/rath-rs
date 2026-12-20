@@ -18,7 +18,8 @@ pub(super) async fn submit<const CUSTOM: bool>(
         "audio submit"
     };
     let mut endpoint =
-        super::video_media::url(&build_endpoint(&client.queue_base_url, &client.model))?;
+        super::video_media::url(&build_endpoint(&client.queue_base_url, &client.model))
+            .map_err(|e| e.with_context(Provider::Fal, "video input"))?;
     if let Some(value) = webhook_url {
         let url = crate::jobs::webhook_url(value)?;
         endpoint

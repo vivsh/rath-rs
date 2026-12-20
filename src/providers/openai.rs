@@ -337,7 +337,8 @@ impl OpenAiClient {
 
 impl SttBackend for OpenAiClient {
     fn validate(&self, request: &SttRequest) -> Result<(), RathError> {
-        self.transcription_language(request).map(drop)
+        self.transcription_language(request)?;
+        request.audio().inline_len().map(drop)
     }
 
     /// Uploads audio for transcription and normalizes the returned text and metadata.
@@ -356,9 +357,10 @@ impl SttBackend for OpenAiClient {
         let mut native = json_object_from(&self.provider_config);
         merge_json_object(&mut native, &request.provider_config);
         let model = self.model.clone();
-        let file = Part::bytes(request.data.clone())
+        let (mime_type, bytes) = request.audio().inline_bytes()?;
+        let file = Part::bytes(bytes.into_owned())
             .file_name("audio")
-            .mime_str(&request.mime_type)
+            .mime_str(mime_type)
             .map_err(|e| {
                 RathError::from_native_error(crate::core::ErrorKind::Validation, &e)
                     .with_context(Provider::OpenAi, "transcription input")

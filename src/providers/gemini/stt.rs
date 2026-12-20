@@ -3,7 +3,6 @@ use super::media;
 use crate::audio::stt::{SttBackend, SttClient, SttOptions, SttRequest, SttResponse};
 use crate::core::error::http;
 use crate::{ModelUrl, Provider, RathError};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 struct GeminiSttBackend {
@@ -70,10 +69,11 @@ impl SttBackend for GeminiSttBackend {
 /// Uses inline audio only and caps the encoded request below the documented 20 MB boundary.
 fn payload(options: &SttOptions, request: &SttRequest) -> Result<Value, RathError> {
     let mime = validate_input(options, request)?;
+    let (_, encoded) = request.audio().inline_base64(false)?;
     Ok(json!({
         "contents":[{"role":"user", "parts":[
             {"text":"Transcribe the speech in this audio verbatim in its original language. Return only the transcript, without commentary, translation, timestamps, speaker labels or Markdown."},
-            {"inlineData":{"mimeType":mime, "data":STANDARD.encode(&request.data)}}
+            {"inlineData":{"mimeType":mime, "data":encoded}}
         ]}],
         "generationConfig":{"responseModalities":["TEXT"]}
     }))
@@ -92,13 +92,9 @@ fn validate_input(options: &SttOptions, request: &SttRequest) -> Result<String, 
         request.provider_config.as_ref(),
         &[],
     )?;
-    if request.data.is_empty() {
-        return Err(media::invalid(
-            "Gemini transcription requires nonempty audio",
-        ));
-    }
-    let mime = input_mime(&request.mime_type)?;
-    if request.data.len() > 14_000_000 {
+    let (mime_type, count) = request.audio().inline_len()?;
+    let mime = input_mime(mime_type)?;
+    if count > 14_000_000 {
         return Err(media::invalid(
             "Gemini inline transcription supports at most 14,000,000 audio bytes; Files API uploads are not supported",
         ));

@@ -68,7 +68,7 @@ pub(super) fn payload(
     let mut config = prepare(url, options, request)?;
     let mut instance = Map::from_iter([("prompt".into(), json!(request.prompt))]);
     match &request.input {
-        VideoInput::TextToVideo => {}
+        VideoInput::TextToVideo if request.references().is_empty() => {}
         VideoInput::ImageToVideo {
             start_image,
             end_image,
@@ -78,7 +78,8 @@ pub(super) fn payload(
                 instance.insert("lastFrame".into(), image(image_data)?);
             }
         }
-        VideoInput::ReferenceToVideo { references } => {
+        VideoInput::TextToVideo | VideoInput::ReferenceToVideo { .. } => {
+            let references = request.references();
             let mut assets = Vec::with_capacity(references.len());
             for reference in references {
                 let VideoReference::Image(asset) = reference else {
@@ -114,7 +115,7 @@ pub(super) fn prepare(
         return Err(media::invalid("Veo requires a nonblank prompt"));
     }
     let model = model(url.contract_model())?;
-    validate_roles(model, request.input())?;
+    validate_roles(model, request)?;
     let mut config = config(options.provider_config.as_ref(), request.provider_config())?;
     let parameters = config.entry("parameters").or_insert_with(|| json!({}));
     let settings = request.settings();
@@ -122,7 +123,8 @@ pub(super) fn prepare(
         (settings.duration_seconds().is_some(), "durationSeconds"),
         (settings.canvas().is_some(), "aspectRatio"),
         (
-            matches!(settings.canvas(), Some(Canvas::Exact { .. })),
+            matches!(settings.canvas(), Some(Canvas::Exact { .. }))
+                || settings.resolution().is_some(),
             "resolution",
         ),
         (settings.generate_audio().is_some(), "generateAudio"),
@@ -164,23 +166,32 @@ pub(super) fn prepare(
         };
         parameters["aspectRatio"] = json!(ratio);
     }
+    if let Some(resolution) = settings.resolution() {
+        let labels: &[&str] = if model == "veo-3.1-lite-generate-preview" {
+            &["720p", "1080p"]
+        } else {
+            &["720p", "1080p", "4k"]
+        };
+        parameters["resolution"] = json!(resolution.label(labels)?);
+    }
     if parameters["durationSeconds"]
         .as_u64()
         .is_some_and(|d| d != 8)
-        && (matches!(request.input(), VideoInput::ReferenceToVideo { .. })
+        && (!request.references().is_empty()
             || (!settings.is_empty()
                 && matches!(parameters["resolution"].as_str(), Some("1080p" | "4k"))))
     {
         return Err(unsupported("this Veo configuration requires eight seconds"));
     }
-    controls::validate(model, parameters, request.input())?;
+    controls::validate(model, parameters, request)?;
     Ok(config)
 }
 
 /// Preflights the media kinds and reference count for the selected Veo variant.
-fn validate_roles(model: &str, input: &VideoInput) -> Result<(), RathError> {
-    match input {
-        VideoInput::TextToVideo => {}
+fn validate_roles(model: &str, request: &VideoRequest) -> Result<(), RathError> {
+    let references = request.standalone_references()?;
+    match request.input() {
+        VideoInput::TextToVideo if references.is_empty() => {}
         VideoInput::ImageToVideo {
             start_image,
             end_image,
@@ -190,7 +201,7 @@ fn validate_roles(model: &str, input: &VideoInput) -> Result<(), RathError> {
                 inline(end)?;
             }
         }
-        VideoInput::ReferenceToVideo { references } => {
+        VideoInput::TextToVideo | VideoInput::ReferenceToVideo { .. } => {
             if model == "veo-3.1-lite-generate-preview" || references.len() > 3 {
                 return Err(unsupported("Veo reference images for this model or count"));
             }

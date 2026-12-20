@@ -13,7 +13,7 @@ pub trait SoundBackend: Send + Sync {
                 "portable settings are unsupported by this sound backend",
             ));
         }
-        Ok(())
+        request.input().validate_prompt_only(request.references())
     }
     /// Whether submissions honor the request's completion webhook URL. Opt in only when supported.
     fn supports_webhook_url(&self) -> bool {

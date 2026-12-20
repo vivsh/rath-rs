@@ -96,3 +96,37 @@ fn custom_backends_accept_legacy_video_requests() {
         ErrorKind::UnsupportedCapability
     );
 }
+
+/// Existing backends cannot silently interpret new source roles or discard supplemental guidance.
+#[test]
+fn custom_backends_must_opt_in_to_new_video_roles() {
+    use crate::audio::generation::AudioData;
+    use crate::video::{VideoClient, VideoData, VideoInput, VideoReference};
+    let client = VideoClient::from_backend(OriginalClient);
+    let video = VideoData::Url {
+        url: "https://media.example/clip.mp4".into(),
+    };
+    let audio = AudioData::Url {
+        url: "https://media.example/voice.wav".into(),
+    };
+    for request in [
+        VideoRequest::new(
+            "Talk".into(),
+            VideoInput::SpeechToVideo { image: None, audio },
+        ),
+        VideoRequest::new(
+            "Edit".into(),
+            VideoInput::VideoToVideo {
+                video: video.clone(),
+                audio: None,
+            },
+        ),
+        VideoRequest::new("Guide".into(), VideoInput::TextToVideo)
+            .with_reference(VideoReference::Video(video)),
+    ] {
+        assert_eq!(
+            client.validate(&request).unwrap_err().kind(),
+            ErrorKind::UnsupportedCapability
+        );
+    }
+}

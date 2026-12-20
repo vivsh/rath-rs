@@ -10,11 +10,12 @@ fn url(base: String, model: &str) -> ModelUrl {
 }
 
 fn request() -> VoiceCloneRequest {
-    VoiceCloneRequest::new(vec![VoiceSample {
-        mime_type: "audio/wav".into(),
-        data: b"reference-audio".to_vec(),
-        transcript: None,
-    }])
+    VoiceCloneRequest::new(vec![VoiceSample::new(
+        crate::audio::generation::AudioData::Bytes {
+            mime_type: "audio/wav".into(),
+            data: b"reference-audio".to_vec(),
+        },
+    )])
     .with_name("Nadia".into())
     .with_provider_config(json!({"remove_background_noise":false}))
 }
@@ -107,7 +108,16 @@ async fn designs_then_explicitly_registers() {
         })
         .await
         .unwrap();
-    assert_eq!(result.previews[0].sample.data, [1, 2, 3]);
+    assert_eq!(
+        result.previews[0]
+            .sample
+            .audio()
+            .inline_bytes()
+            .unwrap()
+            .1
+            .as_ref(),
+        [1, 2, 3]
+    );
     assert_eq!(
         result.previews[0].sample.transcript.as_deref(),
         Some(text.as_str())
@@ -249,3 +259,35 @@ use crate::media_jobs::SpeechFixture as _;
 use crate::media_jobs::DesignFixture as _;
 
 use crate::media_jobs::CloneFixture as _;
+
+/// Direct voice conversion sends authenticated multipart and returns buffered audio.
+#[tokio::test]
+async fn converts_speech_with_native_elevenlabs() {
+    use crate::Submission;
+    use crate::audio::{generation::AudioData, speech::SpeechInput};
+    let (base, wires) =
+        crate::providers::tests::http::serve_content(200, "audio/mpeg", "converted".into());
+    let client = crate::providers::create_tts_client(
+        &url(base, "eleven_multilingual_sts_v2"),
+        TtsOptions::default(),
+    )
+    .unwrap();
+    let request = TtsRequest::new(SpeechInput::SpeechToSpeech {
+        audio: AudioData::Base64 {
+            mime_type: "audio/wav".into(),
+            data: "YWJj".into(),
+        },
+    })
+    .with_voice(Voice::id("elevenlabs", "voice123"));
+    client.validate(&request).unwrap();
+    let Submission::Complete(result) = client.submit(&request).await.unwrap() else {
+        panic!("expected immediate speech")
+    };
+    assert_eq!(result.data, b"converted");
+    let wire = wires.recv().unwrap();
+    assert!(wire.starts_with("POST /voice-changer/voice123?output_format=mp3_44100_128 "));
+    assert!(wire.contains("name=\"audio\""));
+    assert!(wire.contains("eleven_multilingual_sts_v2"));
+    assert!(wire.contains("abc"));
+    assert!(wires.try_recv().is_err());
+}

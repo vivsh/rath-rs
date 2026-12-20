@@ -1,10 +1,14 @@
 //! Documented Veo generation controls and model/input constraints.
-use super::{VideoInput, media};
+use super::{VideoInput, VideoRequest, media};
 use crate::RathError;
 use serde_json::Value;
 
 /// Rejects unknown native fields instead of silently ignoring routing or generation controls.
-pub(super) fn validate(model: &str, value: &Value, input: &VideoInput) -> Result<(), RathError> {
+pub(super) fn validate(
+    model: &str,
+    value: &Value,
+    request: &VideoRequest,
+) -> Result<(), RathError> {
     let fields = value
         .as_object()
         .ok_or_else(|| media::invalid("Veo parameters must be an object"))?;
@@ -23,11 +27,11 @@ pub(super) fn validate(model: &str, value: &Value, input: &VideoInput) -> Result
             return Err(media::invalid(format!("invalid Veo parameter {key}")));
         }
     }
-    constraints(model, value, input)
+    constraints(model, value, request)
 }
 
 /// Applies documented resolution/duration and image/person constraints without inferring region.
-fn constraints(model: &str, parameters: &Value, input: &VideoInput) -> Result<(), RathError> {
+fn constraints(model: &str, parameters: &Value, request: &VideoRequest) -> Result<(), RathError> {
     let resolution = parameters["resolution"].as_str().unwrap_or("720p");
     if resolution == "4k" && model == "veo-3.1-lite-generate-preview" {
         return Err(media::invalid("Veo 3.1 Lite does not support 4k"));
@@ -38,10 +42,9 @@ fn constraints(model: &str, parameters: &Value, input: &VideoInput) -> Result<()
             "high-resolution Veo generation requires 8 seconds",
         ));
     }
-    if matches!(
-        input,
-        VideoInput::ImageToVideo { .. } | VideoInput::ReferenceToVideo { .. }
-    ) && parameters["personGeneration"].as_str() == Some("allow_all")
+    if (matches!(request.input(), VideoInput::ImageToVideo { .. })
+        || !request.references().is_empty())
+        && parameters["personGeneration"].as_str() == Some("allow_all")
     {
         return Err(media::invalid(
             "Veo image-to-video requires personGeneration allow_adult when specified",

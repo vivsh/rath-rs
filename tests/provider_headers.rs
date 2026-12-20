@@ -36,7 +36,9 @@ async fn music_calls_own_their_headers() {
             .unwrap()
             .submit(&b)
     );
-    let job = first.unwrap();
+    let rath::Submission::Queued(job) = first.unwrap() else {
+        panic!("expected queued music")
+    };
     second.unwrap();
     music.submit(&a).await.unwrap();
     music
@@ -392,11 +394,11 @@ async fn audio_transports() {
             ))
         );
     }
-    let sample = VoiceSample {
+    let sample = VoiceSample::new(rath::audio::generation::AudioData::Bytes {
         mime_type: "audio/wav".into(),
         data: b"wave".to_vec(),
-        transcript: Some("hello".into()),
-    };
+    })
+    .with_transcript("hello");
     let preview = VoicePreview::new(sample.clone(), "elevenlabs/voice-design".into())
         .with_registration_token("preview123".into());
     check_wire!(

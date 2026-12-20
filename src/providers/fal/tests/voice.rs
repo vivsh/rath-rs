@@ -52,11 +52,12 @@ async fn unsupported_voice_controls_fail_locally() {
             voice: Some(Voice {
                 scope: "fal/qwen3-tts-1.7b".into(),
                 data: VoiceData::ReferenceAudio {
-                    samples: vec![VoiceSample {
-                        mime_type: "audio/wav".into(),
-                        data: vec![1],
-                        transcript: None,
-                    }],
+                    samples: vec![VoiceSample::new(
+                        crate::audio::generation::AudioData::Bytes {
+                            mime_type: "audio/wav".into(),
+                            data: vec![1],
+                        },
+                    )],
                 },
             }),
             ..Default::default()
@@ -91,11 +92,11 @@ async fn capability_factories_are_independent() {
     )
     .unwrap();
     let preview = VoicePreview {
-        sample: VoiceSample {
+        sample: VoiceSample::new(crate::audio::generation::AudioData::Bytes {
             mime_type: "audio/wav".into(),
             data: vec![1],
-            transcript: Some("Hello".into()),
-        },
+        })
+        .with_transcript("Hello"),
         scope: "fal/qwen3-tts-1.7b".into(),
         registration_token: None,
     };
@@ -117,17 +118,18 @@ async fn cloning_validates_all_typed_fields() {
         VoiceCloneOptions::default(),
     )
     .unwrap();
-    let sample = VoiceSample {
+    let sample = VoiceSample::new(crate::audio::generation::AudioData::Bytes {
         mime_type: "audio/wav".into(),
         data: vec![1],
-        transcript: Some("Hello".into()),
-    };
+    })
+    .with_transcript("Hello");
     for request in [
         VoiceCloneRequest::new(vec![sample.clone()]).with_name("Nadia".into()),
         VoiceCloneRequest::new(vec![sample.clone(), sample.clone()]),
-        VoiceCloneRequest::new(vec![VoiceSample {
-            transcript: None,
-            ..sample.clone()
+        VoiceCloneRequest::new(vec![{
+            let mut copy = sample.clone();
+            copy.transcript = None;
+            copy
         }]),
         VoiceCloneRequest::new(vec![sample]).with_provider_config(json!([])),
     ] {

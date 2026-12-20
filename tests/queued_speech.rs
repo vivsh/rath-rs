@@ -148,3 +148,52 @@ async fn lost_acknowledgement() {
         1
     );
 }
+
+/// Voice conversion shares the speech receipt contract and preserves the source recording.
+#[tokio::test]
+async fn converts_speech_and_reopens_job() {
+    use rath::audio::{
+        generation::AudioData,
+        speech::{SpeechInput, SpeechOptions, SpeechRequest},
+        voice::Voice,
+    };
+    if !isolated("converts_speech_and_reopens_job") {
+        return;
+    }
+    let (base, calls) = serve(vec![
+        reply(http::ack("fal-ai/elevenlabs")),
+        reply(json!({"status":"COMPLETED"})),
+        reply(json!({"audio":{"url":"BASE/file"}})),
+        (200, "audio/wav", "voice".into()),
+    ]);
+    let url = format!(
+        "fal:///fal-ai/elevenlabs/voice-changer?base_url={base}&api_key_env=RATH_SPEECH_FIXTURE_KEY"
+    );
+    let client = SpeechOptions::default().create(&url).await.unwrap();
+    let request = SpeechRequest::new(SpeechInput::SpeechToSpeech {
+        audio: AudioData::Url {
+            url: "https://media.example/source.wav".into(),
+        },
+    })
+    .with_voice(Voice::id("fal/elevenlabs", "voice-id"));
+    let request = serde_json::from_value(serde_json::to_value(&request).unwrap()).unwrap();
+    client.validate(&request).unwrap();
+    let Submission::Queued(receipt) = client.submit(&request).await.unwrap() else {
+        panic!("expected queue")
+    };
+    drop(client);
+    let client = SpeechOptions::default().create(&url).await.unwrap();
+    let restored = serde_json::from_value(serde_json::to_value(&receipt).unwrap()).unwrap();
+    let JobStatus::Succeeded(result) = client.poll(&restored).await.unwrap() else {
+        panic!("expected speech")
+    };
+    assert_eq!(result.data, b"voice");
+    let wires: Vec<_> = calls.try_iter().collect();
+    assert_eq!(wires.len(), 4);
+    let sent: serde_json::Value =
+        serde_json::from_str(wires[0].split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(
+        sent,
+        json!({"audio_url":"https://media.example/source.wav","voice":"voice-id"})
+    );
+}

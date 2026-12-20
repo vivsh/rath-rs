@@ -133,6 +133,7 @@ impl VoiceDesignBackend for FalClient<()> {
     ) -> Result<JobStatus<VoiceDesignResponse>, RathError> {
         let JobOperation::VoiceDesign {
             transcript: Some(text),
+            ..
         } = &job.operation
         else {
             return Err(invalid("missing design transcript"));
@@ -145,11 +146,11 @@ impl VoiceDesignBackend for FalClient<()> {
         .finish(|raw| async move {
             let (mime_type, data) = super::audio::download(self, &raw).await?;
             Ok(VoiceDesignResponse::new(vec![VoicePreview {
-                sample: VoiceSample {
+                sample: VoiceSample::new(crate::audio::generation::AudioData::Bytes {
                     mime_type,
                     data,
-                    transcript: Some(text.clone()),
-                },
+                })
+                .with_transcript(text.clone()),
                 scope: SCOPE.into(),
                 registration_token: None,
             }])
@@ -193,7 +194,7 @@ impl VoiceCloneBackend for FalClient<()> {
             }
             KLING_CLONE
                 if !matches!(
-                    sample.mime_type.as_str(),
+                    sample.audio().inline_len()?.0,
                     "audio/wav" | "audio/x-wav" | "audio/mpeg" | "audio/mp3"
                 ) =>
             {
@@ -231,7 +232,7 @@ impl VoiceCloneBackend for FalClient<()> {
         } else {
             "audio_url"
         };
-        payload.insert(key.into(), sample_uri(sample));
+        payload.insert(key.into(), sample_uri(sample)?);
         if self.contract_model() == CLONE {
             payload.insert("reference_text".into(), json!(sample.transcript));
         } else if self.contract_model() == MINIMAX_CLONE {
@@ -247,6 +248,7 @@ impl VoiceCloneBackend for FalClient<()> {
             headers,
             JobOperation::VoiceClone {
                 transcript: sample.transcript.clone(),
+                voice_id: None,
             },
             payload,
             request.webhook_url.as_deref(),
@@ -282,6 +284,7 @@ impl VoiceCloneBackend for FalClient<()> {
         }
         let JobOperation::VoiceClone {
             transcript: Some(text),
+            ..
         } = &job.operation
         else {
             return Err(invalid("missing clone transcript"));
@@ -383,7 +386,7 @@ fn seed_audio_direction(
             "prompt".into(),
             json!(format!(
                 "{language}{instructions}{separator}{}",
-                request.input
+                request.text_input()?
             )),
         );
     }
@@ -496,9 +499,9 @@ fn apply_voice(
                 ));
             };
             if !matches!(
-                sample.mime_type.as_str(),
+                sample.audio().inline_len()?.0,
                 "audio/mpeg" | "audio/wav" | "audio/x-wav"
-            ) || sample.data.len() > 15_000_000
+            ) || sample.audio().inline_len()?.1 > 15_000_000
             {
                 return Err(invalid(
                     "Seed Audio accepts an MP3 or WAV reference up to 15 MB",
@@ -531,11 +534,15 @@ fn apply_voice(
 }
 
 /// Attaches validated voice media only when constructing the final submission body.
-pub(super) fn encode_speech_media(model: &str, voice: &Voice, payload: &mut Map<String, Value>) {
+pub(super) fn encode_speech_media(
+    model: &str,
+    voice: &Voice,
+    payload: &mut Map<String, Value>,
+) -> Result<(), RathError> {
     match &voice.data {
         VoiceData::ReferenceAudio { samples } => {
             if let [sample] = samples.as_slice() {
-                let value = sample_uri(sample);
+                let value = sample_uri(sample)?;
                 match model {
                     SEED_AUDIO => payload.insert("audio_urls".into(), Value::Array(vec![value])),
                     F5_TTS => payload.insert("ref_audio_url".into(), value),
@@ -554,6 +561,7 @@ pub(super) fn encode_speech_media(model: &str, voice: &Voice, payload: &mut Map<
         }
         VoiceData::Id(_) => {}
     }
+    Ok(())
 }
 
 /// Maps only supported base language tags; regional accent is not inferred from a language.
@@ -574,12 +582,8 @@ fn qwen_language(tag: &str) -> Result<&'static str, RathError> {
 }
 
 /// Encodes an already validated typed reference recording for Fal.
-fn sample_uri(sample: &VoiceSample) -> Value {
-    json!(format!(
-        "data:{};base64,{}",
-        sample.mime_type,
-        STANDARD.encode(&sample.data)
-    ))
+fn sample_uri(sample: &VoiceSample) -> Result<Value, RathError> {
+    Ok(json!(crate::core::media::audio(sample.audio(), false)?))
 }
 
 /// Downloads opaque model data without credentials, rejecting empty or non-binary responses.

@@ -1,6 +1,6 @@
 //! fal route-specific mappings for portable video output requirements.
 use super::*;
-use crate::images::Canvas;
+use crate::images::{Canvas, ResolutionTier};
 use crate::video::VideoSettings;
 use serde_json::json;
 
@@ -41,6 +41,15 @@ pub(super) fn apply(
     if let Some(canvas) = settings.canvas() {
         apply_canvas(model, canvas, fields)?;
     }
+    if let Some(resolution) = settings.resolution() {
+        if fields.get("draft") == Some(&Value::Bool(true)) {
+            return Err(invalid("resolution tier conflicts with draft mode"));
+        }
+        fields.insert(
+            "resolution".into(),
+            json!(resolution_label(model, resolution)?),
+        );
+    }
     if matches!(model, VEO_FRAMES | VEO_START)
         && matches!(
             fields.get("resolution").and_then(Value::as_str),
@@ -77,7 +86,8 @@ fn validate_collisions(
         (settings.generate_audio().is_some(), "generate_audio"),
         (settings.canvas().is_some(), "aspect_ratio"),
         (
-            matches!(settings.canvas(), Some(Canvas::Exact { .. })),
+            matches!(settings.canvas(), Some(Canvas::Exact { .. }))
+                || settings.resolution().is_some(),
             "resolution",
         ),
     ] {
@@ -108,7 +118,23 @@ pub(super) fn wan(
         apply_canvas(WAN_I2V, canvas, &mut geometry)?;
         fields.extend(geometry)?;
     }
+    if let Some(resolution) = settings.resolution() {
+        fields.insert("resolution", json!(resolution_label(WAN_I2V, resolution)?))?;
+    }
     Ok(())
+}
+
+fn resolution_label(model: &str, resolution: &ResolutionTier) -> Result<&'static str, RathError> {
+    let labels: &[&str] = match model {
+        VEO_FRAMES | VEO_START => &["720p", "1080p", "4k"],
+        LTX => &["720p", "1080p", "1440p", "2160p"],
+        SEED_FRAMES | SEED_REFS => &["480p", "720p", "1080p", "4k"],
+        H3 => &["480P", "768P", "1080P"],
+        WAN_I2V => &["580p", "720p"],
+        WAN_T2V => &["480p", "580p", "720p"],
+        _ => return Err(unsupported("resolution tier on this video route")),
+    };
+    resolution.label(labels)
 }
 
 /// Wan counts both boundary frames. Keep the caller's cadence and interpolation policy.

@@ -66,7 +66,7 @@ impl TtsBackend for Speech {
 
     fn validate(&self, request: &TtsRequest) -> Result<(), RathError> {
         self.0.validate.fetch_add(1, Relaxed);
-        if request.input() == "reject" {
+        if request.text_input().unwrap() == "reject" {
             return Err(RathError::new(
                 ErrorKind::Validation,
                 "backend rejected input",
@@ -83,7 +83,9 @@ impl TtsBackend for Speech {
         self.0.submit.fetch_add(1, Relaxed);
         async move {
             self.0.executed.fetch_add(1, Relaxed);
-            Ok(Submission::Complete(response(request.input())))
+            Ok(Submission::Complete(response(
+                request.text_input().unwrap(),
+            )))
         }
     }
 
@@ -99,10 +101,10 @@ impl TtsBackend for Speech {
             tokio::task::yield_now().await;
             assert!(headers["x-work"].is_sensitive());
             let work = headers["x-work"].to_str().unwrap();
-            if request.input() == "fail" {
+            if request.text_input().unwrap() == "fail" {
                 return Err(echoed_error(work));
             }
-            assert_eq!(work, request.input());
+            assert_eq!(work, request.text_input().unwrap());
             Ok(Submission::Queued(receipt("job-7")))
         }
     }
@@ -385,9 +387,13 @@ impl SttBackend for Speech {
         self.0.submit.fetch_add(1, Relaxed);
         async move {
             self.0.executed.fetch_add(1, Relaxed);
-            assert_eq!(request.data, b"recording");
-            let response = SttResponse::new(String::new())
-                .with_raw_metadata(serde_json::json!({"mime": request.mime_type}));
+            assert_eq!(
+                request.audio().inline_bytes().unwrap().1.as_ref(),
+                b"recording"
+            );
+            let response = SttResponse::new(String::new()).with_raw_metadata(
+                serde_json::json!({"mime": request.audio().inline_bytes().unwrap().0}),
+            );
             Ok(Submission::Complete(response))
         }
     }

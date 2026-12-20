@@ -1,6 +1,6 @@
 [package]
 name = "rath-rs"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 description = "Provider-agnostic Rust clients and wire types for agentic AI APIs"
 license = "MIT OR Apache-2.0"
@@ -13,6 +13,7 @@ name = "rath"
 
 [features]
 default = []
+testing = ["tokio/fs", "tokio/rt"]
 local-media = ["dep:cosmic-text", "dep:image", "dep:png", "dep:zune-jpeg", "dep:zune-core", "dep:tempfile", "dep:scopeguard", "dep:rustix", "tokio/fs", "tokio/io-util", "tokio/macros", "tokio/process", "tokio/rt"]
 downloads = ["dep:tempfile", "dep:scopeguard", "dep:rustix", "dep:tar", "dep:lzma-rust2", "tokio/fs", "tokio/io-util", "tokio/rt"]
 local-face-detection = ["local-media", "dep:tract-onnx"]
@@ -58,7 +59,7 @@ rustix = { version = "1", features = ["fs"], optional = true }
 
 [dev-dependencies]
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util", "sync"] }
 
 [profile.dev]
 incremental = false

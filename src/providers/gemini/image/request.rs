@@ -96,6 +96,21 @@ pub(super) fn validate_portable(
             "selecting the output image format through generateContent",
         ));
     }
+    if let Some(resolution) = settings.resolution() {
+        if [options.provider_config.as_ref(), request.provider_config()]
+            .into_iter()
+            .flatten()
+            .any(|v| {
+                v.pointer("/generationConfig/imageConfig/imageSize")
+                    .is_some()
+            })
+        {
+            return Err(media::invalid(
+                "resolution tier conflicts with native imageSize",
+            ));
+        }
+        resolution.label(size_labels(model))?;
+    }
     if let Some(canvas) = settings.canvas() {
         if canvas.ratio_label(ratios(model)).is_none() {
             return Err(unsupported("requested image canvas"));
@@ -140,19 +155,21 @@ pub(super) fn validate_portable(
 
 /// Size is a Gemini resolution label, never guessed from arbitrary pixel dimensions.
 fn validate_size(model: &str, size: Option<&str>) -> Result<(), RathError> {
-    let valid = match model.trim_start_matches("models/") {
-        "gemini-2.5-flash-image" => false,
-        "gemini-3.1-flash-lite-image" => size == Some("1K"),
-        "gemini-3.1-flash-image" => matches!(size, Some("512" | "1K" | "2K" | "4K")),
-        "gemini-3-pro-image" | "gemini-nano-banana-2.1" => matches!(size, Some("1K" | "2K" | "4K")),
-        _ => false,
-    };
-    if valid {
+    if size.is_some_and(|size| size_labels(model).contains(&size)) {
         Ok(())
     } else {
         Err(media::invalid(
             "unsupported Gemini imageSize for this model",
         ))
+    }
+}
+
+fn size_labels(model: &str) -> &'static [&'static str] {
+    match model.trim_start_matches("models/") {
+        "gemini-3.1-flash-lite-image" => &["1K"],
+        "gemini-3.1-flash-image" => &["512", "1K", "2K", "4K"],
+        "gemini-3-pro-image" | "gemini-nano-banana-2.1" => &["1K", "2K", "4K"],
+        _ => &[],
     }
 }
 
@@ -182,6 +199,10 @@ pub(super) fn payload(
             .unwrap_or_else(|| json!({}));
         image["imageSize"] = json!(size);
         generation["imageConfig"] = image;
+    }
+    if let Some(resolution) = request.settings().resolution() {
+        generation["imageConfig"]["imageSize"] =
+            json!(resolution.label(size_labels(url.contract_model()))?);
     }
     generation["responseModalities"] = json!(["TEXT", "IMAGE"]);
     if let Some(canvas @ Canvas::AspectRatio { .. }) = request.settings().canvas() {

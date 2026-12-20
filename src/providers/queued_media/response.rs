@@ -106,6 +106,19 @@ pub(super) fn status(
     retry_after: Option<String>,
     secrets: &[&str],
 ) -> Result<JobStatus<Vec<String>>, RathError> {
+    status_decoded(provider, operation, job, retry_after, secrets, |job| {
+        media_outputs(provider, job, secrets)
+    })
+}
+
+pub(super) fn status_decoded<T>(
+    provider: &Provider,
+    operation: &'static str,
+    job: &Value,
+    retry_after: Option<String>,
+    secrets: &[&str],
+    decode: impl FnOnce(&Value) -> Result<T, RathError>,
+) -> Result<JobStatus<T>, RathError> {
     let status = job["status"]
         .as_str()
         .ok_or_else(|| RathError::invalid("missing job status", job))?;
@@ -120,17 +133,8 @@ pub(super) fn status(
         | (Provider::Krea, "processing" | "sampling" | "intermediate-complete" | "finalizing") => {
             Ok(JobStatus::Running { retry_after })
         }
-        (Provider::WaveSpeed, "completed") => {
-            Ok(JobStatus::Succeeded(outputs(&job["outputs"], secrets)?))
-        }
-        (Provider::Krea, "completed") => {
-            let result = &job["result"];
-            let media = result.get("urls").unwrap_or(result);
-            Ok(JobStatus::Succeeded(outputs(media, secrets)?))
-        }
-        (Provider::Replicate, "succeeded") => {
-            Ok(JobStatus::Succeeded(outputs(&job["output"], secrets)?))
-        }
+        (Provider::WaveSpeed | Provider::Krea, "completed")
+        | (Provider::Replicate, "succeeded") => Ok(JobStatus::Succeeded(decode(job)?)),
         (Provider::WaveSpeed, "failed" | "cancelled" | "timeout" | "deleted")
         | (Provider::Krea, "failed" | "cancelled")
         | (Provider::Replicate, "failed" | "canceled" | "aborted") => Ok(JobStatus::Failed(
@@ -143,8 +147,21 @@ pub(super) fn status(
     }
 }
 
+pub(super) fn media_outputs(
+    provider: &Provider,
+    job: &Value,
+    secrets: &[&str],
+) -> Result<Vec<String>, RathError> {
+    let media = match provider {
+        Provider::WaveSpeed => &job["outputs"],
+        Provider::Krea => job["result"].get("urls").unwrap_or(&job["result"]),
+        _ => &job["output"],
+    };
+    outputs(media, secrets)
+}
+
 /// Accepts an ordered URL array or a single URL and rejects incomplete or invalid outputs.
-fn outputs(value: &Value, secrets: &[&str]) -> Result<Vec<String>, RathError> {
+pub(super) fn outputs(value: &Value, secrets: &[&str]) -> Result<Vec<String>, RathError> {
     let values = match value {
         Value::String(_) => std::slice::from_ref(value),
         Value::Array(values) if !values.is_empty() => values,

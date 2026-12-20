@@ -1,5 +1,6 @@
 pub(crate) mod error;
 mod generation;
+pub(crate) mod media;
 pub(crate) use generation::HttpGeneration;
 pub use generation::{GenerationMetadata, ProviderCost};
 mod provider;

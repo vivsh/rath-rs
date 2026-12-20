@@ -1,6 +1,8 @@
 //! Queued media contracts exercised through the public provider routing.
 #[path = "../src/providers/fal/tests/http.rs"]
 mod http;
+#[path = "queued_media_providers/video.rs"]
+mod video;
 
 use http::{json as reply, serve};
 use rath::images::ImagePlan;
@@ -798,11 +800,8 @@ async fn image_presets_follow_provider_and_capability() {
     for (provider, request) in cases {
         let url = locator(provider.as_str(), &base, "vendor/paint");
         let client = registry.image(&url, ImageOptions::default()).await.unwrap();
-        assert!(
-            client
-                .validate_plan(&request, request.references().len() + 1)
-                .is_err()
-        );
+        let additional_reference = client.validate_plan(&request, request.references().len() + 1);
+        assert_eq!(additional_reference.is_ok(), provider == Provider::Fal);
         let response = client.generate_image(&request).await.unwrap();
         assert_eq!(response.provider(), Some(&provider));
         assert!(matches!(&response.images[..],[ImageData::Url{url}] if url == output));
@@ -883,14 +882,14 @@ fn audio_registry() -> ProviderRegistry {
         .with_tts_translator(
             "fal:///**",
             |_: &str, request: &TtsRequest, fields: &mut InputFields| {
-                fields.insert("script", json!(request.input()))
+                fields.insert("script", json!(request.text_input()?))
             },
         )
         .unwrap()
         .with_tts_translator(
             "openrouter:///**",
             |_: &str, request: &TtsRequest, fields: &mut InputFields| {
-                fields.insert("input", json!(request.input()))?;
+                fields.insert("input", json!(request.text_input()?))?;
                 fields.insert("response_format", json!("mp3"))
             },
         )
@@ -898,7 +897,10 @@ fn audio_registry() -> ProviderRegistry {
         .with_stt_translator(
             "fal:///**",
             |_: &str, request: &SttRequest, fields: &mut InputFields| {
-                fields.insert("bytes", json!(request.data))
+                fields.insert(
+                    "bytes",
+                    json!(request.audio().inline_bytes().unwrap().1.as_ref()),
+                )
             },
         )
         .unwrap()

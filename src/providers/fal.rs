@@ -4,10 +4,11 @@ mod audio;
 pub(crate) mod billing;
 pub(super) mod generation;
 mod image;
+mod media_result;
 mod queue;
 mod video;
 mod video_input;
-mod video_media;
+use crate::core::media as video_media;
 mod webhook;
 pub use webhook::verify_webhook;
 mod voice;
@@ -207,13 +208,8 @@ impl<const CUSTOM: bool> ImageBackend
             Value::Object(payload),
             "image generation",
             |raw| {
-                let images = extract_images(&raw);
-                if images.is_empty() {
-                    return Err(RathError::invalid(
-                        "missing image(s), image_url or image data",
-                        &raw,
-                    ));
-                }
+                let images = extract_images(&raw, &self.api_key)
+                    .map_err(|error| error.with_response(&raw).sanitized(&[&self.api_key]))?;
                 ImageResponse::new(images)
                     .with_provider(crate::Provider::Fal)
                     .with_raw_metadata(raw)
@@ -258,37 +254,18 @@ fn merged_config<'a>(
     payload
 }
 
-fn extract_images(raw: &Value) -> Vec<ImageData> {
-    let mut images = Vec::new();
-    if let Some(items) = raw.get("images").and_then(Value::as_array) {
-        images.extend(items.iter().filter_map(extract_image));
-    }
-    if let Some(image) = raw.get("image").and_then(extract_image) {
-        images.push(image);
-    }
-    images
-}
-
-/// Reads a supported image result without downloading hosted assets.
-fn extract_image(value: &Value) -> Option<ImageData> {
-    let url = value.get("url").and_then(Value::as_str);
-    if let Some(url) = url {
-        return Some(ImageData::Url {
-            url: url.to_string(),
-        });
-    }
-    let data = value
-        .get("base64")
-        .or_else(|| value.get("data"))
-        .and_then(Value::as_str)?;
-    let mime_type = value
-        .get("content_type")
-        .or_else(|| value.get("mime_type"))
-        .and_then(Value::as_str)
-        .unwrap_or("image/png");
-    Some(ImageData::Base64 {
-        mime_type: mime_type.to_string(),
-        data: data.to_string(),
+fn extract_images(raw: &Value, api_key: &str) -> Result<Vec<ImageData>, RathError> {
+    media_result::files(raw, "images", &["image"], |value| {
+        let image = match media_result::file(value, "image/png", "image/", api_key)? {
+            media_result::File::Url(url) => ImageData::Url {
+                url: url.to_owned(),
+            },
+            media_result::File::Inline { mime, data } => ImageData::Base64 {
+                mime_type: mime.to_owned(),
+                data: data.to_owned(),
+            },
+        };
+        Ok(image)
     })
 }
 

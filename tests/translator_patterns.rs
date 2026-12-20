@@ -635,3 +635,44 @@ async fn queued_alias_rejection_names_the_unsupported_declaration() {
         );
     }
 }
+
+#[tokio::test]
+async fn wavespeed_audio_and_voice_reject_different_compatibility_models() {
+    use rath::audio::{
+        music::MusicOptions, sound::SoundOptions, speech::SpeechOptions, stt::SttOptions,
+        voice_clone::VoiceCloneOptions,
+    };
+
+    fn declared(model: &str) -> (ProviderRegistry, String) {
+        let target = format!("wavespeed:///{model}");
+        let registry = ProviderRegistry::with_builtins()
+            .with_compatible_model(&target, "wavespeed:///vendor/incompatible")
+            .unwrap();
+        (registry, format!("{target}?api_key_env=CARGO_PKG_VERSION"))
+    }
+    fn check<T>(result: Result<T, RathError>) {
+        let error = result
+            .err()
+            .expect("compatibility declaration must be rejected");
+        assert_eq!(error.kind(), ErrorKind::UnsupportedCapability);
+        assert!(
+            error.message().contains("with_compatible_model"),
+            "{error:?}"
+        );
+    }
+
+    let (registry, url) = declared("minimax/speech-2.8-hd");
+    check(registry.speech(&url, SpeechOptions::default()).await);
+    let (registry, url) = declared("elevenlabs/sound-effects-v3");
+    check(registry.sound(&url, SoundOptions::default()).await);
+    let (registry, url) = declared("minimax/music-3.0");
+    check(registry.music(&url, MusicOptions::default()).await);
+    let (registry, url) = declared("elevenlabs/scribe-v3");
+    check(registry.stt(&url, SttOptions::default()).await);
+    let (registry, url) = declared("minimax/voice-clone");
+    check(
+        registry
+            .voice_clone(&url, VoiceCloneOptions::default())
+            .await,
+    );
+}

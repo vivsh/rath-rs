@@ -17,8 +17,9 @@ fn unsupported(detail: &str) -> RathError {
 }
 
 /// Validates the requested semantic role without reordering or downloading any media.
-fn roles(model: &str, input: &VideoInput) -> Result<(), RathError> {
-    match input {
+fn roles(model: &str, request: &VideoRequest) -> Result<(), RathError> {
+    let references = request.standalone_references()?;
+    match request.input() {
         VideoInput::ImageToVideo {
             end_image: Some(_), ..
         } if matches!(model, MISCHIEF | GROK) => Err(unsupported(
@@ -27,7 +28,13 @@ fn roles(model: &str, input: &VideoInput) -> Result<(), RathError> {
         VideoInput::TextToVideo if model == MISCHIEF => Err(unsupported(
             "text-only generation on a model requiring an opening frame",
         )),
-        VideoInput::ReferenceToVideo { references } => {
+        VideoInput::TextToVideo | VideoInput::ReferenceToVideo { .. } if !references.is_empty() => {
+            if references
+                .iter()
+                .any(|r| matches!(r, VideoReference::Audio(_)))
+            {
+                return Err(unsupported("audio references for this model"));
+            }
             if !matches!(model, SEED | SEED25) {
                 return Err(unsupported("ordered visual references for this model"));
             }
@@ -62,7 +69,7 @@ pub(super) fn apply(
     request: &VideoRequest,
     fields: &mut Value,
 ) -> Result<(), RathError> {
-    roles(model, request.input())?;
+    roles(model, request)?;
     let settings = request.settings();
     if settings.is_empty() {
         return Ok(());
@@ -74,9 +81,13 @@ pub(super) fn apply(
         (settings.duration_seconds().is_some(), "duration"),
         (settings.generate_audio().is_some(), "generate_audio"),
         (settings.canvas().is_some(), "aspect_ratio"),
-        (settings.canvas().is_some(), "size"),
         (
-            matches!(settings.canvas(), Some(Canvas::Exact { .. })),
+            settings.canvas().is_some() || settings.resolution().is_some(),
+            "size",
+        ),
+        (
+            matches!(settings.canvas(), Some(Canvas::Exact { .. }))
+                || settings.resolution().is_some(),
             "resolution",
         ),
     ] {
@@ -109,6 +120,16 @@ pub(super) fn apply(
     }
     if let Some(canvas) = settings.canvas() {
         apply_canvas(model, canvas, fields)?;
+    }
+    if let Some(resolution) = settings.resolution() {
+        let labels: &[&str] = match model {
+            MISCHIEF => &["480p", "720p"],
+            GROK | SEED25 => &["480p", "720p", "1080p"],
+            SEED => &["480p", "720p", "1080p", "4K"],
+            LITE => &["720p", "1080p"],
+            _ => &["720p", "1080p", "4K"],
+        };
+        fields["resolution"] = json!(resolution.label(labels)?);
     }
     if matches!(model, VEO | FAST | LITE)
         && fields

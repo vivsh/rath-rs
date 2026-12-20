@@ -162,11 +162,10 @@ fn rejects_invalid_stt_requests() {
         "audio/wav\r\nsecret",
         "audio/wav;secret=foo",
     ] {
-        request.mime_type = mime.into();
+        request = SttRequest::new(mime.into(), vec![1]);
         assert!(stt_payload(WIZPER, &None, &request).is_err());
     }
-    request.mime_type = "audio/wav".into();
-    request.data.clear();
+    request = SttRequest::new("audio/wav".into(), vec![]);
     assert!(stt_payload(WIZPER, &None, &request).is_err());
 }
 
@@ -201,11 +200,13 @@ fn seed_audio_speech_uses_the_typed_voice_reference() {
     request.voice = Some(Voice::new(
         "fal/bytedance/seed-audio-1.5".into(),
         VoiceData::ReferenceAudio {
-            samples: vec![VoiceSample {
-                mime_type: "audio/mpeg".into(),
-                data: vec![1, 2, 3],
-                transcript: Some("Reference words.".into()),
-            }],
+            samples: vec![
+                VoiceSample::new(crate::audio::generation::AudioData::Bytes {
+                    mime_type: "audio/mpeg".into(),
+                    data: vec![1, 2, 3],
+                })
+                .with_transcript("Reference words."),
+            ],
         },
     ));
     let payload = tts_payload(SEED_AUDIO, &None, &request).unwrap();
@@ -217,7 +218,7 @@ fn seed_audio_speech_uses_the_typed_voice_reference() {
         payload["prompt"],
         json!(format!(
             "[Perform the dialogue in English.]\n{}",
-            request.input
+            request.text_input().unwrap()
         ))
     );
     assert!(!payload.contains_key("image_url"));

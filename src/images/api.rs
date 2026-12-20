@@ -116,6 +116,8 @@ pub struct ImageSettings {
     /// Requested output geometry.
     canvas: Option<Canvas>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    resolution: Option<ResolutionTier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     format: Option<ImageFormat>,
@@ -181,8 +183,105 @@ impl ImageSettings {
         self.canvas
     }
 
+    /// Requests a model-defined resolution tier, independently of aspect ratio.
+    pub fn with_resolution(mut self, resolution: ResolutionTier) -> Self {
+        self.resolution = Some(resolution);
+        self
+    }
+
+    /// Returns the requested resolution tier, if specified.
+    pub fn resolution(&self) -> Option<&ResolutionTier> {
+        self.resolution.as_ref()
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
-        self.canvas.is_none() && self.count.is_none() && self.format.is_none()
+        self.canvas.is_none()
+            && self.resolution.is_none()
+            && self.count.is_none()
+            && self.format.is_none()
+    }
+}
+
+/// A named output resolution such as `2K` or `1080p`.
+/// The bound model defines the pixel budget and validates the supported labels.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct ResolutionTier(String);
+
+impl ResolutionTier {
+    /// Creates a tier label. Empty labels, whitespace and non-label characters are invalid.
+    pub fn new(label: impl Into<String>) -> Result<Self, RathError> {
+        Self::try_from(label.into())
+    }
+
+    /// Borrows the requested label without changing its spelling.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub(crate) fn valid(label: &str) -> bool {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            && label.bytes().any(|b| b.is_ascii_alphanumeric())
+    }
+
+    /// Resolves only a declared tier, preserving the wire spelling. Case is immaterial.
+    pub(crate) fn label<'a, S: AsRef<str>>(&self, labels: &'a [S]) -> Result<&'a str, RathError> {
+        let mut matches = labels
+            .iter()
+            .map(AsRef::as_ref)
+            .filter(|label| label.eq_ignore_ascii_case(self.as_str()));
+        let label = matches.next().ok_or_else(|| {
+            RathError::new(
+                crate::ErrorKind::UnsupportedCapability,
+                if labels.is_empty() {
+                    "this model does not support resolution tiers".to_owned()
+                } else {
+                    format!(
+                        "unsupported resolution tier {:?}; supported tiers: {}",
+                        self.as_str(),
+                        labels
+                            .iter()
+                            .map(AsRef::as_ref)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                },
+            )
+        })?;
+        if matches.next().is_some() {
+            return Err(RathError::new(
+                crate::ErrorKind::Validation,
+                "ambiguous resolution tier mapping",
+            ));
+        }
+        Ok(label)
+    }
+
+    pub(crate) fn validate_canvas(&self, canvas: Option<Canvas>) -> Result<(), RathError> {
+        if matches!(canvas, Some(Canvas::Exact { .. })) {
+            return Err(RathError::new(
+                crate::ErrorKind::Validation,
+                "resolution tier conflicts with exact canvas",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl TryFrom<String> for ResolutionTier {
+    type Error = RathError;
+
+    fn try_from(label: String) -> Result<Self, Self::Error> {
+        if !Self::valid(&label) {
+            return Err(RathError::new(
+                crate::ErrorKind::Validation,
+                "invalid resolution tier label",
+            ));
+        }
+        Ok(Self(label))
     }
 }
 
@@ -258,7 +357,7 @@ pub enum ImageData {
 impl ImageData {
     /// Checks reference syntax without fetching the image or exposing its URL or contents.
     pub(crate) fn validate_reference(&self) -> Result<(), RathError> {
-        use base64::{Engine, engine::general_purpose::STANDARD};
+        use base64::{engine::general_purpose::STANDARD, read::DecoderReader};
         let valid = match self {
             Self::Url { url } => {
                 url.trim() == url
@@ -277,7 +376,11 @@ impl ImageData {
                             .bytes()
                             .all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&b))
                 }) && !data.is_empty()
-                    && STANDARD.decode(data).is_ok()
+                    && std::io::copy(
+                        &mut DecoderReader::new(data.as_bytes(), &STANDARD),
+                        &mut std::io::sink(),
+                    )
+                    .is_ok()
             }
         };
         if valid {
@@ -330,6 +433,40 @@ impl ImageOptions {
 }
 
 impl ImageRequest {
+    /// Validates the shared portable controls, including restored requests.
+    pub(crate) fn validate_settings(&self) -> Result<(), RathError> {
+        use crate::ErrorKind::Validation;
+        if self.settings.count() == Some(0) {
+            return Err(RathError::new(Validation, "image count must be positive"));
+        }
+        if let Some(Canvas::Exact { width, height } | Canvas::AspectRatio { width, height }) =
+            self.settings.canvas()
+        {
+            if width == 0 || height == 0 {
+                return Err(RathError::new(
+                    Validation,
+                    "canvas dimensions must be positive",
+                ));
+            }
+            if self.size().is_some() {
+                return Err(RathError::new(
+                    Validation,
+                    "canvas conflicts with legacy size",
+                ));
+            }
+        }
+        if let Some(resolution) = self.settings.resolution() {
+            resolution.validate_canvas(self.settings.canvas())?;
+            if self.size().is_some() {
+                return Err(RathError::new(
+                    Validation,
+                    "resolution tier conflicts with legacy size",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Replaces the source image and its same-size binary mask. White marks the edit region.
     pub fn with_masked_edit(mut self, source: ImageData, mask: ImageData) -> Self {
         self.masked_edit = Some(MaskedEdit { source, mask });

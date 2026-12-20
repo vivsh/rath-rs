@@ -1,19 +1,32 @@
-//! Reusable mappings for flat image input schemas.
-use super::Canvas;
-use crate::registry::{Translator, translation::put};
-use crate::{ErrorKind, RathError};
-use serde_json::{Map, Value, json};
+//! Reusable mappings for image input schemas.
+use crate::RathError;
+use crate::registry::{
+    CanvasMapping, FieldPath, InputFields, PromptField, Translator,
+    mapping::{put, unsupported},
+};
+use serde_json::{Value, json};
 
-/// Maps a prompt and optionally one image or an ordered list of image URIs.
-/// Only explicitly enabled settings are accepted. Use a custom [Translator] for masks,
-/// exact dimensions, nested references or provider-specific encodings.
+#[derive(Clone, Debug, Default)]
+enum Source {
+    #[default]
+    Prompt,
+    Single(FieldPath),
+    Multiple(FieldPath),
+    Masked {
+        source: FieldPath,
+        mask: FieldPath,
+    },
+    OpenRouter,
+}
+
+/// Maps prompts and explicitly bound image roles and settings to JSON.
 #[derive(Clone, Debug, Default)]
 pub struct ImageTranslator {
-    image: Option<String>,
-    images: Option<String>,
-    count: Option<String>,
-    format: Option<String>,
-    aspect_ratio: Option<String>,
+    source: Source,
+    prompt: PromptField,
+    count: Option<FieldPath>,
+    format: Option<FieldPath>,
+    canvas: CanvasMapping,
 }
 
 impl ImageTranslator {
@@ -23,37 +36,130 @@ impl ImageTranslator {
     }
 
     /// Requires exactly one reference, encoded as a URI string.
-    pub fn edit(image: impl Into<String>) -> Self {
+    pub fn edit(image: impl Into<FieldPath>) -> Self {
         Self {
-            image: Some(image.into()),
+            source: Source::Single(image.into()),
             ..Self::default()
         }
     }
 
     /// Requires one or more references, encoded as an ordered URI array.
-    pub fn compose(images: impl Into<String>) -> Self {
+    pub fn compose(images: impl Into<FieldPath>) -> Self {
         Self {
-            images: Some(images.into()),
+            source: Source::Multiple(images.into()),
             ..Self::default()
         }
     }
 
+    /// Requires a source and a white-means-edit mask. Additional references are rejected.
+    pub fn masked_edit(source: impl Into<FieldPath>, mask: impl Into<FieldPath>) -> Self {
+        Self {
+            source: Source::Masked {
+                source: source.into(),
+                mask: mask.into(),
+            },
+            ..Self::default()
+        }
+    }
+
+    /// Maps OpenRouter's normalized image input. Register only for routes supporting the controls supplied.
+    pub fn openrouter() -> Self {
+        Self {
+            source: Source::OpenRouter,
+            ..Self::default()
+        }
+        .with_count("n")
+        .with_format("output_format")
+        .with_canvas(
+            CanvasMapping::default()
+                .with_aspect_ratio("aspect_ratio")
+                .with_exact_size("size", crate::registry::SizeEncoding::XSeparated)
+                .with_resolution_tiers(
+                    "resolution",
+                    ["512", "768", "1K", "1.5K", "2K", "2.5K", "3.5K", "4K", "8K"],
+                ),
+        )
+    }
+
+    /// Declares whether the route requires, accepts or forbids a prompt.
+    pub fn with_prompt(mut self, prompt: PromptField) -> Self {
+        self.prompt = prompt;
+        self
+    }
+
     /// Enables an integer output count.
-    pub fn with_count(mut self, name: impl Into<String>) -> Self {
+    pub fn with_count(mut self, name: impl Into<FieldPath>) -> Self {
         self.count = Some(name.into());
         self
     }
 
-    /// Enables the lowercase output format values `png`, `jpeg` and `webp`.
-    pub fn with_format(mut self, name: impl Into<String>) -> Self {
+    /// Enables the lowercase output format values png, jpeg and webp.
+    pub fn with_format(mut self, name: impl Into<FieldPath>) -> Self {
         self.format = Some(name.into());
         self
     }
 
-    /// Enables a width-to-height ratio string such as `16:9`.
-    pub fn with_aspect_ratio(mut self, name: impl Into<String>) -> Self {
-        self.aspect_ratio = Some(name.into());
+    /// Enables a width-to-height ratio string such as 16:9.
+    pub fn with_aspect_ratio(mut self, name: impl Into<FieldPath>) -> Self {
+        self.canvas = self.canvas.with_aspect_ratio(name);
         self
+    }
+
+    /// Selects the model's ratio, exact-dimension and resolution-tier encodings.
+    pub fn with_canvas(mut self, canvas: CanvasMapping) -> Self {
+        self.canvas = canvas;
+        self
+    }
+
+    fn write_sources(
+        &self,
+        plan: &super::ImagePlan<'_>,
+        output: &mut InputFields,
+    ) -> Result<(), RathError> {
+        let (request, count) = plan.parts();
+        let references = request.references();
+        if count < references.len() {
+            return Err(crate::registry::mapping::invalid(
+                "planned reference count is below supplied count",
+            ));
+        }
+        let discard = output.validation_only() || matches!(plan, super::ImagePlan::Pending { .. });
+        let uri = |image: &super::ImageData| {
+            image.validate_reference()?;
+            Ok::<_, RathError>(if discard {
+                String::new()
+            } else {
+                image.reference_uri()
+            })
+        };
+        match (&self.source, count, request.masked_edit()) {
+            (Source::Prompt, 0, None) => Ok(()),
+            (Source::Single(path), 1, None) => output.insert_path(
+                path,
+                json!(references.first().map(uri).transpose()?.unwrap_or_default()),
+            ),
+            (Source::Multiple(path), 1.., None) => {
+                let urls = references.iter().map(uri).collect::<Result<Vec<_>, _>>()?;
+                output.insert_path(path, json!(urls))
+            }
+            (Source::Masked { source, mask }, 0, Some((image, binary_mask))) => {
+                output.insert_path(source, json!(uri(image)?))?;
+                output.insert_path(mask, json!(uri(binary_mask)?))
+            }
+            (Source::OpenRouter, _, None) => {
+                if count != 0 {
+                    let assets = references
+                        .iter()
+                        .map(|image| Ok::<_, RathError>(openrouter_reference(uri(image)?)))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    output.insert("input_references", json!(assets))?;
+                }
+                Ok(())
+            }
+            _ => Err(unsupported(
+                "image roles do not match the registered translator",
+            )),
+        }
     }
 }
 
@@ -67,89 +173,40 @@ pub(crate) fn reference_list(references: &[super::ImageData]) -> Value {
     )
 }
 
+/// OpenRouter's common image-reference object.
+pub(crate) fn openrouter_reference(url: String) -> Value {
+    json!({"type":"image_url","image_url":{"url":url}})
+}
+
 impl Translator<super::ImagePlan<'_>> for ImageTranslator {
-    /// Rejects unsupported roles and controls before generating any provider inputs.
     fn translate(
         &self,
         _: &str,
         plan: &super::ImagePlan<'_>,
-        output: &mut crate::registry::InputFields,
+        output: &mut InputFields,
     ) -> Result<(), RathError> {
-        let request = plan.complete()?;
-        if request.prompt().trim().is_empty() {
-            return Err(RathError::new(
-                ErrorKind::Validation,
-                "expected an image prompt",
+        let (request, _) = plan.parts();
+        request.validate_settings()?;
+        if request.size().is_some() {
+            return Err(unsupported(
+                "use the typed canvas with this image translator",
             ));
         }
-        if request.masked_edit().is_some() || request.size().is_some() {
-            return Err(RathError::new(
-                ErrorKind::UnsupportedCapability,
-                "flat image translator does not support masked editing or legacy size",
-            ));
-        }
-        let mut fields = Map::new();
-        fields.insert("prompt".into(), json!(request.prompt()));
-        let references = request.references();
-        for image in references {
-            image.validate_reference()?;
-        }
-        match (self.image.as_deref(), self.images.as_deref(), references) {
-            (None, None, []) => {}
-            (Some(name), None, [image]) => {
-                put(
-                    &mut fields,
-                    Some(name),
-                    "image",
-                    Value::String(image.reference_uri()),
-                )?;
-            }
-            (None, Some(name), [_, ..]) => {
-                put(
-                    &mut fields,
-                    Some(name),
-                    "images",
-                    reference_list(references),
-                )?;
-            }
-            _ => {
-                return Err(RathError::new(
-                    ErrorKind::UnsupportedCapability,
-                    "reference count does not match the registered image translator",
-                ));
-            }
-        }
+        self.prompt.write(output, request.prompt())?;
+        self.write_sources(plan, output)?;
         let settings = request.settings();
         if let Some(count) = settings.count() {
-            put(
-                &mut fields,
-                self.count.as_deref(),
-                "image count",
-                json!(count),
-            )?;
+            put(output, self.count.as_ref(), "image count", json!(count))?;
         }
         if let Some(format) = settings.format() {
-            put(
-                &mut fields,
-                self.format.as_deref(),
-                "image format",
-                json!(format),
-            )?;
+            put(output, self.format.as_ref(), "image format", json!(format))?;
         }
         if let Some(canvas) = settings.canvas() {
-            let Canvas::AspectRatio { width, height } = canvas else {
-                return Err(RathError::new(
-                    ErrorKind::UnsupportedCapability,
-                    "flat image translator cannot guarantee an exact canvas",
-                ));
-            };
-            put(
-                &mut fields,
-                self.aspect_ratio.as_deref(),
-                "aspect ratio",
-                json!(format!("{width}:{height}")),
-            )?;
+            self.canvas.write(output, canvas)?;
         }
-        output.extend(fields)
+        if let Some(resolution) = settings.resolution() {
+            self.canvas.write_resolution(output, resolution)?;
+        }
+        Ok(())
     }
 }

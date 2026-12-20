@@ -182,7 +182,7 @@ fn effective_speech(
 
 /// Distinguishes structured Gemini 3.8 style metadata from legacy prompt-based directions.
 fn text(request: &TtsRequest, current: bool) -> Result<Value, RathError> {
-    if request.input.trim().is_empty()
+    if request.text_input()?.trim().is_empty()
         || request
             .instructions
             .as_ref()
@@ -192,14 +192,14 @@ fn text(request: &TtsRequest, current: bool) -> Result<Value, RathError> {
             "Gemini speech input and supplied instructions must not be blank",
         ));
     }
-    let mut part = json!({"text":request.input});
+    let mut part = json!({"text":request.text_input()?});
     if let Some(style) = &request.instructions {
         if current {
             part["speechMetadata"] = json!({"style":style});
         } else {
             part["text"] = json!(format!(
                 "{style}\n\nRead aloud the following text verbatim:\n{}",
-                request.input
+                request.text_input()?
             ));
         }
     }

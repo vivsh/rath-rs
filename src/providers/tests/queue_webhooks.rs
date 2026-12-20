@@ -69,12 +69,17 @@ async fn eleven_music_v2_callback_and_resume() {
         .with_duration_seconds(18.25)
         .with_instrumental(true)
         .with_webhook_url(CALLBACK.into());
-    let receipt = client.submit(&request).await.unwrap();
+    let crate::Submission::Queued(receipt) = client.submit(&request).await.unwrap() else {
+        panic!("expected queued music")
+    };
     drop(client);
     let receipt: JobReceipt =
         serde_json::from_slice(&serde_json::to_vec(&receipt).unwrap()).unwrap();
     assert_eq!(receipt.provider_model, "elevenlabs/music/v2");
-    assert!(matches!(receipt.operation, JobOperation::Music));
+    assert!(matches!(
+        receipt.operation,
+        JobOperation::Music { count: None }
+    ));
     let fresh = create_music_client(&url, Default::default()).unwrap();
     assert!(matches!(
         fresh.poll(&receipt).await.unwrap(),
@@ -84,7 +89,7 @@ async fn eleven_music_v2_callback_and_resume() {
         panic!("expected completed music");
     };
     assert!(
-        matches!(result.audio, AudioData::Url { url } if url == "https://media.example/song.mp3")
+        matches!(result.single_audio().unwrap(), AudioData::Url { url } if url == "https://media.example/song.mp3")
     );
     let wires: Vec<_> = calls.try_iter().collect();
     assert_eq!(wires.len(), 4);
@@ -177,11 +182,13 @@ async fn minimax_speech_callback_and_resume() {
 }
 
 fn clone_request() -> VoiceCloneRequest {
-    VoiceCloneRequest::new(vec![VoiceSample {
-        mime_type: "audio/wav".into(),
-        data: b"wave".to_vec(),
-        transcript: Some("hello".into()),
-    }])
+    VoiceCloneRequest::new(vec![
+        VoiceSample::new(crate::audio::generation::AudioData::Bytes {
+            mime_type: "audio/wav".into(),
+            data: b"wave".to_vec(),
+        })
+        .with_transcript("hello"),
+    ])
 }
 
 /// Each fal adapter submits the same model input with or without the optional queue parameter.

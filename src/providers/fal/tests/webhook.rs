@@ -420,12 +420,15 @@ async fn registered_fal_callback_resumes_music() {
     url.api_key = Some("fixture-key".into());
     url.base_url = Some(base);
     let client = crate::providers::create_music_client(&url, MusicOptions::default()).unwrap();
-    let receipt = client
+    let crate::Submission::Queued(receipt) = client
         .submit(
             &MusicRequest::new("jazz".into()).with_webhook_url("https://hooks.example/fal".into()),
         )
         .await
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("expected queued music")
+    };
     drop(client);
     let receipt: JobReceipt =
         serde_json::from_slice(&serde_json::to_vec(&receipt).unwrap()).unwrap();

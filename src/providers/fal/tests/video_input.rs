@@ -259,10 +259,13 @@ fn malformed_media_fails() {
         assert!(video_media::image(&ImageData::Url { url: value.into() }).is_err());
     }
     assert!(
-        video_media::video(&VideoData::Base64 {
-            mime_type: "image/png".into(),
-            data: "YWJj".into()
-        })
+        video_media::video(
+            &VideoData::Base64 {
+                mime_type: "image/png".into(),
+                data: "YWJj".into()
+            },
+            false
+        )
         .is_err()
     );
 }

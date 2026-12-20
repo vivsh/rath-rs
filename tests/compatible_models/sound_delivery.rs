@@ -59,7 +59,7 @@ async fn switch_between_direct_and_queued() {
                     panic!("expected completed effect")
                 };
                 assert!(
-                    matches!(result.audio, AudioData::Url {url} if url == "https://media.example/train.mp3")
+                    matches!(result.single_audio().unwrap(), AudioData::Url {url} if url == "https://media.example/train.mp3")
                 );
                 for _ in 0..2 {
                     let wire = calls.try_recv().unwrap();
@@ -75,7 +75,7 @@ async fn switch_between_direct_and_queued() {
                     json!({"model":"bytedance-seed/seed-audio-1-5","input":"[Distant train whistle]"})
                 );
                 assert!(
-                    matches!(result.audio, AudioData::Base64 {mime_type,data} if mime_type == "audio/pcm" && data == "YWJjZA==")
+                    matches!(result.single_audio().unwrap(), AudioData::Base64 {mime_type,data} if mime_type == "audio/pcm" && data == "YWJjZA==")
                 );
             }
         }
@@ -123,7 +123,7 @@ async fn preserves_native_audio_controls() {
         panic!("expected inline audio")
     };
     assert!(
-        matches!(result.audio,AudioData::Base64{mime_type,data} if mime_type=="audio/flac" && data=="YWJjZA==")
+        matches!(result.single_audio().unwrap(),AudioData::Base64{mime_type,data} if mime_type=="audio/flac" && data=="YWJjZA==")
     );
     for _ in 0..2 {
         assert!(calls.try_recv().unwrap().starts_with("GET "));
@@ -144,7 +144,9 @@ async fn preserves_native_audio_controls() {
         body(&calls.try_recv().unwrap()),
         json!({"model":"bytedance-seed/seed-audio-1-5","input":"[Rain]","response_format":"mp3","speed":1.2})
     );
-    assert!(matches!(result.audio,AudioData::Base64{mime_type,..} if mime_type=="audio/mpeg"));
+    assert!(
+        matches!(result.single_audio().unwrap(),AudioData::Base64{mime_type,..} if mime_type=="audio/mpeg")
+    );
 }
 
 /// Unsupported looping, target durations, direct callbacks and native conflicts fail before any paid POST.

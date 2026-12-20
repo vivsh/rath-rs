@@ -31,6 +31,7 @@ pub(crate) fn create_voice_clone_client(
 ) -> Result<VoiceCloneClient, RathError> {
     match url.provider {
         Provider::Fal => fal::new_voice_clone_client(url, options),
+        Provider::WaveSpeed => queued_media::clone_voice(url, options),
         Provider::ElevenLabs => elevenlabs::new_clone(url, options),
         _ => Err(RathError::unsupported(
             url.provider.clone(),
@@ -99,6 +100,7 @@ pub(crate) fn create_tts_client(
         Provider::Fal => fal::new_tts_client(url, options),
         Provider::ElevenLabs => elevenlabs::new_tts(url, options),
         Provider::OpenRouter => openrouter::new_tts_client(url, options),
+        Provider::WaveSpeed => queued_media::speech(url, options),
         _ => Err(RathError::unsupported(
             url.provider.clone(),
             "text-to-speech",
@@ -115,6 +117,7 @@ pub(crate) fn create_sound_client(
     match url.provider {
         Provider::Fal => fal::generation::new_sound(url, options),
         Provider::OpenRouter => openrouter::new_sound_client(url, options),
+        Provider::WaveSpeed => queued_media::sound(url, options),
         _ => Err(RathError::unsupported(url.provider.clone(), "sound")),
     }
     .map_err(|error| construction_error(error, url))
@@ -127,6 +130,7 @@ pub(crate) fn create_music_client(
 ) -> Result<MusicClient, RathError> {
     match url.provider {
         Provider::Fal => fal::generation::new_music(url, options),
+        Provider::WaveSpeed => queued_media::music(url, options),
         _ => Err(RathError::unsupported(url.provider.clone(), "music")),
     }
     .map_err(|error| construction_error(error, url))
@@ -141,6 +145,8 @@ pub(crate) fn create_stt_client(
         Provider::Gemini => gemini::new_stt_client(url, options),
         Provider::OpenAi => openai::new_stt_client(url, options),
         Provider::Fal => fal::new_stt_client(url, options),
+        Provider::WaveSpeed => queued_media::stt(url, options),
+        Provider::OpenRouter => openrouter::new_stt_client(url, options),
         _ => Err(RathError::unsupported(
             url.provider.clone(),
             "speech-to-text",

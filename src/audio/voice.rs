@@ -1,4 +1,5 @@
 //! Caller-owned voice identities and reference recordings; Rath never persists these values.
+use super::generation::AudioData;
 use crate::core::{ErrorKind, RathError};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
@@ -8,10 +9,8 @@ mod tests;
 /// Encoded reference recording and, when known, its exact spoken transcript.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoiceSample {
-    /// Audio MIME type without parameters.
-    pub mime_type: String,
-    /// Complete encoded audio.
-    pub data: Vec<u8>,
+    #[serde(flatten, with = "super::generation::source_wire")]
+    audio: AudioData,
     /// Exact reference words; required only by adapters that need them.
     pub transcript: Option<String>,
 }
@@ -94,13 +93,11 @@ pub(crate) fn validate_samples(samples: &[VoiceSample]) -> Result<(), RathError>
         return Err(invalid("at least one voice sample is required"));
     }
     for sample in samples {
-        let valid_mime = valid_audio_mime(&sample.mime_type);
-        if sample.data.is_empty()
-            || !valid_mime
-            || sample
-                .transcript
-                .as_ref()
-                .is_some_and(|text| text.trim().is_empty())
+        crate::core::media::audio(sample.audio(), true)?;
+        if sample
+            .transcript
+            .as_ref()
+            .is_some_and(|text| text.trim().is_empty())
         {
             return Err(invalid(
                 "voice samples require nonempty audio and a valid audio MIME type",
@@ -131,6 +128,25 @@ pub(crate) fn validate_config(config: Option<&serde_json::Value>) -> Result<(), 
         return Err(invalid("provider_config must be an object"));
     }
     Ok(())
+}
+
+impl VoiceSample {
+    /// Creates a reference recording without uploading or encoding it.
+    pub fn new(audio: AudioData) -> Self {
+        Self {
+            audio,
+            transcript: None,
+        }
+    }
+    /// Supplies the exact source transcript.
+    pub fn with_transcript(mut self, transcript: impl Into<String>) -> Self {
+        self.transcript = Some(transcript.into());
+        self
+    }
+    /// Borrows the audio reference.
+    pub fn audio(&self) -> &AudioData {
+        &self.audio
+    }
 }
 
 impl Voice {

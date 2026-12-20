@@ -187,10 +187,13 @@ pub(super) fn select<T: ?Sized>(
 
 /// Per-request model inputs. Native overrides take precedence over defaults.
 /// A translator must explicitly consume a native value before replacing it.
+/// A native field in either layer conflicts with a typed assignment to that field.
 #[derive(Default)]
 pub struct InputFields {
     native: Map<String, Value>,
+    shadowed_native: Map<String, Value>,
     mapped: Map<String, Value>,
+    nested: Vec<(super::FieldPath, Value)>,
     validation_only: bool,
 }
 
@@ -201,7 +204,11 @@ impl InputFields {
         for config in [defaults, overrides].into_iter().flatten() {
             super::prepare::native(Some(config))?;
             if let Some(values) = config.as_object() {
-                fields.native.extend(values.clone());
+                for (key, value) in values {
+                    if let Some(previous) = fields.native.insert(key.clone(), value.clone()) {
+                        fields.shadowed_native.insert(key.clone(), previous);
+                    }
+                }
             }
         }
         Ok(fields)
@@ -212,14 +219,22 @@ impl InputFields {
         self.native.get(key)
     }
 
-    /// Consumes a native value for explicit normalization or replacement.
+    /// Consumes the effective value and its displaced default for explicit normalization or replacement.
     pub fn take_native(&mut self, key: &str) -> Option<Value> {
+        self.shadowed_native.remove(key);
         self.native.remove(key)
     }
 
     /// Writes one field, refusing empty names, native collisions and duplicate roles.
     pub fn insert(&mut self, key: &str, value: Value) -> Result<(), RathError> {
-        if key.trim().is_empty() || self.native.contains_key(key) || self.mapped.contains_key(key) {
+        if key.trim().is_empty()
+            || self.native.contains_key(key)
+            || self.mapped.contains_key(key)
+            || self
+                .nested
+                .iter()
+                .any(|(path, _)| path.segments.first().is_some_and(|root| root == key))
+        {
             return Err(RathError::new(
                 ErrorKind::Validation,
                 format!("empty or conflicting translated input field '{key}'"),
@@ -229,11 +244,87 @@ impl InputFields {
         Ok(())
     }
 
+    /// Writes a literal or nested object field without replacing native values or mapped siblings.
+    pub fn insert_path(&mut self, path: &super::FieldPath, value: Value) -> Result<(), RathError> {
+        let segments = &path.segments;
+        if segments.is_empty() || segments.iter().any(|part| part.trim().is_empty()) {
+            return Err(super::mapping::invalid("empty translated input path"));
+        }
+        if segments.len() == 1 {
+            return self.insert(&segments[0], value);
+        }
+        let conflict = || {
+            super::mapping::invalid(format!(
+                "conflicting translated input path '{}'",
+                segments.join(".")
+            ))
+        };
+        if self.mapped.contains_key(&segments[0])
+            || self.nested.iter().any(|(other, _)| {
+                segments.starts_with(&other.segments) || other.segments.starts_with(segments)
+            })
+        {
+            return Err(conflict());
+        }
+        if self.conflicts_with_native(path) {
+            return Err(conflict());
+        }
+        self.nested.push((path.clone(), value));
+        Ok(())
+    }
+
+    pub(crate) fn native_path(&self, path: &super::FieldPath) -> Option<&Value> {
+        let (root, rest) = path.segments.split_first()?;
+        let mut value = self.native.get(root)?;
+        for part in rest {
+            value = value.get(part)?;
+        }
+        Some(value)
+    }
+
+    /// Checks both native layers, even if the request replaced the containing object.
+    pub(crate) fn conflicts_with_native(&self, path: &super::FieldPath) -> bool {
+        fn conflicts(mut map: &Map<String, Value>, segments: &[String]) -> bool {
+            for (index, part) in segments.iter().enumerate() {
+                let Some(value) = map.get(part) else {
+                    return false;
+                };
+                if index + 1 == segments.len() {
+                    return true;
+                }
+                let Some(object) = value.as_object() else {
+                    return true;
+                };
+                map = object;
+            }
+            false
+        }
+        conflicts(&self.native, &path.segments) || conflicts(&self.shadowed_native, &path.segments)
+    }
+
     /// Checks transport ownership and returns the completed model arguments.
     pub fn finish(mut self) -> Result<Map<String, Value>, RathError> {
-        validate_fields(&self.mapped)?;
-        validate_fields(&self.native)?;
         self.native.append(&mut self.mapped);
+        for (path, value) in self.nested {
+            let mut map = &mut self.native;
+            let Some((leaf, parents)) = path.segments.split_last() else {
+                return Err(super::mapping::invalid("empty translated input path"));
+            };
+            for parent in parents {
+                map = map
+                    .entry(parent.clone())
+                    .or_insert_with(|| Value::Object(Map::new()))
+                    .as_object_mut()
+                    .ok_or_else(|| {
+                        super::mapping::invalid("expected object for translated input path")
+                    })?;
+            }
+            if map.contains_key(leaf) {
+                return Err(super::mapping::invalid("conflicting translated input path"));
+            }
+            map.insert(leaf.clone(), value);
+        }
+        validate_fields(&self.native)?;
         Ok(self.native)
     }
 
@@ -249,6 +340,7 @@ impl InputFields {
     /// Moves merged native inputs into provider-owned scratch for nested or legacy overrides.
     /// The mapper must return the resulting fields through the checked writer.
     pub(crate) fn take_inputs(&mut self) -> Map<String, Value> {
+        self.shadowed_native.clear();
         std::mem::take(&mut self.native)
     }
 

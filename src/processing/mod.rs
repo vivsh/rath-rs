@@ -14,6 +14,8 @@ mod still_clip;
 pub(crate) mod still_codec;
 mod thumbnail;
 mod tools;
+#[cfg(feature = "testing")]
+pub(crate) use tools::render as publish_fixture;
 mod video;
 mod video_edits;
 mod video_overlays;

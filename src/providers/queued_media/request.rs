@@ -19,6 +19,7 @@ pub(super) fn replicate_model(model: &str) -> (&str, Option<&str>) {
 
 /// Enforces exact built-in endpoint and version support before resolving credentials.
 pub(super) fn supported(url: &ModelUrl, operation: &'static str) -> Result<(), RathError> {
+    require_exact_binding(url)?;
     let supported = matches!(
         (&url.provider, operation, url.model.as_str()),
         (Provider::WaveSpeed, IMAGE, "wavespeed-ai/z-image/turbo")
@@ -35,18 +36,22 @@ pub(super) fn supported(url: &ModelUrl, operation: &'static str) -> Result<(), R
             (IMAGE, (FLUX, None | Some(FLUX_VERSION)))
                 | (SUBMIT, (HAILUO, None | Some(HAILUO_VERSION)))
         );
+    if !supported {
+        return Err(unsupported(
+            "no portable contract for this media model and capability",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn require_exact_binding(url: &ModelUrl) -> Result<(), RathError> {
     if url
         .compatibility_model
         .as_ref()
         .is_some_and(|m| m != &url.model)
     {
         return Err(unsupported(
-            "this queued media provider requires an exact model binding. Remove with_compatible_model and use a supported route or a custom factory",
-        ));
-    }
-    if !supported {
-        return Err(unsupported(
-            "no portable contract for this media model and capability",
+            "this queued media provider requires an exact model binding. Remove with_compatible_model and use a supported route, register a translator where supported, or use a custom factory",
         ));
     }
     Ok(())
@@ -164,6 +169,10 @@ pub(super) fn wavespeed_image(
     let request = plan.complete()?;
     let settings = request.settings();
 
+    if settings.resolution().is_some() {
+        return Err(unsupported("WaveSpeed Z-Image Turbo uses exact dimensions"));
+    }
+
     if let Some(canvas) = settings.canvas() {
         match canvas {
             Canvas::Exact { width, height }
@@ -197,6 +206,12 @@ pub(super) fn replicate_image(
     let mut fields = image_fields(plan, inputs, 4)?;
     let request = plan.complete()?;
     let settings = request.settings();
+
+    if settings.resolution().is_some() {
+        return Err(unsupported(
+            "Replicate FLUX Schnell does not support resolution tiers",
+        ));
+    }
 
     if request.size().is_some() {
         return Err(unsupported(
@@ -259,6 +274,13 @@ pub(super) fn krea_image(
         )?;
         portable(&mut fields, "aspect_ratio", json!(label))?;
     }
+    if let Some(resolution) = settings.resolution() {
+        portable(
+            &mut fields,
+            "resolution",
+            json!(resolution.label(&["1K", "2K", "4K"])?),
+        )?;
+    }
     if fields.contains_key("width") != fields.contains_key("height")
         || fields.contains_key("width") && fields.contains_key("resolution")
     {
@@ -295,6 +317,7 @@ fn video_fields(
         Option<&ImageData>,
     ) -> Result<(), RathError>,
 ) -> Result<(), RathError> {
+    request.standalone_references()?;
     let VideoInput::ImageToVideo {
         start_image,
         end_image,
@@ -346,8 +369,15 @@ pub(super) fn wavespeed_video(
             }
             if settings.canvas().is_some() {
                 return Err(unsupported(
-                    "WaveSpeed Wan derives geometry from the frame; use native resolution to select its output tier",
+                    "WaveSpeed Wan derives geometry from the frame; use a resolution tier",
                 ));
+            }
+            if let Some(resolution) = settings.resolution() {
+                portable(
+                    fields,
+                    "resolution",
+                    json!(resolution.label(&["480p", "720p"])?),
+                )?;
             }
             if !matches!(start_image, ImageData::Url { .. })
                 || end_image.is_some_and(|data| !matches!(data, ImageData::Url { .. }))
@@ -373,8 +403,15 @@ pub(super) fn krea_video(
         |fields, start_image, end_image| {
             if settings.canvas().is_some() {
                 return Err(unsupported(
-                    "Krea Hailuo derives aspect ratio from the frame; use native resolution to select its output tier",
+                    "Krea Hailuo derives aspect ratio from the frame; use a resolution tier",
                 ));
+            }
+            if let Some(resolution) = settings.resolution() {
+                portable(
+                    fields,
+                    "resolution",
+                    json!(resolution.label(&["768p", "1080p"])?),
+                )?;
             }
             if let Some(duration) = settings.duration_seconds() {
                 if !matches!(duration, 6 | 10) {
@@ -416,6 +453,7 @@ pub(super) fn replicate_video(
         |fields, _, end_image| {
             if end_image.is_some()
                 || settings.canvas().is_some()
+                || settings.resolution().is_some()
                 || settings
                     .duration_seconds()
                     .is_some_and(|duration| duration != 6)

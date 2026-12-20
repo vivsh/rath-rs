@@ -22,6 +22,14 @@ pub(super) fn whisper_language(code: &str, provider: Provider) -> Result<&str, R
     }
 }
 
+/// WaveSpeed's Whisper models publish the common Whisper vocabulary with Hawaiian and Cantonese.
+pub(super) fn wavespeed_whisper_languages() -> impl Iterator<Item = (&'static str, &'static str)> {
+    WHISPER_CODES
+        .split_ascii_whitespace()
+        .map(|code| (code, code))
+        .chain([("jv", "jw"), ("haw", "haw"), ("yue", "yue")])
+}
+
 // Scribe v2 lists these three-letter codes. The first column is their ISO 639-1 equivalent.
 // https://elevenlabs.io/docs/overview/capabilities/speech-to-text#supported-languages
 const SCRIBE_CODES: &[(&str, &str)] = &[

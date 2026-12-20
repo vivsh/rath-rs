@@ -2,7 +2,6 @@
 use crate::audio::stt::SttBackend;
 use crate::audio::tts::TtsBackend;
 
-use base64::Engine;
 use serde_json::{Map, Value};
 
 use super::{FalClient, queue};
@@ -24,6 +23,7 @@ pub(super) const F5_TTS: &str = "fal-ai/f5-tts";
 pub(super) const GEMINI_SPEECH: &str = "google/gemini-3.8-flash-tts";
 pub(super) const GEMINI_LITE: &str = "google/gemini-3.8-flash-lite-tts";
 pub(super) const SEED_AUDIO: &str = "bytedance/seed-audio-1.5/text-to-audio";
+const VOICE_CHANGER: &str = "fal-ai/elevenlabs/voice-changer";
 const WIZPER: &str = "fal-ai/wizper";
 const SCRIBE: &str = "fal-ai/elevenlabs/speech-to-text/scribe-v2";
 
@@ -32,7 +32,9 @@ pub(crate) fn new_tts_client(url: &ModelUrl, options: TtsOptions) -> Result<TtsC
     match options.translator {
         Some(mapper) => bind_tts::<true>(url, options.provider_config, mapper),
         None => {
-            tts_input_field(url.contract_model())?;
+            if url.contract_model() != VOICE_CHANGER {
+                tts_input_field(url.contract_model())?;
+            }
             bind_tts::<false>(url, options.provider_config, std::sync::Arc::new(tts))
         }
     }
@@ -161,7 +163,7 @@ impl<const CUSTOM: bool> TtsBackend for FalClient<dyn Translator<TtsRequest>, CU
         headers: &::http::HeaderMap,
     ) -> Result<JobStatus<TtsResponse>, RathError> {
         queue::poll(self, headers, job, &JobOperation::Speech, |raw| {
-            speech_audio(self.contract_model(), &raw)?;
+            speech_audio(self.contract_model(), &raw, CUSTOM)?;
             Ok(raw)
         })
         .await?
@@ -180,7 +182,7 @@ impl<const CUSTOM: bool> SttBackend for FalClient<dyn Translator<SttRequest>, CU
     /// Checks the audio metadata even when the application controls the input mapping.
     fn validate(&self, request: &SttRequest) -> Result<(), RathError> {
         if CUSTOM {
-            stt_input_mime(request)?;
+            crate::core::media::audio(request.audio(), true)?;
         }
         self.translate(
             request,
@@ -245,8 +247,16 @@ impl<const CUSTOM: bool> SttBackend for FalClient<dyn Translator<SttRequest>, CU
 
 /// Builds a verified endpoint payload; typed fields override provider configuration.
 fn tts(model: &str, request: &TtsRequest, fields: &mut InputFields) -> Result<(), RathError> {
+    if model == VOICE_CHANGER {
+        if let Some(voice) = request.voice() {
+            voice.validate("fal/elevenlabs")?;
+        }
+        return crate::audio::speech::SpeechTranslator::convert("audio_url")
+            .with_voice("voice")
+            .translate(model, request, fields);
+    }
     let input_field = tts_input_field(model)?;
-    if request.input.trim().is_empty() {
+    if request.text_input()?.trim().is_empty() {
         return Err(RathError::new(
             crate::core::ErrorKind::Validation,
             "Fal speech input must not be empty",
@@ -259,7 +269,10 @@ fn tts(model: &str, request: &TtsRequest, fields: &mut InputFields) -> Result<()
         ));
     }
     let mut payload = fields.take_inputs();
-    payload.insert(input_field.into(), Value::String(request.input.clone()));
+    payload.insert(
+        input_field.into(),
+        Value::String(request.text_input()?.to_owned()),
+    );
     if matches!(model, MINIMAX_SPEECH | MINIMAX_TURBO) {
         payload.insert("output_format".into(), Value::String("url".into()));
     }
@@ -278,7 +291,7 @@ fn tts(model: &str, request: &TtsRequest, fields: &mut InputFields) -> Result<()
     if !fields.validation_only()
         && let Some(voice) = request.voice()
     {
-        super::voice::encode_speech_media(model, voice, &mut payload);
+        super::voice::encode_speech_media(model, voice, &mut payload)?;
     }
     fields.extend(payload)
 }
@@ -374,7 +387,27 @@ fn unsupported(capability: &str) -> RathError {
 
 /// Encodes bytes in operation-local storage and retains native model configuration.
 fn stt(model: &str, request: &SttRequest, fields: &mut InputFields) -> Result<(), RathError> {
-    let mime = stt_input_mime(request)?;
+    let uri = match request.audio() {
+        crate::audio::generation::AudioData::Url { .. } => {
+            crate::core::media::audio(request.audio(), fields.validation_only())?
+        }
+        _ => {
+            let (mime, base64) = request.audio().inline_base64(fields.validation_only())?;
+            let mime = audio_mime(mime)
+                .filter(|_| !mime.contains(';'))
+                .ok_or_else(|| {
+                    RathError::new(
+                        ErrorKind::Validation,
+                        "invalid transcription audio MIME type",
+                    )
+                })?;
+            if fields.validation_only() {
+                String::new()
+            } else {
+                format!("data:{mime};base64,{base64}")
+            }
+        }
+    };
     validate_stt_model(model)?;
     if let Some(language) = request.settings().language() {
         let (field, code) = if model == WIZPER {
@@ -398,31 +431,9 @@ fn stt(model: &str, request: &SttRequest, fields: &mut InputFields) -> Result<()
     }
     fields.take_native("audio_url");
     if !fields.validation_only() {
-        let encoded = base64::engine::general_purpose::STANDARD.encode(&request.data);
-        fields.insert(
-            "audio_url",
-            Value::String(format!("data:{mime};base64,{encoded}")),
-        )?;
+        fields.insert("audio_url", Value::String(uri))?;
     }
     Ok(())
-}
-
-/// Validates the audio input before encoding bytes or submitting a job.
-fn stt_input_mime(request: &SttRequest) -> Result<String, RathError> {
-    if request.data.is_empty() {
-        return Err(RathError::new(
-            crate::core::ErrorKind::Validation,
-            "Fal transcription audio must not be empty",
-        ));
-    }
-    audio_mime(&request.mime_type)
-        .filter(|_| !request.mime_type.contains(';'))
-        .ok_or_else(|| {
-            RathError::new(
-                crate::core::ErrorKind::Validation,
-                "Fal transcription requires an audio MIME type without parameters",
-            )
-        })
 }
 
 /// Rejects non-object configuration rather than silently discarding it.
@@ -449,7 +460,19 @@ pub(super) fn audio_url(raw: &Value) -> Result<&str, RathError> {
 }
 
 /// Resolves endpoint-specific result envelopes and retains metadata for MIME validation.
-fn speech_audio<'a>(model: &str, raw: &'a Value) -> Result<(&'a str, &'a Value), RathError> {
+fn speech_audio<'a>(
+    model: &str,
+    raw: &'a Value,
+    custom: bool,
+) -> Result<(&'a str, &'a Value), RathError> {
+    if custom {
+        let audio = super::media_result::audio_field(raw, true)?;
+        let url = audio
+            .as_str()
+            .or_else(|| audio.get("url").and_then(Value::as_str))
+            .ok_or_else(|| RathError::invalid("missing audio file URL", raw))?;
+        return Ok((url, audio));
+    }
     let (field, allow_string) = match model {
         F5_TTS => ("audio_url", false),
         CHATTERBOX_TURBO => ("audio", true),
@@ -472,8 +495,36 @@ pub(super) async fn download<const CUSTOM: bool>(
     client: &FalClient<impl ?Sized, CUSTOM>,
     raw: &Value,
 ) -> Result<(String, Vec<u8>), RathError> {
-    let (url, audio) = speech_audio(client.contract_model(), raw)
+    let (url, audio) = speech_audio(client.contract_model(), raw, CUSTOM)
         .map_err(|error| error.sanitized(&[&client.api_key]))?;
+    if url.starts_with("data:") {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let (mime, data) = crate::core::media::data_uri_parts(url, "audio/").map_err(|cause| {
+            RathError::new(ErrorKind::InvalidResponse, "invalid inline speech result")
+                .with_source(cause)
+        })?;
+        if audio
+            .get("content_type")
+            .and_then(Value::as_str)
+            .is_some_and(|declared| !declared.eq_ignore_ascii_case(mime))
+        {
+            return Err(
+                RathError::invalid("inline speech MIME disagrees with content type", raw)
+                    .sanitized(&[&client.api_key]),
+            );
+        }
+        let bytes = STANDARD.decode(data).map_err(|cause| {
+            RathError::new(ErrorKind::InvalidResponse, "invalid inline speech base64")
+                .with_source(RathError::from_native_error(ErrorKind::Deserialize, &cause))
+        })?;
+        return Ok((mime.to_owned(), bytes));
+    }
+    if !client.api_key.is_empty() && url.contains(&client.api_key) {
+        return Err(RathError::new(
+            ErrorKind::InvalidResponse,
+            "audio URL contains a credential",
+        ));
+    }
     let response = http::send(
         client.http.get(
             queue::parse_url(url, "audio URL")

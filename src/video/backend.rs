@@ -7,11 +7,15 @@ pub trait VideoBackend: Send + Sync {
     /// Checks the input role and portable settings without I/O. Custom backends opt into portable controls here.
     fn validate(&self, request: &VideoRequest) -> Result<(), RathError> {
         if !request.settings().is_empty()
-            || matches!(request.input(), VideoInput::ReferenceToVideo { .. })
+            || !request.references().is_empty()
+            || matches!(
+                request.input(),
+                VideoInput::VideoToVideo { .. } | VideoInput::SpeechToVideo { .. }
+            )
         {
             return Err(RathError::new(
                 crate::ErrorKind::UnsupportedCapability,
-                "this video backend has no portable settings contract",
+                "this video backend has no portable settings or media role contract",
             ));
         }
         Ok(())

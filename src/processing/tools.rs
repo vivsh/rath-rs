@@ -276,7 +276,7 @@ async fn check_list(
 }
 
 /// Stage in a private sibling directory. Only link a verified, nonempty result at the destination.
-pub(super) async fn render<F>(op: &'static str, output: &Path, produce: F) -> Result<(), RathError>
+pub(crate) async fn render<F>(op: &'static str, output: &Path, produce: F) -> Result<(), RathError>
 where
     F: AsyncFnOnce(&Path) -> Result<(), RathError>,
 {

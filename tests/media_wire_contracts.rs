@@ -250,7 +250,9 @@ async fn fal_audio_generation_contracts() {
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Validation);
         assert!(error.message().contains("prompt must not be blank"));
-        assert_eq!(client.submit(&request).await.unwrap().provider_model, model);
+        assert!(
+            matches!(client.submit(&request).await.unwrap(), Submission::Queued(job) if job.provider_model == model)
+        );
         assert_eq!(fal_body(calls.try_recv().unwrap(), model), expected);
     }
 }

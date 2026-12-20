@@ -54,3 +54,67 @@ fn wildcard_consumes_only_whole_segments() {
         assert_eq!(matches(pattern, model), expected, "{pattern} vs {model}");
     }
 }
+
+#[test]
+fn preflight_checks_media_without_materializing_data_uris() {
+    use crate::images::{ImageData, ImagePlan, ImageRequest, ImageTranslator};
+    use crate::video::{VideoInput, VideoRequest, VideoTranslator};
+    let image = ImageData::Base64 {
+        mime_type: "image/png".into(),
+        data: "YWJj".into(),
+    };
+    let request = ImageRequest::new("Edit".into()).with_references(vec![image.clone()]);
+    let plan = ImagePlan::Complete(&request);
+    let fields = super::fields_with_mode(
+        &ImageTranslator::edit("source"),
+        "model",
+        &plan,
+        None,
+        None,
+        true,
+    )
+    .unwrap();
+    assert_eq!(fields["source"], "");
+    let fields = super::fields_with_mode(
+        &ImageTranslator::edit("source"),
+        "model",
+        &plan,
+        None,
+        None,
+        false,
+    )
+    .unwrap();
+    assert_eq!(fields["source"], "data:image/png;base64,YWJj");
+    let request = VideoRequest::new(
+        "Animate".into(),
+        VideoInput::ImageToVideo {
+            start_image: image,
+            end_image: None,
+        },
+    );
+    let fields = super::fields_with_mode(
+        &VideoTranslator::animate("start"),
+        "model",
+        &request,
+        None,
+        None,
+        true,
+    )
+    .unwrap();
+    assert_eq!(fields["start"], "");
+    let invalid = ImageRequest::new("Edit".into()).with_references(vec![ImageData::Base64 {
+        mime_type: "image/png".into(),
+        data: "%%%".into(),
+    }]);
+    assert!(
+        super::fields_with_mode(
+            &ImageTranslator::edit("source"),
+            "model",
+            &ImagePlan::Complete(&invalid),
+            None,
+            None,
+            true
+        )
+        .is_err()
+    );
+}

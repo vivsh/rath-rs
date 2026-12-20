@@ -46,7 +46,7 @@ fn extracts_image_urls() {
             {"url": "https://example.com/one.png", "content_type": "image/png"}
         ]
     });
-    let images = extract_images(&raw);
+    let images = extract_images(&raw, "").unwrap();
     assert_eq!(images.len(), 1);
     assert!(matches!(&images[0], ImageData::Url { url } if url == "https://example.com/one.png"));
 }
@@ -57,7 +57,7 @@ fn extracts_video_url() {
     let raw = json!({
         "video": {"url": "https://example.com/out.mp4", "content_type": "video/mp4"}
     });
-    let videos = extract_videos(&raw);
+    let videos = extract_videos(&raw, "").unwrap();
     assert_eq!(videos.len(), 1);
     assert!(matches!(&videos[0], VideoData::Url { url } if url == "https://example.com/out.mp4"));
 }
