@@ -34,78 +34,7 @@ pub(super) fn files<T>(
     Ok(outputs)
 }
 
-/// Resolves a documented file field to an HTTP(S) URL or MIME-labelled inline recording.
-pub(super) enum File<'a> {
-    Url(&'a str),
-    Inline { mime: &'a str, data: &'a str },
-}
-
-fn declared_mime(value: &Value) -> Result<Option<&str>, RathError> {
-    let mut declared: Option<&str> = None;
-    for name in ["content_type", "mime_type"] {
-        if let Some(value) = value.get(name).filter(|value| !value.is_null()) {
-            let mime = value
-                .as_str()
-                .ok_or_else(|| invalid("invalid media content type"))?;
-            if declared.is_some_and(|previous| !previous.eq_ignore_ascii_case(mime)) {
-                return Err(invalid("conflicting media content types"));
-            }
-            declared = Some(mime);
-        }
-    }
-    Ok(declared)
-}
-
-pub(super) fn file<'a>(
-    value: &'a Value,
-    default_mime: &'static str,
-    prefix: &str,
-    api_key: &str,
-) -> Result<File<'a>, RathError> {
-    let mime = declared_mime(value)?;
-    let location = match value {
-        Value::String(url) => Some(url.as_str()),
-        Value::Object(_) => value
-            .get("url")
-            .filter(|value| !value.is_null())
-            .map(|value| value.as_str().ok_or_else(|| invalid("invalid media URL")))
-            .transpose()?,
-        _ => None,
-    };
-    if let Some(url) = location {
-        if url.starts_with("data:") {
-            let (detected, data) = crate::core::media::data_uri(url, prefix)
-                .map_err(|cause| invalid("invalid inline media URL").with_source(cause))?;
-            if mime.is_some_and(|mime| !mime.eq_ignore_ascii_case(detected)) {
-                return Err(invalid("inline media URL disagrees with content type"));
-            }
-            return Ok(File::Inline {
-                mime: detected,
-                data,
-            });
-        }
-        if (!api_key.is_empty() && url.contains(api_key)) || crate::core::media::url(url).is_err() {
-            return Err(invalid("invalid or credential-bearing media URL"));
-        }
-        if let Some(mime) =
-            mime.filter(|mime| !mime.eq_ignore_ascii_case("application/octet-stream"))
-        {
-            crate::core::media::validate_mime(mime, prefix).map_err(|cause| {
-                invalid("incompatible hosted media content type").with_source(cause)
-            })?;
-        }
-        return Ok(File::Url(url));
-    }
-    let data = value
-        .get("base64")
-        .or_else(|| value.get("data"))
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("missing media URL or encoded data"))?;
-    let mime = mime.unwrap_or(default_mime);
-    crate::core::media::validate_base64(mime, data, prefix)
-        .map_err(|cause| invalid("invalid encoded media result").with_source(cause))?;
-    Ok(File::Inline { mime, data })
-}
+pub(super) use crate::core::media::{File, file};
 
 pub(super) fn audio_fields(raw: &Value) -> impl Iterator<Item = (&'static str, &Value)> {
     ["audio", "audio_file", "audio_url"]

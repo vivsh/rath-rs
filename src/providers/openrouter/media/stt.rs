@@ -164,7 +164,13 @@ impl SttBackend for OpenRouterMediaClient<dyn Translator<SttRequest>> {
             .filter(|id| !id.is_empty() && !id.contains(&self.api_key))
             .map(str::to_owned);
         http::mapped_response_raw(reply, Provider::OpenRouter, STT, &secrets, |raw, wire| {
-            let text = raw["text"].as_str().ok_or_else(|| {
+            let projected = self
+                .translator
+                .text_result()
+                .map(|mapping| mapping.project(&raw))
+                .transpose()?
+                .flatten();
+            let text = projected.or_else(|| raw["text"].as_str()).ok_or_else(|| {
                 RathError::new(
                     ErrorKind::InvalidResponse,
                     "OpenRouter transcription response is missing text",

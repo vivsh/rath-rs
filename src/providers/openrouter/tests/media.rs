@@ -3,7 +3,7 @@ use crate::GenerationMetadata;
 use crate::providers::fal::tests::http::{json as reply, serve};
 
 fn locator(base: &str, model: &str) -> ModelUrl {
-    let mut url = ModelUrl::parse(&format!("openrouter:///{model}")).unwrap();
+    let mut url = crate::catalog::fixture_url(&format!("openrouter:///{model}")).unwrap();
     url.base_url = Some(base.into());
     url.api_key = Some("fixture-key".into());
     url
@@ -185,7 +185,7 @@ fn image_decoder_rejects_unsafe_or_malformed_entries() {
         json!({"b64_json":"--bad--", "media_type":"image/png"}),
         json!({"b64_json":"/9j//9k=", "media_type":"image/png"}),
     ] {
-        let error = decode_images(json!({"data":[item]}), "fixture-key").unwrap_err();
+        let error = decode_images(json!({"data":[item]}), "fixture-key", None).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidResponse);
     }
 }

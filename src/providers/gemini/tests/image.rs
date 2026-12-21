@@ -7,7 +7,7 @@ const PNG: &str =
 
 /// Routes image generation through the actual factory with a synthetic credential and loopback endpoint.
 fn client(base: &str, model: &str, options: ImageOptions) -> ImageClient {
-    let mut url = ModelUrl::parse(&format!("gemini:///{model}")).unwrap();
+    let mut url = crate::catalog::fixture_url(&format!("gemini:///{model}")).unwrap();
     url.api_key = Some("gemini-image-test-key".into());
     url.base_url = Some(base.into());
     crate::providers::create_image_client(&url, options).unwrap()
@@ -143,7 +143,7 @@ async fn validates_image_model_options_and_prompt() {
 /// Ordinary chat models cannot be constructed as image generators.
 #[test]
 fn rejects_chat_models_for_image_generation() {
-    let mut url = ModelUrl::parse("gemini:///gemini-3.8-flash").unwrap();
+    let mut url = crate::catalog::fixture_url("gemini:///gemini-3.8-flash").unwrap();
     url.api_key = Some("synthetic".into());
     assert_eq!(
         new_image_client(&url, ImageOptions::default())

@@ -21,6 +21,7 @@ macro_rules! builtin_vision {
     ($options:ident, $client:ident, $name:literal) => {
         impl ProviderFactory<crate::vision::$options> for BuiltinProviderFactory {
             type Client = crate::vision::$client;
+            const ACCEPTS_TRANSLATORS: bool = true;
             async fn create(
                 &self,
                 url: &ModelUrl,

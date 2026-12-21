@@ -26,6 +26,10 @@ pub enum Provider {
     FastEmbed,
     /// Local ONNX vision models. The scheme is reserved even without vision features.
     Onnx,
+    /// Local Sherpa-ONNX speech synthesis.
+    Sherpa,
+    /// Local whisper.cpp speech recognition.
+    Whisper,
     /// An application-registered provider; the owned name is its URL scheme.
     External(String),
 }
@@ -72,6 +76,8 @@ provider_schemes! {
     ElevenLabs => "elevenlabs",
     FastEmbed => "fastembed",
     Onnx => "onnx",
+    Sherpa => "sherpa",
+    Whisper => "whisper",
 }
 
 #[cfg(test)]

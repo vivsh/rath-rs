@@ -6,7 +6,6 @@ use futures_util::StreamExt;
 use rath::{
     Provider,
     llm::{LlmEvent, LlmOptions, LlmOutput, Message, TokenCountSource},
-    registry::ProviderRegistry,
 };
 use serde_json::{Value, json};
 
@@ -14,7 +13,7 @@ use serde_json::{Value, json};
 /// The FastEmbed backend is covered by its feature-off test and local ONNX fixtures.
 #[tokio::test]
 async fn builtins_construct_all_remote_pairs() {
-    let registry = ProviderRegistry::with_builtins();
+    let registry = crate::catalog_fixture::registry();
     macro_rules! open {
         ($method:ident, $($route:literal),+ $(,)?) => {
             $(
@@ -113,7 +112,7 @@ async fn alias_preserves_counting_and_streaming_after_registry_drop() {
         http::json(json!({"input_tokens":9})),
         (200, "text/event-stream", body),
     ]);
-    let registry = ProviderRegistry::with_builtins();
+    let registry = crate::catalog_fixture::registry();
     let url = format!("claude:///test-model?base_url={base}&api_key_env=CARGO_PKG_VERSION");
     let client = registry
         .llm(&url, LlmOptions::default().with_max_output_tokens(128))
@@ -153,3 +152,6 @@ async fn alias_preserves_counting_and_streaming_after_registry_drop() {
     assert_eq!(stream["max_tokens"], 128);
     assert_eq!(stream["stream"], true);
 }
+
+#[path = "support/catalog.rs"]
+mod catalog_fixture;

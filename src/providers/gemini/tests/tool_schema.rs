@@ -29,7 +29,7 @@ fn client(base: &str) -> GeminiClient {
             .build()
             .unwrap(),
         options: LlmOptions::default().with_tools(vec![tool()]),
-        url: ModelUrl::parse("gemini:///selected-model").unwrap(),
+        url: crate::catalog::fixture_url("gemini:///selected-model").unwrap(),
     }
 }
 

@@ -10,9 +10,17 @@ pub struct SpeechOptions {
     pub(crate) translator: crate::registry::translation::Selection<SpeechRequest>,
     /// Native provider defaults; must be an object and request settings take precedence.
     pub provider_config: Option<Value>,
+    /// Directory containing an installed local speech model package. Remote providers do not use it.
+    pub model_dir: Option<std::path::PathBuf>,
 }
 
 impl SpeechOptions {
+    /// Selects caller-owned, separately installed local model assets.
+    pub fn with_model_dir(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.model_dir = Some(path.into());
+        self
+    }
+
     /// Moves the native defaults and selected input mapping into a custom speech backend.
     pub fn into_parts(
         self,
@@ -25,7 +33,7 @@ impl SpeechOptions {
 
     /// Builds a provider client for the given model URL.
     pub async fn create(self, model_url: &str) -> Result<SpeechClient, RathError> {
-        crate::registry::ProviderRegistry::with_builtins()
+        crate::registry::ProviderRegistry::standalone_for(model_url)?
             .speech(model_url, self)
             .await
     }

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 /// Uses the installed SDK's test-only endpoint builder without changing production URL policy.
 fn client(base: String, options: LlmOptions) -> GeminiClient {
-    let mut url = ModelUrl::parse("gemini:///gemini-3.8-flash").unwrap();
+    let mut url = crate::catalog::fixture_url("gemini:///gemini-3.8-flash").unwrap();
     url.api_key = Some("STREAM-SECRET".into());
     let client = gemini_rust::client::GeminiBuilder::new("STREAM-SECRET")
         .with_model(GeminiModel::Custom("models/gemini-3.8-flash".into()))
@@ -439,7 +439,7 @@ async fn assert_claude_replays_tool_ids(history: &[Message]) {
         200,
         json!({"content":[{"type":"text","text":"done"}],"stop_reason":"end_turn"}),
     );
-    let mut url = ModelUrl::parse("anthropic:///claude-sonnet-4-6").unwrap();
+    let mut url = crate::catalog::fixture_url("anthropic:///claude-sonnet-4-6").unwrap();
     url.api_key = Some("fixture-key".into());
     url.base_url = Some(base);
     crate::providers::create_llm_client(&url, LlmOptions::default())

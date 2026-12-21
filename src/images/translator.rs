@@ -2,11 +2,12 @@
 use crate::RathError;
 use crate::registry::{
     CanvasMapping, FieldPath, InputFields, PromptField, Translator,
-    mapping::{put, unsupported},
+    mapping::{invalid, put, unsupported},
 };
 use serde_json::{Value, json};
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Source {
     #[default]
     Prompt,
@@ -19,17 +20,80 @@ enum Source {
     OpenRouter,
 }
 
+/// Optional portable image reference and output restrictions.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ImageLimits {
+    /// Minimum number of standalone reference images for ordinary generation or editing.
+    /// A masked edit supplies its source separately.
+    pub min_references: usize,
+    /// Maximum number of standalone reference images.
+    pub max_references: Option<usize>,
+    /// Maximum requested output count.
+    pub max_count: Option<u32>,
+    /// Accepted output formats. An empty list imposes no additional restriction.
+    pub formats: Vec<super::ImageFormat>,
+}
+impl ImageLimits {
+    pub(crate) fn check(
+        &self,
+        request: &super::ImageRequest,
+        count: usize,
+    ) -> Result<(), RathError> {
+        if self
+            .max_references
+            .is_some_and(|max| self.min_references > max)
+        {
+            return Err(invalid("image reference limits are contradictory"));
+        }
+        if count < self.min_references && request.masked_edit().is_none() {
+            return Err(invalid(format!(
+                "image mapping requires reference images: minimum {}, got {count}",
+                self.min_references
+            )));
+        }
+        if self.max_references.is_some_and(|max| count > max) {
+            return Err(unsupported("reference count exceeds declared image limit"));
+        }
+        if let Some(count) = request.settings().count()
+            && self.max_count.is_some_and(|max| count > max)
+        {
+            return Err(unsupported("image output count exceeds declared limit"));
+        }
+        if let Some(format) = request.settings().format()
+            && !self.formats.is_empty()
+            && !self.formats.contains(&format)
+        {
+            return Err(unsupported("image output format outside declared formats"));
+        }
+        Ok(())
+    }
+}
 /// Maps prompts and explicitly bound image roles and settings to JSON.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "snake_case", deny_unknown_fields)]
 pub struct ImageTranslator {
+    #[serde(default)]
+    result: crate::registry::FileResult,
     source: Source,
     prompt: PromptField,
     count: Option<FieldPath>,
     format: Option<FieldPath>,
     canvas: CanvasMapping,
+    limits: ImageLimits,
 }
 
 impl ImageTranslator {
+    /// Restricts reference count, output count and image formats.
+    pub fn with_limits(mut self, limits: ImageLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+    /// Declares an explicit output shape for the compatible provider result.
+    pub fn with_result(mut self, result: crate::registry::FileResult) -> Self {
+        self.result = result;
+        self
+    }
     /// Accepts a prompt without reference images.
     pub fn generate() -> Self {
         Self::default()
@@ -179,14 +243,18 @@ pub(crate) fn openrouter_reference(url: String) -> Value {
 }
 
 impl Translator<super::ImagePlan<'_>> for ImageTranslator {
+    fn file_result(&self) -> Option<&crate::registry::FileResult> {
+        Some(&self.result)
+    }
     fn translate(
         &self,
         _: &str,
         plan: &super::ImagePlan<'_>,
         output: &mut InputFields,
     ) -> Result<(), RathError> {
-        let (request, _) = plan.parts();
+        let (request, count) = plan.parts();
         request.validate_settings()?;
+        self.limits.check(request, count)?;
         if request.size().is_some() {
             return Err(unsupported(
                 "use the typed canvas with this image translator",

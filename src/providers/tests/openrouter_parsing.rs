@@ -69,7 +69,7 @@ fn cap_failure_precedes_generated_json_parsing() {
 
 /// Returns an isolated public client using fixed credentials and a loopback provider endpoint.
 fn client(base: String, options: LlmOptions) -> LlmClient {
-    let mut url = ModelUrl::parse("openrouter:///model").unwrap();
+    let mut url = crate::catalog::fixture_url("openrouter:///model").unwrap();
     url.base_url = Some(base);
     url.api_key = Some("ROUTER-SECRET".into());
     new_client(&url, options).unwrap()

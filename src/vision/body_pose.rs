@@ -123,9 +123,12 @@ super::client::vision_client!(
 impl BodyPoseDetector {
     /// Opens a local YOLOX-Pose body pose model. Missing or incompatible ONNX files fail before inference.
     pub async fn load(path: impl Into<std::path::PathBuf>) -> Result<Self, crate::RathError> {
-        BodyPoseOptions::default()
-            .with_model_file(path)
-            .create("onnx:///yolox-pose-m")
-            .await
+        let url = crate::ModelUrl::parse(crate::local_models::YOLOX_POSE)?;
+        crate::registry::ProviderFactory::create(
+            &crate::registry::BuiltinProviderFactory,
+            &url,
+            BodyPoseOptions::default().with_model_file(path),
+        )
+        .await
     }
 }

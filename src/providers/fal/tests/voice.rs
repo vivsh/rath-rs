@@ -8,7 +8,7 @@ use crate::core::{ErrorKind, ModelUrl};
 use serde_json::json;
 
 fn url(model: &str) -> ModelUrl {
-    let mut url = ModelUrl::parse(&format!("fal:///{model}")).unwrap();
+    let mut url = crate::catalog::fixture_url(&format!("fal:///{model}")).unwrap();
     url.api_key = Some("secret".into());
     url.base_url = Some("http://127.0.0.1:1".into());
     url

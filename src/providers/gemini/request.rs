@@ -50,30 +50,28 @@ pub(super) fn build_request(
 /// Retains generation defaults while omitting thinking entirely for standalone content.
 fn generation_options(
     mut builder: ContentBuilder,
-    model: &str,
+    _model: &str,
     options: &LlmOptions,
     minimal: bool,
 ) -> ContentBuilder {
-    if !minimal
-        && model
-            .strip_prefix("models/")
-            .unwrap_or(model)
-            .starts_with("gemma-4-")
-    {
-        let level = match options.thinking {
-            None | Some(ThinkingLevel::Off) => gemini_rust::ThinkingLevel::Minimal,
-            Some(_) => gemini_rust::ThinkingLevel::High,
-        };
-        builder = builder.with_thinking_level(level);
-    } else if !minimal {
-        let budget = match options.thinking {
-            None | Some(ThinkingLevel::Off) => 0,
-            Some(ThinkingLevel::Low) => 512,
-            Some(ThinkingLevel::Medium) => 4096,
-            Some(ThinkingLevel::High) => 16384,
-            Some(ThinkingLevel::XHigh) => i32::MAX,
-        };
-        builder = builder.with_thinking_budget(budget);
+    if !minimal {
+        use crate::llm::GeminiThinkingLevel;
+        let mapping = options
+            .translator()
+            .map(|policy| policy.thinking())
+            .unwrap_or_default();
+        if let Some(level) = mapping.gemini_level(options.thinking.as_ref()) {
+            let level = match level {
+                GeminiThinkingLevel::Minimal => gemini_rust::ThinkingLevel::Minimal,
+                GeminiThinkingLevel::Low => gemini_rust::ThinkingLevel::Low,
+                GeminiThinkingLevel::Medium => gemini_rust::ThinkingLevel::Medium,
+                GeminiThinkingLevel::High => gemini_rust::ThinkingLevel::High,
+            };
+            builder = builder.with_thinking_level(level);
+        } else {
+            builder =
+                builder.with_thinking_budget(mapping.gemini_budget(options.thinking.as_ref()));
+        }
     }
     if let Some(t) = options.temperature {
         builder = builder.with_temperature(t);

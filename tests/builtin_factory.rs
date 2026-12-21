@@ -194,7 +194,7 @@ async fn validation_precedes_custom_dispatch() {
 #[tokio::test]
 async fn override_rejection_does_not_disable_other_defaults() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_llm_factory(Provider::Ollama, Reject(calls.clone()))
         .unwrap();
     let error = registry
@@ -218,12 +218,10 @@ async fn override_rejection_does_not_disable_other_defaults() {
     );
 }
 
-/// Aliases resolve to the same registration key and the original compatibility target survives dispatch.
+/// Provider scheme aliases resolve to the same registration key and preserve the model.
 #[tokio::test]
-async fn aliases_retain_their_target_and_contract() {
-    let registry = ProviderRegistry::with_builtins()
-        .with_compatible_model("claude:///studio-next", "anthropic:///studio-base")
-        .unwrap()
+async fn provider_aliases_retain_their_target() {
+    let registry = crate::catalog_fixture::registry()
         .with_llm_factory(Provider::Anthropic, Factory)
         .unwrap();
     for scheme in ["anthropic", "claude"] {
@@ -233,7 +231,6 @@ async fn aliases_retain_their_target_and_contract() {
             .unwrap();
         assert_eq!(client.model_url().provider(), &Provider::Anthropic);
         assert_eq!(client.model_url().model(), "studio-next");
-        assert_eq!(client.model_url().contract_model(), "studio-base");
     }
     assert!(
         registry
@@ -241,3 +238,6 @@ async fn aliases_retain_their_target_and_contract() {
             .is_err()
     );
 }
+
+#[path = "support/catalog.rs"]
+mod catalog_fixture;

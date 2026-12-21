@@ -45,7 +45,7 @@ pub(super) fn native(
 
 /// Applies verified role and setting limits before encoding nested frames or guidance.
 pub(super) fn translate(
-    contract: &str,
+    contract: Option<&crate::catalog::NativeVideoMapping>,
     request: &VideoRequest,
     fields: &mut crate::registry::InputFields,
 ) -> Result<(), RathError> {

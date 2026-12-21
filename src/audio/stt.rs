@@ -12,9 +12,17 @@ pub struct SttOptions {
     pub(crate) translator: crate::registry::translation::Selection<SttRequest>,
     /// Native provider defaults; Fal requires a JSON object and request settings take precedence.
     pub provider_config: Option<Value>,
+    /// Directory containing an installed local speech model package. Remote providers do not use it.
+    pub model_dir: Option<std::path::PathBuf>,
 }
 
 impl SttOptions {
+    /// Selects caller-owned, separately installed local model assets.
+    pub fn with_model_dir(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.model_dir = Some(path.into());
+        self
+    }
+
     /// Moves the native defaults and selected input mapping into a custom stt backend.
     pub fn into_parts(
         self,
@@ -27,7 +35,7 @@ impl SttOptions {
 
     /// Builds a provider client for the given model URL.
     pub async fn create(self, model_url: &str) -> Result<SttClient, RathError> {
-        crate::registry::ProviderRegistry::with_builtins()
+        crate::registry::ProviderRegistry::standalone_for(model_url)?
             .stt(model_url, self)
             .await
     }

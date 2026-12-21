@@ -1,4 +1,5 @@
 use super::*;
+use crate::embeddings::EmbedTaskType;
 use crate::embeddings::FastEmbedOptions;
 use std::path::Path;
 
@@ -104,18 +105,18 @@ async fn offline_missing_artifacts_never_contact_endpoint() {
 fn retrieval_and_settings_matrix() {
     let model = EmbeddingModel::BGESmallENV15;
     let raw = EmbedRequest::new("hello");
-    assert_eq!(prepare(&model, &raw).unwrap(), vec!["hello"]);
+    assert_eq!(fixture_prepare(&model, &raw).unwrap(), vec!["hello"]);
     let query = raw.clone().with_task_type(EmbedTaskType::RetrievalQuery);
     assert_eq!(
-        prepare(&model, &query).unwrap(),
+        fixture_prepare(&model, &query).unwrap(),
         vec!["Represent this sentence for searching relevant passages: hello"]
     );
     assert_eq!(
-        prepare(&model, &query.with_instructions("Find:".into())).unwrap(),
+        fixture_prepare(&model, &query.with_instructions("Find:".into())).unwrap(),
         vec!["Find: hello"]
     );
     assert_eq!(
-        prepare(
+        fixture_prepare(
             &model,
             &raw.clone().with_task_type(EmbedTaskType::RetrievalDocument)
         )
@@ -131,11 +132,11 @@ fn retrieval_and_settings_matrix() {
         raw.clone()
             .with_provider_config(serde_json::json!({"batch_size":1})),
     ] {
-        assert!(prepare(&model, &request).is_err());
+        assert!(fixture_prepare(&model, &request).is_err());
     }
-    assert!(prepare(&model, &raw.clone().with_output_dimensionality(384)).is_ok());
+    assert!(fixture_prepare(&model, &raw.clone().with_output_dimensionality(384)).is_ok());
     assert!(
-        prepare(
+        fixture_prepare(
             &EmbeddingModel::AllMiniLML6V2,
             &raw.with_task_type(EmbedTaskType::RetrievalQuery)
         )
@@ -214,4 +215,24 @@ async fn inference_keeps_executor_responsive() {
         ticks > 1,
         "inference must permit executor progress, observed {ticks} ticks"
     );
+}
+
+fn fixture_prepare(
+    model: &EmbeddingModel,
+    request: &EmbedRequest,
+) -> Result<Vec<String>, RathError> {
+    let policy = (*model == EmbeddingModel::BGESmallENV15).then(|| {
+        crate::embeddings::EmbeddingTranslator::default().with_retrieval(
+            crate::embeddings::RetrievalFormat::Unchanged,
+            crate::embeddings::RetrievalFormat::InstructionThenText {
+                default_instruction: Some(
+                    "Represent this sentence for searching relevant passages:".into(),
+                ),
+                instruction_prefix: String::new(),
+                separator: " ".into(),
+                text_prefix: String::new(),
+            },
+        )
+    });
+    prepare(model, request, policy.as_ref())
 }

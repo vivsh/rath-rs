@@ -24,7 +24,9 @@ fn builds_image_payload() {
         .with_size("landscape_4_3".into())
         .with_provider_config(json!({"num_images": 1}));
     let payload = crate::registry::translation::fields(
-        &image::translate,
+        &|_: &str,
+          plan: &crate::images::ImagePlan<'_>,
+          fields: &mut crate::registry::InputFields| image::translate(None, plan, fields),
         "fal-ai/flux/schnell",
         &crate::images::ImagePlan::Complete(&request),
         options.as_ref(),

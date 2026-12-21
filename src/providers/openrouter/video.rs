@@ -27,7 +27,6 @@ struct OpenRouterVideoBackend {
     api_key: String,
     videos_endpoint: Url,
     model: String,
-    compatibility_model: Option<String>,
     provider_config: Option<Value>,
     signing_secret_env: Option<String>,
 }
@@ -37,6 +36,17 @@ pub(crate) fn new_video_client(
     url: &ModelUrl,
     mut options: VideoOptions,
 ) -> Result<VideoClient, RathError> {
+    if options
+        .translator
+        .as_ref()
+        .and_then(|mapper| mapper.file_result())
+        .is_some_and(|result| !matches!(result, crate::registry::FileResult::ProviderDefault))
+    {
+        return Err(RathError::unsupported(
+            Provider::OpenRouter,
+            "custom video result fields; the transport requires signed or authenticated output URLs",
+        ));
+    }
     let signing_secret_env = options
         .provider_config
         .as_mut()
@@ -61,15 +71,23 @@ pub(crate) fn new_video_client(
         .timeout(Duration::from_secs(60))
         .build()
         .map_err(|error| http::transport(Provider::OpenRouter, "video construction", error, &[]))?;
+    let binding = url.protocol_binding.clone();
     Ok(VideoClient::from_backend(OpenRouterVideoBackend {
-        translator: options
-            .translator
-            .unwrap_or_else(|| std::sync::Arc::new(request::translate)),
+        translator: options.translator.unwrap_or_else(|| {
+            std::sync::Arc::new(
+                move |_: &str, input: &VideoRequest, fields: &mut crate::registry::InputFields| {
+                    request::translate(
+                        binding.as_ref().and_then(|b| b.parameters.video.as_ref()),
+                        input,
+                        fields,
+                    )
+                },
+            )
+        }),
         http,
         api_key: required_api_key(url, DEFAULT_API_KEY_ENV)?,
         videos_endpoint: endpoint,
         model: url.model.clone(),
-        compatibility_model: url.compatibility_model.clone(),
         provider_config: options.provider_config,
         signing_secret_env,
     }))
@@ -91,7 +109,7 @@ impl OpenRouterVideoBackend {
         } else {
             crate::registry::translation::fields_with_mode(
                 self.translator.as_ref(),
-                self.compatibility_model.as_deref().unwrap_or(&self.model),
+                &self.model,
                 request,
                 self.provider_config.as_ref(),
                 request.provider_config(),

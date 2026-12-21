@@ -69,16 +69,22 @@ super::client::vision_client!(
 impl FaceDetector {
     /// Opens a local YuNet human face model. Missing or incompatible ONNX files fail before inference.
     pub async fn human(path: impl Into<std::path::PathBuf>) -> Result<Self, crate::RathError> {
-        FaceDetectionOptions::default()
-            .with_model_file(path)
-            .create("onnx:///yunet")
-            .await
+        let url = crate::ModelUrl::parse(crate::local_models::YUNET)?;
+        crate::registry::ProviderFactory::create(
+            &crate::registry::BuiltinProviderFactory,
+            &url,
+            FaceDetectionOptions::default().with_model_file(path),
+        )
+        .await
     }
     /// Opens a local AnimeFace model. Missing or incompatible ONNX files fail before inference.
     pub async fn anime(path: impl Into<std::path::PathBuf>) -> Result<Self, crate::RathError> {
-        FaceDetectionOptions::default()
-            .with_model_file(path)
-            .create("onnx:///animeface")
-            .await
+        let url = crate::ModelUrl::parse(crate::local_models::ANIME_FACE)?;
+        crate::registry::ProviderFactory::create(
+            &crate::registry::BuiltinProviderFactory,
+            &url,
+            FaceDetectionOptions::default().with_model_file(path),
+        )
+        .await
     }
 }

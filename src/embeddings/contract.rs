@@ -98,33 +98,6 @@ pub(crate) fn controls(
     Ok(())
 }
 
-/// Prepares explicit Qwen retrieval queries; arbitrary model aliases receive no inferred prefix.
-pub(crate) fn ollama_input(model: &str, request: &EmbedRequest) -> Result<Vec<String>, RathError> {
-    validate(request)?;
-    let qwen = model.split(':').next() == Some("qwen3-embedding");
-    match &request.task_type {
-        None => Ok(request.input.clone()),
-        Some(EmbedTaskType::RetrievalDocument) if qwen && request.title.is_none() => {
-            Ok(request.input.clone())
-        }
-        Some(EmbedTaskType::RetrievalQuery) if qwen => {
-            let instruction = request
-                .instructions
-                .as_ref()
-                .ok_or_else(|| invalid("Qwen retrieval queries require explicit instructions"))?;
-            Ok(request
-                .input
-                .iter()
-                .map(|text| format!("Instruct: {instruction}\nQuery: {text}"))
-                .collect())
-        }
-        _ => Err(RathError::unsupported(
-            Provider::Ollama,
-            "embedding task/title for this model",
-        )),
-    }
-}
-
 /// Validates vectors before returning an all-or-nothing batch, retaining native evidence.
 pub(crate) fn response(
     provider: Provider,

@@ -3,7 +3,6 @@ use rath::audio::{
     tts::{TtsOptions, TtsRequest},
     voice::Voice,
 };
-use rath::registry::ProviderRegistry;
 use serde_json::{Value, json};
 
 /// Built-in registry construction preserves the legacy payload, endpoint and explicit credential.
@@ -19,7 +18,7 @@ async fn builtin_speech_wire_matches_legacy() {
             value
         };
         let client = if registered {
-            ProviderRegistry::with_builtins()
+            crate::catalog_fixture::registry()
                 .tts(&raw, options)
                 .await
                 .unwrap()
@@ -55,7 +54,7 @@ async fn builtin_speech_errors_match_legacy() {
         );
         let raw = format!("openai:///tts-1?api_key_env=PATH&base_url={base}");
         let client = if registered {
-            ProviderRegistry::with_builtins()
+            crate::catalog_fixture::registry()
                 .tts(&raw, TtsOptions::default())
                 .await
                 .unwrap()

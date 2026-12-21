@@ -17,7 +17,7 @@ use serde_json::{Value, json as value};
 const CALLBACK: &str = "https://hooks.example/completion?work=a%2Fb&attempt=1";
 
 fn model_url(model: &str, base: &str) -> ModelUrl {
-    let mut url = ModelUrl::parse(model).unwrap();
+    let mut url = crate::catalog::fixture_url(model).unwrap();
     url.api_key = Some("fixture-key".into());
     url.base_url = Some(base.into());
     url

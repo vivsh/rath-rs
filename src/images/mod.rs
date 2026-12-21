@@ -4,4 +4,4 @@ mod client;
 pub(crate) mod translator;
 pub use api::*;
 pub use client::{ImageBackend, ImageClient};
-pub use translator::ImageTranslator;
+pub use translator::{ImageLimits, ImageTranslator};

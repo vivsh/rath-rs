@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 /// Constructs the real built-in adapter against a one-request loopback server.
 fn client(base: &str, model: &str, options: TtsOptions) -> TtsClient {
-    let mut url = ModelUrl::parse(&format!("gemini:///{model}")).unwrap();
+    let mut url = crate::catalog::fixture_url(&format!("gemini:///{model}")).unwrap();
     url.api_key = Some("gemini-audio-test-key".into());
     url.base_url = Some(base.into());
     crate::providers::create_tts_client(&url, options).unwrap()
@@ -238,7 +238,7 @@ async fn validates_supported_controls_without_network() {
         );
     }
     assert_eq!(requests.try_iter().count(), 0);
-    let mut url = ModelUrl::parse("gemini:///gemini-2.5-flash").unwrap();
+    let mut url = crate::catalog::fixture_url("gemini:///gemini-2.5-flash").unwrap();
     url.api_key = Some("synthetic".into());
     assert_eq!(
         new_tts_client(&url, TtsOptions::default())

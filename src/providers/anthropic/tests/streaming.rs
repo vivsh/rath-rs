@@ -17,7 +17,7 @@ fn client(base_url: String, options: LlmOptions) -> AnthropicClient {
         base_url,
         model: "m".into(),
         options,
-        url: ModelUrl::parse("anthropic:///m").unwrap(),
+        url: crate::catalog::fixture_url("anthropic:///m").unwrap(),
     }
 }
 

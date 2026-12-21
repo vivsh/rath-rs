@@ -4,6 +4,31 @@ use crate::images::ImageData;
 use crate::video::VideoData;
 use serde_json::json;
 
+const KLING_T2V: &str = "fal-video/kling-t2v";
+const KLING_I2V: &str = "fal-video/kling-i2v";
+const KLING_MOTION: &str = "fal-video/kling-motion";
+const LIP_SYNC: &str = "fal-video/lip-sync";
+const WAN_T2V: &str = "fal-video/wan-t2v";
+
+const WAN_I2V: &str = "fal-video/wan-i2v";
+const VEO_START: &str = "fal-video/veo-start";
+const H3: &str = "fal-video/h3";
+const LTX: &str = "fal-video/ltx";
+const SEED_FRAMES: &str = "fal-video/seed-frames";
+
+fn fixture_translate(
+    model: &str,
+    request: &VideoRequest,
+    fields: &mut crate::registry::InputFields,
+) -> Result<(), RathError> {
+    let catalogue = crate::catalog::ModelCatalog::builtin();
+    let profile = catalogue.definitions().get(model).and_then(|d| match d {
+        crate::catalog::TranslatorDefinition::Preset(binding) => binding.parameters.video.as_ref(),
+        _ => None,
+    });
+    translate(profile, request, fields)
+}
+
 /// Exercises the same bound mapping, native bypass and envelope as the queue client.
 fn payload(
     model: &str,
@@ -14,13 +39,19 @@ fn payload(
         return native(defaults, request, payload, false);
     }
     let mut fields = crate::registry::translation::fields(
-        &translate,
+        &fixture_translate,
         model,
         request,
         defaults.as_ref(),
         request.provider_config(),
     )?;
-    bind_lip_sync(request.input(), &mut fields);
+    let url = crate::catalog::fixture_url("fal:///fal-ai/sync-lipsync/v2")?;
+    bind_lip_sync(
+        request.input(),
+        url.protocol_binding()
+            .and_then(|b| b.parameters.lip_sync.as_ref()),
+        &mut fields,
+    )?;
     Ok(fields)
 }
 
@@ -457,8 +488,14 @@ fn wan_duration_preserves_native_choices() {
             37,
         ),
     ] {
-        let wire =
-            crate::registry::translation::fields(&wan, WAN_I2V, &req, Some(&native), None).unwrap();
+        let wire = crate::registry::translation::fields(
+            &fixture_translate,
+            WAN_I2V,
+            &req,
+            Some(&native),
+            None,
+        )
+        .unwrap();
         assert_eq!(wire["num_frames"], frames);
         for key in [
             "resolution",
@@ -477,8 +514,14 @@ fn wan_duration_preserves_native_choices() {
         json!({"adjust_fps_for_interpolation":false,"num_interpolated_frames":1}),
     ] {
         assert!(
-            crate::registry::translation::fields(&wan, WAN_I2V, &req, Some(&invalid), None)
-                .is_err()
+            crate::registry::translation::fields(
+                &fixture_translate,
+                WAN_I2V,
+                &req,
+                Some(&invalid),
+                None
+            )
+            .is_err()
         );
     }
 }

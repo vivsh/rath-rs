@@ -357,7 +357,7 @@ async fn standard_webhook_bindings_verify_raw_bytes() {
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
     use std::time::{SystemTime, UNIX_EPOCH};
-    let registry = rath::registry::ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_webhook_binding(
             "wave",
             rath::registry::WebhookBinding::WaveSpeed {
@@ -426,7 +426,7 @@ async fn additive_fal_video_translation_and_resume() {
         reply(json!({"video":{"url":"https://media.example/movie.mp4"}})),
     ]);
     let url = locator("fal", &base, "vendor/new/animate");
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_video_translator("fal:///**/generate", VideoTranslator::generate())
         .unwrap()
         .with_video_translator(
@@ -492,7 +492,7 @@ async fn translated_openrouter_video_retains_envelope() {
             json!({"id":"job","status":"completed","usage":{"cost":0.025},"urls":["https://media.example/movie.mp4"]}),
         ),
     ]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_video_translator(
             "openrouter:///**",
             |model: &str, request: &VideoRequest, fields: &mut InputFields| {
@@ -542,7 +542,7 @@ async fn translated_wavespeed_family_and_native_bypass() {
         ),
         reply(json!({"code":200,"data":{"id":"second","status":"created"}})),
     ]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_video_translator(
             "wavespeed:///vendor/family/**",
             VideoTranslator::frames("start", "end").with_aspect_ratio("ratio"),
@@ -596,7 +596,7 @@ async fn translated_wavespeed_family_and_native_bypass() {
 /// Ambiguous and conflicting registrations fail at construction, independently of order.
 #[tokio::test]
 async fn conflicting_translator_bindings_are_diagnostic() {
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_video_translator("fal:///**", VideoTranslator::generate())
         .unwrap()
         .with_video_translator_if(
@@ -615,17 +615,9 @@ async fn conflicting_translator_bindings_are_diagnostic() {
         error.message().contains("multiple video translators")
             && error.message().contains("vendor/route")
     );
-    let registry = ProviderRegistry::with_builtins()
-        .with_compatible_model("fal:///vendor/route", "fal:///vendor/base")
-        .unwrap()
+    let registry = crate::catalog_fixture::registry()
         .with_video_translator("fal:///**", VideoTranslator::generate())
         .unwrap();
-    let error = registry
-        .video("fal:///vendor/route", VideoOptions::default())
-        .await
-        .err()
-        .unwrap();
-    assert!(error.message().contains("compatibility"));
     for route in ["fal:///vendor/../route", "fal:///vendor/%2e%2e/route"] {
         assert!(
             registry
@@ -635,9 +627,9 @@ async fn conflicting_translator_bindings_are_diagnostic() {
         );
     }
     assert!(
-        ProviderRegistry::with_builtins()
+        crate::catalog_fixture::registry()
             .with_video_translator("krea:///**", VideoTranslator::generate())
-            .is_err()
+            .is_ok()
     );
 }
 
@@ -649,7 +641,7 @@ async fn translation_errors_never_submit_or_fallback() {
     }
     let (base, wires) = serve(vec![reply(json!({}))]);
     let route = locator("wavespeed", &base, "wavespeed-ai/wan-2.2/image-to-video");
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_video_translator("wavespeed:///other/**", VideoTranslator::generate())
         .unwrap();
     let builtin = registry
@@ -686,7 +678,7 @@ async fn translation_errors_never_submit_or_fallback() {
         "standard_webhook",
         "authorization",
     ] {
-        let registry = ProviderRegistry::with_builtins()
+        let registry = crate::catalog_fixture::registry()
             .with_video_translator("wavespeed:///**", VideoTranslator::animate(key))
             .unwrap();
         let client = registry
@@ -697,7 +689,7 @@ async fn translation_errors_never_submit_or_fallback() {
         assert_eq!(error.kind(), ErrorKind::Validation);
         assert!(error.message().contains(key));
     }
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_video_translator("wavespeed:///**", VideoTranslator::animate("frame"))
         .unwrap();
     let client = registry
@@ -715,7 +707,7 @@ async fn translation_errors_never_submit_or_fallback() {
             .message()
             .contains("frame")
     );
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_video_translator(
             "wavespeed:///**",
             |_: &str, _: &VideoRequest, _fields: &mut InputFields| {
@@ -749,7 +741,7 @@ async fn image_presets_follow_provider_and_capability() {
         reply(json!({"data":[{"url":output}]})),
         reply(json!({"code":200,"data":{"id":"img","status":"completed","outputs":[output]}})),
     ]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_video_translator("fal:///**", VideoTranslator::generate())
         .unwrap()
         .with_image_translator(
@@ -878,7 +870,7 @@ fn presets_cannot_discard_portable_controls() {
 /// Builds independent input mappings for the three tested audio capabilities.
 fn audio_registry() -> ProviderRegistry {
     use rath::audio::{sound::SoundRequest, stt::SttRequest, tts::TtsRequest};
-    ProviderRegistry::with_builtins()
+    crate::catalog_fixture::registry()
         .with_tts_translator(
             "fal:///**",
             |_: &str, request: &TtsRequest, fields: &mut InputFields| {
@@ -1108,7 +1100,7 @@ async fn matcher_is_resolved_once_for_the_selected_provider() {
     };
     let count = Arc::new(AtomicUsize::new(0));
     let observed = Arc::clone(&count);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_video_translator_if(
             "fal:///**",
             move |_| {
@@ -1167,3 +1159,6 @@ async fn fal_music_translation_rejects_reserved_fields_in_preflight() {
     assert!(error.message().contains("webhook"));
     assert_eq!(wires.try_iter().count(), 0);
 }
+
+#[path = "support/catalog.rs"]
+mod catalog_fixture;

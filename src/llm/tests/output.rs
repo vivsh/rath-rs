@@ -39,7 +39,7 @@ fn non_object_schemas_use_an_operation_local_envelope() {
     ] {
         let original = options(schema.clone());
         for provider in [Provider::Gemini, Provider::Ollama] {
-            let prepared = prepare(provider, "gemini-3-flash-preview", &original).unwrap();
+            let prepared = fixture_prepare(provider, "gemini-3-flash-preview", &original).unwrap();
             assert_eq!(
                 prepared.tools[1].parameters,
                 json!({
@@ -76,7 +76,7 @@ fn object_output_contract_is_unchanged() {
     let schema = json!({"type":"object","properties":{"value":{"type":"string"}},
         "required":["value"]});
     let original = options(schema.clone());
-    let prepared = prepare(Provider::Gemini, "gemini-3-flash-preview", &original).unwrap();
+    let prepared = fixture_prepare(Provider::Gemini, "gemini-3-flash-preview", &original).unwrap();
     assert_eq!(prepared.tools[1].parameters, schema);
     let payload = json!({"value":"keep this field"});
     let response = finish(&original, final_response(payload.clone())).unwrap();
@@ -111,7 +111,8 @@ fn wrapped_schema_preserves_local_references() {
         let mut schema = json!({"type":"array","items":{"$ref":format!("#/{keyword}/Item")}});
         schema[keyword] = json!({"Item":{"type":"integer","enum":[1,2]}});
         let original = options(schema.clone());
-        let prepared = prepare(Provider::Gemini, "gemini-3-flash-preview", &original).unwrap();
+        let prepared =
+            fixture_prepare(Provider::Gemini, "gemini-3-flash-preview", &original).unwrap();
         let normalized =
             super::super::schema::sanitize_strict(prepared.tools[1].parameters.clone()).unwrap();
         assert_eq!(
@@ -129,7 +130,7 @@ fn wrapped_root_reference_retains_its_contract() {
         "Answer":{"type":"object","properties":{"value":{"type":"string"}}}
     }});
     let original = options(schema.clone());
-    let prepared = prepare(Provider::Gemini, "gemini-3-flash-preview", &original).unwrap();
+    let prepared = fixture_prepare(Provider::Gemini, "gemini-3-flash-preview", &original).unwrap();
     let normalized =
         super::super::schema::sanitize_strict(prepared.tools[1].parameters.clone()).unwrap();
     assert_eq!(normalized["properties"]["value"], schema["$defs"]["Answer"]);
@@ -164,7 +165,7 @@ fn non_final_responses_are_unchanged() {
 fn native_structured_output_remains_unchanged() {
     let original = options(json!({"type":"string"}));
     for provider in [Provider::Gemini, Provider::OpenAi] {
-        let prepared = prepare(provider, "gemini-3.1-flash", &original).unwrap();
+        let prepared = fixture_prepare(provider, "gemini-3.1-flash", &original).unwrap();
         assert_eq!(prepared.tools.len(), 1);
         assert_eq!(prepared.output_schema(), original.output_schema());
     }
@@ -180,12 +181,12 @@ fn transformations_are_operation_local() {
             "Lookup".into(),
             json!({"type":"object"}),
         )]);
-    let prepared = prepare(Provider::Ollama, "model", &options).unwrap();
+    let prepared = fixture_prepare(Provider::Ollama, "model", &options).unwrap();
     assert_eq!(options.tools.len(), 1);
     assert!(options.output_schema().is_some());
     assert_eq!(prepared.tools.len(), 2);
     assert_eq!(prepared.tools[1].name, FINAL_TOOL);
-    let disabled = prepare(
+    let disabled = fixture_prepare(
         Provider::Ollama,
         "model",
         &options.clone().with_tool_choice(ToolChoice::Disabled),
@@ -200,7 +201,7 @@ fn transformations_are_operation_local() {
         json!({}),
     )]);
     assert_eq!(
-        prepare(Provider::Ollama, "model", &conflict)
+        fixture_prepare(Provider::Ollama, "model", &conflict)
             .unwrap_err()
             .kind(),
         ErrorKind::Validation
@@ -228,4 +229,16 @@ fn mixed_calls_retain_private_evidence() {
         String::from_utf8_lossy(error.response_body().unwrap().bytes()).contains("SECRET-PAYLOAD")
     );
     assert!(!format!("{error:?} {error}").contains("SECRET-PAYLOAD"));
+}
+
+fn fixture_prepare(
+    provider: Provider,
+    model: &str,
+    options: &LlmOptions,
+) -> Result<LlmOptions, RathError> {
+    let mut options = options.clone();
+    if provider == Provider::Gemini {
+        options.translator = crate::catalog::fixture_llm_policy(model);
+    }
+    prepare(provider, model, &options)
 }

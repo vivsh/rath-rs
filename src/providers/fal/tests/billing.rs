@@ -88,7 +88,7 @@ async fn rejects_broad_filters_before_dispatch() {
 #[tokio::test]
 async fn queries_body_generation_id_behind_gateway() {
     use crate::{
-        GenerationMetadata, ModelUrl,
+        GenerationMetadata,
         images::{ImageOptions, ImageRequest},
     };
     let image = json!({"images":[{"url":"https://example.org/image.png"}]});
@@ -102,7 +102,7 @@ async fn queries_body_generation_id_behind_gateway() {
         )),
         (200, headers, image.to_string()),
     ]);
-    let mut url = ModelUrl::parse("fal:///fal-ai/flux/schnell").unwrap();
+    let mut url = crate::catalog::fixture_url("fal:///fal-ai/flux/schnell").unwrap();
     url.base_url = Some(base.clone());
     url.api_key = Some("generation-key".into());
     let client = crate::providers::create_image_client(&url, ImageOptions::default()).unwrap();

@@ -6,7 +6,7 @@ fn client(options: LlmOptions) -> GeminiClient {
         client: Gemini::with_model("test", GeminiModel::Custom("models/selected-model".into()))
             .unwrap(),
         options,
-        url: ModelUrl::parse("gemini:///selected-model").unwrap(),
+        url: crate::catalog::fixture_url("gemini:///selected-model").unwrap(),
     }
 }
 

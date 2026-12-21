@@ -7,7 +7,7 @@ const FINAL_TOOL: &str = "__rath_final_output";
 /// Derives adapter workarounds without changing the client's immutable options.
 pub(crate) fn prepare(
     provider: Provider,
-    model: &str,
+    _model: &str,
     options: &LlmOptions,
 ) -> Result<LlmOptions, RathError> {
     if options.tools.iter().any(|tool| tool.name == FINAL_TOOL) {
@@ -16,8 +16,16 @@ pub(crate) fn prepare(
             "tool name __rath_final_output is reserved",
         ));
     }
-    let legacy = provider == Provider::Ollama
-        || (provider == Provider::Gemini && crate::core::url::gemini_needs_exit_tool(model));
+    use super::StructuredOutputStrategy;
+    let legacy = match options
+        .translator()
+        .map(|policy| policy.structured_output())
+        .unwrap_or_default()
+    {
+        StructuredOutputStrategy::ProviderDefault => provider == Provider::Ollama,
+        StructuredOutputStrategy::Native => false,
+        StructuredOutputStrategy::FinalToolWhenToolsEnabled => true,
+    };
     let mut prepared = options.clone();
     if !legacy || options.tools.is_empty() || options.tool_choice == ToolChoice::Disabled {
         return Ok(prepared);

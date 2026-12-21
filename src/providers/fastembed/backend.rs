@@ -1,7 +1,6 @@
 use super::loading;
 use crate::embeddings::{
-    EmbedRequest, EmbedResponse, EmbedTaskType, EmbeddingBackend, EmbeddingClient,
-    EmbeddingOptions, contract,
+    EmbedRequest, EmbedResponse, EmbeddingBackend, EmbeddingClient, EmbeddingOptions, contract,
 };
 use crate::{ErrorKind, ModelUrl, Provider, RathError};
 use fastembed::{EmbeddingModel, TextEmbedding};
@@ -12,6 +11,7 @@ struct FastEmbedBackend {
     session: Arc<Mutex<TextEmbedding>>,
     model: EmbeddingModel,
     batch_size: usize,
+    translator: Option<Arc<crate::embeddings::EmbeddingTranslator>>,
 }
 
 /// Prepares all runtime resources on a blocking worker before returning a client.
@@ -41,6 +41,7 @@ pub(super) async fn create(
             session: Arc::new(Mutex::new(session)),
             model,
             batch_size: setup.batch_size(),
+            translator: options.translator,
         }))
     })
     .await
@@ -50,7 +51,7 @@ pub(super) async fn create(
 impl EmbeddingBackend for FastEmbedBackend {
     async fn embed(&self, request: &EmbedRequest) -> Result<EmbedResponse, RathError> {
         runtime()?;
-        let input = prepare(&self.model, request)?;
+        let input = prepare(&self.model, request, self.translator.as_deref())?;
         let truncate = request.truncate.unwrap_or(false);
         let batch_size = self.batch_size;
         let dimensions = TextEmbedding::get_model_info(&self.model)
@@ -86,7 +87,11 @@ impl EmbeddingBackend for FastEmbedBackend {
 }
 
 /// Uses upstream model metadata and only the explicitly supported BGE retrieval convention.
-fn prepare(model: &EmbeddingModel, request: &EmbedRequest) -> Result<Vec<String>, RathError> {
+fn prepare(
+    model: &EmbeddingModel,
+    request: &EmbedRequest,
+    translator: Option<&crate::embeddings::EmbeddingTranslator>,
+) -> Result<Vec<String>, RathError> {
     contract::validate(request)?;
     contract::config(None, request.provider_config.as_ref(), &[])?;
     let info =
@@ -101,27 +106,9 @@ fn prepare(model: &EmbeddingModel, request: &EmbedRequest) -> Result<Vec<String>
             "titles or non-native embedding dimensions",
         ));
     }
-    match &request.task_type {
-        None => Ok(request.input.clone()),
-        Some(EmbedTaskType::RetrievalDocument) if *model == EmbeddingModel::BGESmallENV15 => {
-            Ok(request.input.clone())
-        }
-        Some(EmbedTaskType::RetrievalQuery) if *model == EmbeddingModel::BGESmallENV15 => {
-            let instruction = request
-                .instructions
-                .as_deref()
-                .unwrap_or("Represent this sentence for searching relevant passages:");
-            Ok(request
-                .input
-                .iter()
-                .map(|text| format!("{instruction} {text}"))
-                .collect())
-        }
-        _ => Err(RathError::unsupported(
-            Provider::FastEmbed,
-            "requested retrieval task for this model",
-        )),
-    }
+    translator
+        .unwrap_or(&crate::embeddings::EmbeddingTranslator::default())
+        .input(Provider::FastEmbed, request, false)
 }
 
 /// Measures the actual tokenizer including special tokens before inference can truncate anything.

@@ -6,21 +6,7 @@ use serde_json::{Map, Value};
 mod settings;
 use crate::video::VideoReference;
 
-pub(super) const KLING_T2V: &str = "fal-ai/kling-video/v3/pro/text-to-video";
-pub(super) const KLING_I2V: &str = "fal-ai/kling-video/v3/pro/image-to-video";
-pub(super) const KLING_MOTION: &str = "fal-ai/kling-video/v3/pro/motion-control";
-pub(super) const LIP_SYNC: &str = "fal-ai/sync-lipsync/v2";
-pub(super) const WAN_T2V: &str = "fal-ai/wan/v2.2-a14b/text-to-video";
-
-pub(super) const WAN_I2V: &str = "fal-ai/wan/v2.2-5b/image-to-video";
-const VEO_START: &str = "fal-ai/veo3.1/fast/image-to-video";
-const VEO_FRAMES: &str = "fal-ai/veo3.1/fast/first-last-frame-to-video";
-const H3: &str = "minimax/h3-max-turbo/image-to-video";
-const LTX: &str = "lightricks/ltx-2.5/image-to-video/fast";
-const SEED_FRAMES: &str = "bytedance/seedance-2.5/us/image-to-video";
-const SEED_REFS: &str = "bytedance/seedance-2.5/us/reference-to-video";
-const MOTION_26: &str = "fal-ai/kling-video/v2.6/standard/motion-control";
-const MOTION_STD: &str = "fal-ai/kling-video/v3/standard/motion-control";
+use crate::catalog::NativeVideoMapping;
 
 fn media_error(error: RathError) -> RathError {
     error.with_context(Provider::Fal, "video input")
@@ -28,34 +14,6 @@ fn media_error(error: RathError) -> RathError {
 
 fn unsupported(detail: &str) -> RathError {
     RathError::unsupported(Provider::Fal, detail)
-}
-
-/// A compatibility declaration can reuse any supported typed video contract.
-pub(super) fn validate_reference_model(model: &str) -> Result<(), RathError> {
-    if matches!(
-        model,
-        KLING_T2V
-            | KLING_I2V
-            | KLING_MOTION
-            | LIP_SYNC
-            | WAN_T2V
-            | WAN_I2V
-            | VEO_START
-            | VEO_FRAMES
-            | H3
-            | LTX
-            | SEED_FRAMES
-            | SEED_REFS
-            | MOTION_26
-            | MOTION_STD
-    ) {
-        Ok(())
-    } else {
-        Err(RathError::unsupported(
-            Provider::Fal,
-            "video reference model",
-        ))
-    }
 }
 
 pub(super) fn invalid(message: &str) -> RathError {
@@ -68,30 +26,6 @@ pub(super) fn validate_config(config: &Option<Value>) -> Result<(), RathError> {
         return Err(invalid("provider_config must be an object"));
     }
     Ok(())
-}
-
-/// Encodes Wan image-to-video inputs. The typed frame replaces every previous media alias.
-pub(super) fn wan(
-    _: &str,
-    request: &VideoRequest,
-    fields: &mut crate::registry::InputFields,
-) -> Result<(), RathError> {
-    validate_operation(WAN_I2V, request, fields.native())?;
-    settings::wan(request.settings(), fields)?;
-    for key in TYPED_MEDIA {
-        fields.take_native(key);
-    }
-    let VideoInput::ImageToVideo { start_image, .. } = request.input() else {
-        return Err(unsupported("Wan requires an opening frame"));
-    };
-    if fields.validation_only() {
-        return video_media::validate_image(start_image).map_err(media_error);
-    }
-    fields.insert("prompt", Value::String(request.prompt().to_owned()))?;
-    fields.insert(
-        "image_url",
-        Value::String(video_media::image(start_image).map_err(media_error)?),
-    )
 }
 
 const TYPED_MEDIA: [&str; 5] = [
@@ -126,70 +60,68 @@ pub(super) fn native(
 
 /// Validates the selected fal contract before writing any typed media.
 pub(super) fn translate(
-    model: &str,
+    profile: Option<&NativeVideoMapping>,
     request: &VideoRequest,
     fields: &mut crate::registry::InputFields,
 ) -> Result<(), RathError> {
-    validate_operation(model, request, fields.native())?;
+    let profile =
+        profile.ok_or_else(|| unsupported("typed video operation requires a declared mapping"))?;
+    validate_operation(profile, request, fields.native())?;
     let mut payload = fields.take_inputs();
-    settings::apply(model, request.settings(), &mut payload)?;
+    settings::apply(&profile.output, request.settings(), &mut payload)?;
     for key in TYPED_MEDIA {
         payload.remove(key);
     }
-    if model == VEO_FRAMES {
-        payload.remove("first_frame_url");
-        payload.remove("last_frame_url");
+    if let Some(frame_fields) = &profile.frame_fields {
+        payload.remove(&frame_fields.start);
+        payload.remove(&frame_fields.end);
+    }
+    if let Some(motion) = &profile.motion_fields {
+        payload.remove(&motion.image);
+        payload.remove(&motion.video);
     }
     if !fields.validation_only() {
         if !request.prompt.trim().is_empty() {
             payload.insert("prompt".into(), Value::String(request.prompt.clone()));
         }
-        apply_media(model, &mut payload, request).map_err(media_error)?;
+        apply_media(profile, &mut payload, request).map_err(media_error)?;
+    } else if profile.output.frame_count.is_some()
+        && let VideoInput::ImageToVideo { start_image, .. } = request.input()
+    {
+        video_media::validate_image(start_image).map_err(media_error)?;
     }
     fields.extend(payload)
 }
 
 /// The lip-sync algorithm selector is a fal-owned model field, reserved for all other mappings.
-pub(super) fn bind_lip_sync(input: &VideoInput, payload: &mut Map<String, Value>) {
+pub(super) fn bind_lip_sync(
+    input: &VideoInput,
+    selectors: Option<&crate::catalog::LipSyncSelectors>,
+    payload: &mut Map<String, Value>,
+) -> Result<(), RathError> {
     if let VideoInput::LipSync { model, .. } = input {
+        let selectors = selectors
+            .ok_or_else(|| invalid("lip-sync profile requires catalogue model selectors"))?;
         let name = match model {
-            LipSyncModel::Standard => "lipsync-2",
-            LipSyncModel::Pro => "lipsync-2-pro",
+            LipSyncModel::Standard => &selectors.standard,
+            LipSyncModel::Pro => &selectors.pro,
         };
-        payload.insert("model".into(), Value::String(name.into()));
+        if name.trim().is_empty() {
+            return Err(invalid("lip-sync model selector must not be empty"));
+        }
+        payload.insert("model".into(), Value::String(name.clone()));
     }
+    Ok(())
 }
 
 /// Rejects unsupported operations and semantic conflicts before any network request.
 fn validate_operation(
-    model: &str,
+    profile: &NativeVideoMapping,
     request: &VideoRequest,
     payload: &Map<String, Value>,
 ) -> Result<(), RathError> {
+    profile.roles.check(request).map_err(media_error)?;
     let references = request.standalone_references().map_err(media_error)?;
-    let compatible = match &request.input {
-        VideoInput::SpeechToVideo { .. }
-        | VideoInput::VideoToVideo { .. }
-        | VideoInput::ExtendVideo { .. }
-        | VideoInput::DialogueToVideo { .. } => false,
-        VideoInput::TextToVideo if !references.is_empty() => model == SEED_REFS,
-        VideoInput::TextToVideo => matches!(model, KLING_T2V | WAN_T2V | H3),
-        VideoInput::ImageToVideo { end_image, .. } => match model {
-            WAN_I2V | VEO_START => end_image.is_none(),
-            VEO_FRAMES => end_image.is_some(),
-            KLING_I2V | H3 | SEED_FRAMES | LTX => true,
-            _ => false,
-        },
-        VideoInput::ReferenceToVideo { .. } => model == SEED_REFS,
-        VideoInput::MotionTransfer { .. } => matches!(model, KLING_MOTION | MOTION_26 | MOTION_STD),
-        VideoInput::LipSync { .. } => model == LIP_SYNC,
-        VideoInput::Native { .. } => true,
-    };
-    if !compatible {
-        return Err(RathError::new(ErrorKind::UnsupportedCapability,
-            "typed video operation is unsupported for this endpoint; use Native for explicit native input")
-            .with_context(Provider::Fal, "video input"));
-    }
     if matches!(
         request.input,
         VideoInput::TextToVideo
@@ -206,43 +138,44 @@ fn validate_operation(
     if matches!(request.input, VideoInput::LipSync { .. }) && !request.prompt.is_empty() {
         return Err(invalid("lip sync requires an empty top-level prompt"));
     }
-    if matches!(request.input, VideoInput::MotionTransfer { .. })
-        && !matches!(
-            payload.get("character_orientation").and_then(Value::as_str),
-            Some("image" | "video")
-        )
-    {
-        return Err(invalid(
-            "motion transfer requires character_orientation: image or video",
-        ));
+    if matches!(request.input, VideoInput::MotionTransfer { .. }) {
+        let motion = profile
+            .motion_fields
+            .as_ref()
+            .ok_or_else(|| unsupported("missing motion-transfer mapping"))?;
+        for (key, allowed) in &motion.required_controls {
+            if !payload
+                .get(key)
+                .is_some_and(|value| allowed.contains(value))
+            {
+                return Err(invalid(&format!(
+                    "motion transfer requires {key} with a declared allowed value"
+                )));
+            }
+        }
     }
     if !references.is_empty() {
+        let mapping = profile
+            .reference_fields
+            .as_ref()
+            .ok_or_else(|| unsupported("missing reference mapping"))?;
         if references
             .iter()
             .any(|r| matches!(r, VideoReference::Audio(_)))
         {
             return Err(unsupported("audio references on this video route"));
         }
-        if ["image_urls", "video_urls", "audio_urls", "task"]
+        if mapping
+            .images
             .iter()
-            .any(|key| payload.contains_key(*key))
+            .chain(mapping.videos.iter())
+            .chain(mapping.task.iter().map(|(key, _)| key))
+            .any(|key| payload.contains_key(key))
+            || payload.contains_key("audio_urls")
         {
             return Err(invalid(
                 "typed references conflict with native reference or task fields",
             ));
-        }
-        let images = references
-            .iter()
-            .filter(|r| matches!(r, VideoReference::Image(_)))
-            .count();
-        let videos = references.len() - images;
-        if images > 0 && videos > 0 {
-            return Err(unsupported(
-                "mixed reference order on a route with separate image and video lists",
-            ));
-        }
-        if images > 30 || videos > 10 {
-            return Err(unsupported("Seedance reference count"));
         }
     }
     Ok(())
@@ -250,7 +183,7 @@ fn validate_operation(
 
 /// Translates input roles into endpoint-specific field names without retaining media.
 fn apply_media(
-    model: &str,
+    profile: &NativeVideoMapping,
     payload: &mut Map<String, Value>,
     request: &VideoRequest,
 ) -> Result<(), RathError> {
@@ -259,11 +192,11 @@ fn apply_media(
             start_image,
             end_image,
         } => {
-            let (start_key, end_key) = match model {
-                KLING_I2V => ("start_image_url", "end_image_url"),
-                VEO_FRAMES => ("first_frame_url", "last_frame_url"),
-                _ => ("image_url", "end_image_url"),
-            };
+            let mapping = profile
+                .frame_fields
+                .as_ref()
+                .ok_or_else(|| unsupported("missing native frame field mapping"))?;
+            let (start_key, end_key) = (mapping.start.as_str(), mapping.end.as_str());
             crate::video::translator::write_frames(
                 payload,
                 (Some(start_key), Some(end_key)),
@@ -275,35 +208,47 @@ fn apply_media(
         VideoInput::TextToVideo | VideoInput::ReferenceToVideo { .. }
             if !request.references().is_empty() =>
         {
+            let mapping = profile
+                .reference_fields
+                .as_ref()
+                .ok_or_else(|| unsupported("missing reference mapping"))?;
             let references = request.references();
             let mut urls = Vec::with_capacity(references.len());
+            let videos = matches!(references.first(), Some(VideoReference::Video(_)));
             for reference in references {
                 urls.push(match reference {
-                    VideoReference::Image(image) => video_media::image(image)?,
-                    VideoReference::Video(video) => video_media::video(video, false)?,
-                    VideoReference::Audio(_) => {
-                        return Err(unsupported("audio references on this video route"));
-                    }
+                    VideoReference::Image(image) if !videos => video_media::image(image)?,
+                    VideoReference::Video(video) if videos => video_media::video(video, false)?,
+                    _ => return Err(unsupported("mixed or audio references on this video route")),
                 });
             }
-            let key = if matches!(references.first(), Some(VideoReference::Video(_))) {
-                "video_urls"
+            let field = if videos {
+                &mapping.videos
             } else {
-                "image_urls"
+                &mapping.images
             };
-            payload.insert(key.into(), Value::from(urls));
-            payload.insert("task".into(), Value::from("reference"));
+            let field = field
+                .as_ref()
+                .ok_or_else(|| unsupported("missing reference field mapping"))?;
+            payload.insert(field.clone(), Value::from(urls));
+            if let Some((key, value)) = &mapping.task {
+                payload.insert(key.clone(), value.clone());
+            }
         }
         VideoInput::MotionTransfer {
             character_image,
             driving_video,
         } => {
+            let mapping = profile
+                .motion_fields
+                .as_ref()
+                .ok_or_else(|| unsupported("missing motion-transfer mapping"))?;
             payload.insert(
-                "image_url".into(),
+                mapping.image.clone(),
                 Value::String(video_media::image(character_image)?),
             );
             payload.insert(
-                "video_url".into(),
+                mapping.video.clone(),
                 Value::String(video_media::video(driving_video, false)?),
             );
         }

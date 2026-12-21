@@ -49,7 +49,7 @@ fn rejects_duplicate_exact_nested_and_crossing_patterns() {
         for (first, second) in [(a, b), (b, a)] {
             let first = format!("wavespeed:///{first}");
             let second = format!("wavespeed:///{second}");
-            let err = ProviderRegistry::with_builtins()
+            let err = crate::catalog_fixture::registry()
                 .with_video_translator(&first, VideoTranslator::generate())
                 .unwrap()
                 .with_video_translator(&second, VideoTranslator::generate())
@@ -74,7 +74,7 @@ fn accepts_independent_rules_in_both_orders() {
         ("fal:///a/**/a", "fal:///a"),
     ] {
         for (first, second) in [(a, b), (b, a)] {
-            ProviderRegistry::with_builtins()
+            crate::catalog_fixture::registry()
                 .with_video_translator(first, VideoTranslator::generate())
                 .unwrap()
                 .with_video_translator(second, VideoTranslator::generate())
@@ -315,7 +315,7 @@ async fn decorator_forwards_checked_fields_and_native_bypass() {
         reply(http::ack("fal-ai/wan")),
     ]);
     let target = url(&base, "fal-ai/wan/v2.2-5b/image-to-video");
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_video_factory(Provider::Fal, Decorator)
         .unwrap()
         .with_video_translator(
@@ -368,7 +368,7 @@ impl ProviderFactory<VideoOptions> for Reject {
 /// Replacement errors are final, and a factory cannot silently discard a mapped input.
 #[tokio::test]
 async fn factory_authority_and_registration_validation() {
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_video_factory(Provider::Fal, Reject)
         .unwrap();
     let err = registry
@@ -406,7 +406,7 @@ async fn borrowed_image_planner_checks_counts_without_fake_references() {
     let (base, wires) = serve(vec![reply(
         json!({"images":[{"url":"https://assets.example/result.png"}]}),
     )]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_image_translator(
             "fal:///studio/edit",
             |model: &str, plan: &ImagePlan<'_>, fields: &mut InputFields| match plan {
@@ -487,7 +487,7 @@ async fn canonical_provider_iteration_and_explicit_override_are_complete() {
 async fn wan_never_retries_a_failed_application_translation() {
     let (base, wires) = serve(vec![reply(http::ack("fal-ai/wan"))]);
     let target = url(&base, "fal-ai/wan/v2.2-5b/image-to-video");
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_video_translator(
             "fal:///fal-ai/wan/**",
             |_: &str, _: &VideoRequest, _: &mut InputFields| {
@@ -520,12 +520,12 @@ async fn wan_never_retries_a_failed_application_translation() {
 /// Forwarding a translator into an unsupported built-in protocol cannot silently bypass it.
 #[tokio::test]
 async fn builtin_delegation_rejects_a_mapping_without_a_supported_transport() {
-    let result = ProviderRegistry::with_builtins()
-        .with_video_factory(Provider::Krea, Decorator)
+    let result = crate::catalog_fixture::registry()
+        .with_video_factory(Provider::Ollama, Decorator)
         .unwrap()
-        .with_video_translator("krea:///video/**", VideoTranslator::animate("opening"))
+        .with_video_translator("ollama:///video/**", VideoTranslator::animate("opening"))
         .unwrap()
-        .video("krea:///video/minimax/hailuo-02", VideoOptions::default())
+        .video("ollama:///video/model", VideoOptions::default())
         .await;
     assert_eq!(
         result.err().unwrap().kind(),
@@ -570,18 +570,26 @@ async fn only_matching_patterns_restrict_external_paths() {
     assert_eq!(factory.0.load(Ordering::Relaxed), 1);
 }
 
-/// Built-in Krea and Replicate routes work independently of application translator support.
+/// Built-in Krea and Replicate routes and new registered paths share their queue transports.
 #[tokio::test]
 async fn exact_routes_distinguish_translation_from_provider_support() {
-    for (scheme, image, video) in [
-        ("krea", "image/krea/krea-3", "video/minimax/hailuo-02"),
+    for (scheme, image, video, new_image, new_video) in [
+        (
+            "krea",
+            "image/krea/krea-3",
+            "video/minimax/hailuo-02",
+            "image/studio/new",
+            "video/studio/new",
+        ),
         (
             "replicate",
             "black-forest-labs/flux-schnell",
             "minimax/video-01",
+            "studio/new-image",
+            "studio/new-video",
         ),
     ] {
-        let registry = ProviderRegistry::with_builtins();
+        let registry = crate::catalog_fixture::registry();
         let locator = |model: &str| format!("{scheme}:///{model}?api_key_env=CARGO_PKG_VERSION");
         registry
             .image(&locator(image), ImageOptions::default())
@@ -592,87 +600,66 @@ async fn exact_routes_distinguish_translation_from_provider_support() {
             .await
             .unwrap();
         let pattern = format!("{scheme}:///**");
-        let video_error = registry
+        let registry = registry
             .with_video_translator(&pattern, VideoTranslator::generate())
-            .err()
-            .unwrap();
-        let image_error = ProviderRegistry::with_builtins()
+            .unwrap()
             .with_image_translator(&pattern, ImageTranslator::generate())
-            .err()
             .unwrap();
-        for (error, method) in [
-            (video_error, "with_video_factory"),
-            (image_error, "with_image_factory"),
-        ] {
-            assert_eq!(error.kind(), ErrorKind::UnsupportedCapability);
-            assert!(error.message().contains(method));
-            assert!(error.message().contains("ACCEPTS_TRANSLATORS"));
-        }
+        registry
+            .image(&locator(new_image), ImageOptions::default())
+            .await
+            .unwrap();
+        registry
+            .video(&locator(new_video), VideoOptions::default())
+            .await
+            .unwrap();
     }
 }
 
-/// A compatible model declaration cannot bypass exact queued routes and version pins.
+/// Invalid queued route syntax fails even when an application supplies a mapping.
 #[tokio::test]
-async fn queued_alias_rejection_names_the_unsupported_declaration() {
-    for (scheme, model) in [
-        ("krea", "image/krea/krea-3"),
-        ("replicate", "black-forest-labs/flux-schnell"),
-        ("wavespeed", "wavespeed-ai/z-image/turbo"),
+async fn queued_route_grammar_is_enforced() {
+    for (scheme, target) in [
+        ("krea", "vendor/other"),
+        ("replicate", "owner/model:invalid"),
     ] {
-        let target = format!("{scheme}:///vendor/other");
-        let registry = ProviderRegistry::with_builtins()
-            .with_compatible_model(&target, &format!("{scheme}:///{model}"))
+        let registry = crate::catalog_fixture::registry()
+            .with_image_translator(&format!("{scheme}:///**"), ImageTranslator::generate())
             .unwrap();
+        let url = format!("{scheme}:///{target}?api_key_env=CARGO_PKG_VERSION");
         let error = registry
-            .image(&target, ImageOptions::default())
+            .image(&url, ImageOptions::default())
             .await
             .err()
             .unwrap();
-        assert_eq!(error.kind(), ErrorKind::UnsupportedCapability);
-        assert!(
-            error.message().contains("with_compatible_model"),
-            "{error:?}"
-        );
+        assert_eq!(error.kind(), ErrorKind::Validation);
     }
 }
 
 #[tokio::test]
-async fn wavespeed_audio_and_voice_reject_different_compatibility_models() {
+async fn wavespeed_audio_and_voice_require_a_declared_contract() {
     use rath::audio::{
         music::MusicOptions, sound::SoundOptions, speech::SpeechOptions, stt::SttOptions,
         voice_clone::VoiceCloneOptions,
     };
-
-    fn declared(model: &str) -> (ProviderRegistry, String) {
-        let target = format!("wavespeed:///{model}");
-        let registry = ProviderRegistry::with_builtins()
-            .with_compatible_model(&target, "wavespeed:///vendor/incompatible")
-            .unwrap();
-        (registry, format!("{target}?api_key_env=CARGO_PKG_VERSION"))
-    }
+    let url = "wavespeed:///vendor/unknown?api_key_env=CARGO_PKG_VERSION";
+    let registry = ProviderRegistry::with_builtins();
     fn check<T>(result: Result<T, RathError>) {
-        let error = result
-            .err()
-            .expect("compatibility declaration must be rejected");
-        assert_eq!(error.kind(), ErrorKind::UnsupportedCapability);
-        assert!(
-            error.message().contains("with_compatible_model"),
-            "{error:?}"
+        assert_eq!(
+            result.err().unwrap().kind(),
+            ErrorKind::UnsupportedCapability
         );
     }
-
-    let (registry, url) = declared("minimax/speech-2.8-hd");
-    check(registry.speech(&url, SpeechOptions::default()).await);
-    let (registry, url) = declared("elevenlabs/sound-effects-v3");
-    check(registry.sound(&url, SoundOptions::default()).await);
-    let (registry, url) = declared("minimax/music-3.0");
-    check(registry.music(&url, MusicOptions::default()).await);
-    let (registry, url) = declared("elevenlabs/scribe-v3");
-    check(registry.stt(&url, SttOptions::default()).await);
-    let (registry, url) = declared("minimax/voice-clone");
+    check(registry.speech(url, SpeechOptions::default()).await);
+    check(registry.sound(url, SoundOptions::default()).await);
+    check(registry.music(url, MusicOptions::default()).await);
+    check(registry.stt(url, SttOptions::default()).await);
     check(
         registry
-            .voice_clone(&url, VoiceCloneOptions::default())
+            .voice_clone(url, VoiceCloneOptions::default())
             .await,
     );
 }
+
+#[path = "support/catalog.rs"]
+mod catalog_fixture;

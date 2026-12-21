@@ -28,7 +28,7 @@ impl ProviderFactory<HeadPoseOptions> for super::Onnx {
         url: &ModelUrl,
         options: HeadPoseOptions,
     ) -> Result<HeadPoseEstimator, RathError> {
-        if url.model() != "6drepnet" {
+        if !crate::local_models::matches(url, crate::local_models::SIXDREPNET) {
             return Err(RathError::new(
                 ErrorKind::UnsupportedCapability,
                 "unsupported ONNX head pose estimation model, expected 6drepnet",

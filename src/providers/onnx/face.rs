@@ -42,9 +42,13 @@ impl ProviderFactory<FaceDetectionOptions> for super::Onnx {
         url: &ModelUrl,
         options: FaceDetectionOptions,
     ) -> Result<FaceDetector, RathError> {
-        let kind = match url.model() {
-            "yunet" => ModelKind::Human,
-            "animeface" => ModelKind::Anime,
+        let kind = match url {
+            url if crate::local_models::matches(url, crate::local_models::YUNET) => {
+                ModelKind::Human
+            }
+            url if crate::local_models::matches(url, crate::local_models::ANIME_FACE) => {
+                ModelKind::Anime
+            }
             _ => {
                 return Err(RathError::new(
                     ErrorKind::UnsupportedCapability,

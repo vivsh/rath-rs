@@ -89,8 +89,8 @@ Options hold settings you want to reuse, such as an LLM's output budget. Request
 | [Face detection](#local-face-detection) | Local ONNX with YuNet or AnimeFace | `execute` returns face rectangles and scores |
 | [Head and body pose](#local-head-and-body-pose) | Local ONNX with 6DRepNet or YOLOX-Pose-m | `execute` returns head angles or body keypoints |
 | [Local media](#local-media) | Native Rust still images, FFmpeg and ffprobe for audio/video | `execute(request)` returns a verified file or a typed measurement |
-| [Speech synthesis](#speech-synthesis) | OpenAI, Gemini, ElevenLabs, Fal, OpenRouter, WaveSpeedAI | `submit` returns audio or a receipt |
-| [Transcription](#transcription) | OpenAI, Gemini, Fal, OpenRouter, WaveSpeedAI (registered structured-result mappings) | `submit` returns text or a receipt |
+| [Speech synthesis](#speech-synthesis) | OpenAI, Gemini, ElevenLabs, Fal, OpenRouter, WaveSpeedAI, optional local Supertonic and Kokoro | `submit` returns audio or a receipt |
+| [Transcription](#transcription) | OpenAI, Gemini, Fal, OpenRouter, WaveSpeedAI (registered structured-result mappings), optional local Whisper | `submit` returns text or a receipt |
 | [Voice design](#voice-design) and [voice cloning](#voice-cloning) | ElevenLabs, Fal | Each client's `submit` returns its typed output or a receipt |
 | [Sound effects](#sound-effects) | Fal, OpenRouter, WaveSpeedAI | `submit` returns audio or a receipt |
 | [Music](#music) | Fal, WaveSpeedAI | `submit` returns audio or a receipt |
@@ -332,7 +332,7 @@ Use `client.validate(&request)` to check a candidate model locally. Submission c
 | `MotionTransfer` and `LipSync` | Keep the character image and driving video, or source video and speech track, in distinct roles on compatible fal endpoints. |
 | `Native` | Supplies the full native input on supported fal, OpenRouter and WaveSpeed routes. Use native controls and references inside the payload. |
 
-Canvas and audio support depend on the route. For example, fal Seedance image-to-video takes its aspect ratio from the opening frame. Gemini Veo always generates audio and rejects an explicit request for silent output. An application can register another route that uses an existing contract with `ProviderRegistry::with_compatible_model`. Custom backends opt into portable controls and reference guidance by implementing `VideoBackend::validate`. [fal Seedance schema](https://fal.ai/models/bytedance/seedance-2.5/us/image-to-video/api) · [Gemini Veo parameters](https://ai.google.dev/gemini-api/docs/veo#veo-model-parameters) · [OpenRouter video catalog](https://openrouter.ai/api/v1/videos/models)
+Canvas and audio support depend on the route. For example, fal Seedance image-to-video takes its aspect ratio from the opening frame. Gemini Veo always generates audio and rejects an explicit request for silent output. An application can bind another route to the same verified contract through a model catalogue. Custom backends opt into portable controls and reference guidance by implementing `VideoBackend::validate`. [fal Seedance schema](https://fal.ai/models/bytedance/seedance-2.5/us/image-to-video/api) · [Gemini Veo parameters](https://ai.google.dev/gemini-api/docs/veo#veo-model-parameters) · [OpenRouter video catalog](https://openrouter.ai/api/v1/videos/models)
 
 `VideoRequest` fields are private. Use `new` and the consuming builders to construct a request, and `prompt()`, `input()`, `references()`, `reference_order()`, `settings()`, `webhook_url()`, and `provider_config()` to inspect it. Older saved requests deserialize with empty settings and retain the default ordered-reference behavior.
 
@@ -459,6 +459,59 @@ Other verified mappings include WAV and explicit language on direct Gemini speec
 `with_provider_config` accepts per-request native options. Native request fields still override client defaults at the top level. A portable setting conflicts with the same native field in either layer, even if both give it the same value. A saved request with the older top-level `language` or string `format` retains its original mapping, including native format names. Use request builders and read accessors such as `input()`, `voice()`, and `settings()` when migrating direct field access.
 
 The existing `audio::tts::Tts*` names and registry `tts` methods are aliases of the speech API. Saved text requests retain their original string-valued input on serialization. Conversion requests use a tagged input and require the updated reader. The constructor accepts `SpeechInput` (use `text.into()` for a string), and the accessor returns the typed input. Synthesis-only backends can use `request.text_input()?` to reject conversion explicitly.
+
+### Local speech and transcription
+
+Enable the optional `local-speech` feature. The ordinary speech and STT clients run CPU inference directly and return `Submission::Complete`. Provision the weights explicitly into an application-owned directory before creating a client. Construction verifies the files and loads the model once. No API keys, FFmpeg, Python runtime or network access are required for inference.
+
+| Model | Package | Model URL | Output or input |
+|---|---|---|---|
+| Supertonic 3 (INT8) | `Package::Supertonic3` | `sherpa:///supertonic-3` | 44.1 kHz mono WAV, 10 voices (`F1`–`F5`, `M1`–`M5`) |
+| Kokoro 82M v1.0 | `Package::Kokoro` | `sherpa:///kokoro-82m` | 24 kHz mono WAV, English and Hindi voices |
+| Whisper Large V3 Turbo (Q5_0) | `Package::WhisperTurbo` | `whisper:///whisper-large-v3-turbo` | Inline recordings to multilingual text and timestamped segments |
+
+```rust
+use rath::{ErrorKind, RathError, Submission, downloads::{self, Package}};
+use rath::audio::{
+    speech::{SpeechOptions, SpeechRequest, SpeechSettings},
+    stt::{SttOptions, SttRequest, SttSettings},
+    voice::Voice,
+};
+
+async fn local_speech(model_root: &std::path::Path) -> Result<(), RathError> {
+    let tts = SpeechOptions::default()
+        .with_model_dir(downloads::install(Package::Kokoro, model_root).await?)
+        .create(rath::local_models::KOKORO).await?;
+    let request = SpeechRequest::new("आज meeting के बाद घर चलेंगे।".into())
+        .with_voice(Voice::id("sherpa/kokoro-82m", "hf_alpha"))
+        .with_settings(SpeechSettings::default().with_language("hi"));
+    let Submission::Complete(speech) = tts.submit(&request).await? else {
+        return Err(RathError::new(ErrorKind::InvalidResponse, "expected local speech"));
+    };
+    let stt = SttOptions::default()
+        .with_model_dir(downloads::install(Package::WhisperTurbo, model_root).await?)
+        .create(rath::local_models::WHISPER_TURBO).await?;
+    let request = SttRequest::new(speech.mime_type, speech.data)
+        .with_settings(SttSettings::default().with_language("hi"));
+    let Submission::Complete(transcript) = stt.submit(&request).await? else {
+        return Err(RathError::new(ErrorKind::InvalidResponse, "expected local transcript"));
+    };
+    println!("{}", transcript.text);
+    Ok(())
+}
+```
+
+For Supertonic use the corresponding package, URL and voice scope `sherpa/supertonic-3`. Both synthesizers accept speed multipliers from 0.5 to 2.0. Kokoro uses a native English and Hindi phonemizer, with voices `af_heart` (US English), `bf_emma` (UK English), `hf_alpha` and `hf_beta` (Hindi female), `hm_omega` and `hm_psi` (Hindi male). Specify `hi` for Hindi or mixed-script Hinglish and supply Hindi words in Devanagari. A voice from the wrong language, an unsupported format or instructions, and native per-request settings fail explicitly. A request without a voice uses the default appropriate for the selected language.
+
+Whisper accepts inline WAV, MP3, FLAC, Ogg Vorbis and AAC recordings. Omit the language to use model detection. It returns the full transcription and `raw_metadata` containing the detected language and segments with `start_seconds`, `end_seconds` and `text`. The local decoder downmixes and resamples to 16 kHz, handling recordings longer than the model's individual 30-second inference window. Hosted URLs require caller-managed download. Local clients report their model and provider, with no provider-reported billing data or queued receipt.
+
+The optional client-level `with_provider_config(serde_json::json!({ "threads": 2 }))` selects a positive CPU thread count up to the available parallelism. The default uses at most four. Native inference runs on Tokio blocking workers. Build the feature with a C/C++ compiler and CMake. Sherpa's native shared libraries are acquired during the build and must be available on the executable's dynamic-library search path when deploying outside Cargo. This permits using the local speech and FastEmbed runtimes in the same binary. When running the full suite with doctests on macOS, include the build profile directory on the library search path, for example `DYLD_LIBRARY_PATH="$PWD/target/debug${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" cargo test --all-features` after building the feature.
+
+To run the real-model regressions against an application-owned directory (downloading any missing packages):
+
+```sh
+RATH_LOCAL_SPEECH_MODELS=/path/to/models cargo test --features local-speech --test local_speech -- --ignored --test-threads=1
+```
 
 ### Speech-to-speech conversion
 
@@ -664,13 +717,70 @@ Every capability returns `RathError`. Branch on `error.kind()` for a portable cl
 
 | What the model needs | API |
 | --- | --- |
-| Existing built-in route | Use `Options::create` or open it through your registry. |
-| Same provider, verified identical request and response contract | Use [`with_compatible_model`](#use-a-compatible-model-endpoint) where supported. |
+| Existing built-in route | Use `Options::create` or load `ModelCatalog::builtin()` into your registry. |
+| Same provider, verified identical request and response contract | Bind the model to the same named definition in your catalogue. |
 | Different input fields, same transport and result format | Register a [translator](#register-model-input-translators) for the URL pattern. |
 | Extra native settings | Use `with_provider_config` where supported. For a complete video payload, `VideoInput::Native` bypasses translation on supported routes. |
 | Different authentication, execution, polling or response decoding | Register a [capability factory](#register-a-provider-factory) and return a client built with `from_backend`. |
 
-Built-in Krea and Replicate image and video clients require exact supported models or version pins. They reject application translators and native video payloads. WaveSpeed supports application translators for these capabilities. All three reject a different target declared with `with_compatible_model` when opening the client, including WaveSpeed audio and voice cloning. To implement your own protocol, register an appropriate factory first and set `ACCEPTS_TRANSLATORS` only when it handles the selected mapping.
+Built-in Krea and Replicate image and video clients accept application translators with their respective transport conventions. Replicate locators may include a 64-character version hash. Native video payload support remains transport-dependent. To implement your own protocol, register an appropriate factory first and set `ACCEPTS_TRANSLATORS` only when it handles the selected mapping.
+
+### Model catalogues
+
+`ProviderRegistry::with_builtins()` enables built-in transports. Load the built-in catalogue for historical model contracts and an application catalogue for the models your application selects.
+
+```rust
+use rath::catalog::{ModelCatalog, ModelEntry};
+use rath::registry::{CanvasMapping, ProviderRegistry};
+use rath::video::{VideoOptions, VideoTranslator};
+use rath::RathError;
+
+async fn client() -> Result<rath::video::VideoClient, RathError> {
+    let catalogue = ModelCatalog::new()
+        .with_translator(
+            "animate",
+            VideoTranslator::animate("image")
+                .with_canvas(CanvasMapping::default().with_aspect_ratio("aspect_ratio")),
+        )?
+        .with_model(ModelEntry::new("wavespeed:///studio/animate").with_translator("animate"))?;
+    let providers = ProviderRegistry::with_builtins()
+        .with_catalog(&ModelCatalog::builtin())?
+        .with_catalog(&catalogue)?;
+    providers.video("wavespeed:///studio/animate", VideoOptions::default()).await
+}
+```
+
+The application can use `ModelCatalog::from_json` to load the same definitions from a versioned JSON file. `serde_json::to_string_pretty` serializes a catalogue for inspection and editing. Definition names are local to a catalogue. Metadata is available for application model selection and is independent of actual provider-reported charges. Tool and output policies are supported by `LlmTranslator`; retrieval task mappings, dimensions and truncation policies use `EmbeddingTranslator`.
+
+A later catalogue replaces an exact binding for the same capability and canonical URL, or the same family pattern and guard. Explicit registered translators have priority over exact bindings, which have priority over family rules. Ambiguous matches and unsupported selected mappings return diagnostics before dispatch. The default-enabled `builtin-catalog` feature contains the historical model catalogue. Disable it for application-owned model bindings; transports and reusable mapping definitions remain available. Standalone `Options::create` uses applicable built-in declarations when the feature is enabled.
+
+Native transports with specialized wire contracts use a `ProtocolBinding`. Its `ProtocolPreset` selects a provider and capability. The binding's parameters declare model-specific controls such as allowed image dimensions, video roles and duration, speech speed and encoding, transcription vocabulary, and voice identity and result layouts. The same profile can serve multiple models with different settings. General-purpose translators remain the simplest option for endpoints that accept field mappings. Local model locators are available from `rath::local_models` and selected independently of the catalogue; the seven pinned model packages are provisioned by `rath::downloads`. Catalogue validation rejects incompatible capabilities and unsupported native role declarations before opening a client. Image mappings declare minimum and maximum standalone reference counts independently. A masked edit carries its source separately. For flat video endpoints, `VideoReferenceFields` and `MotionTransferFields` describe the input fields and required controls. `FrameInterpolation` describes optional playback-cadence controls, while inline-image profiles declare accepted MIME types and encoded size limits. `ThinkingMapping::GeminiBudgets` and `ThinkingMapping::GeminiLevels` allow each LLM catalogue binding to map portable reasoning depths to the model’s supported values.
+
+For example, an application can declare a queued voice clone with its own identity scope, recording field and result layout:
+
+```rust
+use rath::catalog::{
+    ModelCatalog, ModelEntry, ProtocolBinding, ProtocolPreset,
+    VoiceCloneMapping, VoiceCloneResult,
+};
+
+fn voice_catalogue() -> Result<ModelCatalog, rath::RathError> {
+    let mut binding = ProtocolBinding::new(ProtocolPreset::FalVoiceClone);
+    binding.parameters.voice_clone = Some(VoiceCloneMapping::single(
+        "studio/voices",
+        "recording",
+        VoiceCloneResult::Id { field: "voice_id".into() },
+    ));
+    ModelCatalog::new()
+        .with_translator("studio-voice", binding)?
+        .with_model(
+            ModelEntry::new("fal:///studio/clone").with_translator("studio-voice"),
+        )
+}
+```
+
+Use `VoiceDesignMapping` for sample text, description bounds, language mappings and the preview layout. Use `VoiceCloneMapping` for sample representation, limits, name and noise-reduction fields, identity scope and returned ID, embedding or caller-selected ID. The selected transport determines whether preview registration or queued delivery is available. Set a compatible speech mapping's voice scope to use the resulting voice. Definitions are validated when registered, and saved receipts can be reopened with the same catalogue.
+
 
 ### Register model input translators
 
@@ -724,13 +834,14 @@ fn providers() -> Result<ProviderRegistry, RathError> {
 }
 ```
 
-Only a matching pattern applies translator path validation, which runs before any guard. Unrelated registrations leave external locators such as `studio:///org/model%2Bv2` unchanged. Two matching rules, or an application match combined with a compatibility declaration, fail at client construction. One match takes precedence over the built-in mapping. Zero matches preserve built-in behavior. The client retains only the selection and can outlive the registry. Standalone `Options::create` uses its own default registry.
+Only a matching pattern applies translator path validation, which runs before any guard. Unrelated registrations leave external locators such as `studio:///org/model%2Bv2` unchanged. Two matching rules at the same priority fail at client construction. One explicit match takes precedence over a catalogue mapping. Zero matches use the selected catalogue binding or the transport’s generic behavior. The client retains only the selection and can outlive the registry. Standalone `Options::create` uses its own default registry.
 
 | Registration (also available with the `_if` suffix) | Built-in transports |
 | --- | --- |
-| `with_image_translator`, `with_video_translator` | fal, OpenRouter, WaveSpeed |
-| `with_tts_translator`, `with_sound_translator` | fal, OpenRouter |
-| `with_stt_translator`, `with_music_translator` | fal |
+| `with_image_translator`, `with_video_translator` | fal, OpenRouter, WaveSpeed, Krea, Replicate |
+| `with_tts_translator`, `with_sound_translator` | fal, OpenRouter, WaveSpeed |
+| `with_stt_translator` | fal, WaveSpeed, OpenRouter |
+| `with_music_translator` | fal, WaveSpeed |
 
 Use `VideoTranslator::animate` for one opening frame, `motion_transfer` for a character image and driving video, and `extend` for an existing clip. The duration of an extension is the length of the appended segment. `dialogue_image` and `dialogue_video` map the positional tracks and declared playback order in `VideoInput::DialogueToVideo`. They validate the track count and order. Flat presets accept controls only when explicitly bound.
 
@@ -796,7 +907,7 @@ fn checked_video() -> Result<ProviderRegistry, RathError> {
 Implement `rath::registry::ProviderFactory<O>` for the capability's options type. The associated `Client` must match that capability. A factory can implement several pairs, and each pair is registered independently.
 
 - `ProviderRegistry::new()` starts empty. Only explicitly registered pairs are enabled.
-- `ProviderRegistry::with_builtins()` supplies Rath's defaults. An explicit factory replaces one provider and capability pair, even if Rath has no default for that pair.
+- `ProviderRegistry::with_builtins()` supplies Rath's default capability factories. An explicit factory replaces one provider and capability pair, even if Rath has no default for that pair.
 - A duplicate binding fails. A rejected request never retries through a different factory. Standalone `Options::create` continues to use Rath's defaults.
 
 | Register with | Options | Client |
@@ -850,7 +961,7 @@ Set `ACCEPTS_TRANSLATORS` only if the factory forwards or consumes the selected 
 
 ### Migrating factory registrations
 
-Rath 0.4 changes how applications register factories. Applications that only use `Options::create`, `ProviderRegistry::with_builtins()` and typed client methods can keep those calls.
+Rath 0.4 changes how applications register factories. Applications that use standalone `Options::create` and typed client methods retain those calls. For registry-based historical model contracts, also load `ModelCatalog::builtin()`.
 
 | Previous API | Replacement |
 | --- | --- |
@@ -886,25 +997,30 @@ fn isolated(
 }
 ```
 
-### Use a compatible model endpoint
+### Reuse a verified model contract
 
-Use `with_compatible_model` when a new endpoint follows a model contract that Rath already supports for the same provider. Pass bare locators for both models, then open the target through the registry's normal client method.
+A catalogue can associate the same named translator with several compatible model URLs. For example, reuse a historical profile already declared in the built-in catalogue.
 
 ```rust
 use rath::RathError;
 use rath::audio::music::{MusicClient, MusicOptions};
+use rath::catalog::{Capability, ModelCatalog, ModelEntry};
 use rath::registry::ProviderRegistry;
 
 async fn music_client() -> Result<MusicClient, RathError> {
-    // An example application endpoint using the Eleven Music v2 contract.
     let target = "fal:///example/music/v3";
-    let registry = ProviderRegistry::with_builtins()
-        .with_compatible_model(target, "fal:///elevenlabs/music/v2")?;
+    let catalogue = ModelCatalog::builtin();
+    let reference = catalogue.models(Capability::Music)
+        .find(|model| model.url() == "fal:///elevenlabs/music/v2")
+        .expect("built-in music contract");
+    let entry = ModelEntry::new(target).with_translator(&reference.translators()[0]);
+    let catalogue = catalogue.with_model(entry)?;
+    let registry = ProviderRegistry::with_builtins().with_catalog(&catalogue)?;
     registry.music(target, MusicOptions::default()).await
 }
 ```
 
-The target supplies routing, credentials, and receipt identity. Add `base_url` or `api_key_env` when opening the target. The reference supplies the adapter's model-specific request and response rules. `provider_config` supplies native payload options. Verify provider compatibility before registering a target and use the same binding when restoring queued work.
+The target URL supplies routing, credentials and receipt identity. Reusing a definition supplies the verified request and result contract. The previous `with_compatible_model` API is replaced by direct catalogue bindings. Use the same catalogue revision when restoring queued jobs.
 
 ### Supply a custom client
 
@@ -1020,7 +1136,7 @@ use rath::{
 let weights = downloads::install(Package::YuNet, &data_dir).await?;
 let detector = FaceDetectionOptions::default()
     .with_model_file(weights.join("yunet.onnx"))
-    .create("onnx:///yunet")
+    .create(rath::local_models::YUNET)
     .await?;
 
 let tools = downloads::install(Package::Ffmpeg, &data_dir).await?;
@@ -1030,7 +1146,19 @@ let media = MediaProcessorOptions::default()
     .await?;
 ```
 
-`Package::AnimeFace` installs `anime-face.onnx` for `onnx:///animeface`. `Package::SixDRepNet` and `Package::YoloxPose` install the [head and body pose models](#local-head-and-body-pose). The `downloads` feature can provision these files on its own. Enable `local-face-detection`, `local-pose`, or `local-media` to use the corresponding processor. FFmpeg packages are available for [Apple Silicon macOS](https://github.com/shaka-project/static-ffmpeg-binaries/releases/tag/n8.1.2-2) and [GNU/Linux x86-64](https://github.com/jellyfin/jellyfin-ffmpeg/releases/tag/v8.1.3-2).
+Rath exposes the model locator constants independently of `builtin-catalog`. Select a package to download verified weights and the corresponding constant to construct its client.
+
+| `downloads::Package` | `local_models` constant | Runtime feature |
+|---|---|---|
+| `YuNet` | `YUNET` | `local-face-detection` |
+| `AnimeFace` | `ANIME_FACE` | `local-face-detection` |
+| `SixDRepNet` | `SIXDREPNET` | `local-pose` |
+| `YoloxPose` | `YOLOX_POSE` | `local-pose` |
+| `Supertonic3` | `SUPERTONIC_3` | `local-speech` |
+| `Kokoro` | `KOKORO` | `local-speech` |
+| `WhisperTurbo` | `WHISPER_TURBO` | `local-speech` |
+
+The `downloads` feature can provision these files on its own. Enable the corresponding runtime feature to use them. FFmpeg packages are available for [Apple Silicon macOS](https://github.com/shaka-project/static-ffmpeg-binaries/releases/tag/n8.1.2-2) and [GNU/Linux x86-64](https://github.com/jellyfin/jellyfin-ffmpeg/releases/tag/v8.1.3-2).
 
 To run the live download regression tests:
 
@@ -1151,7 +1279,7 @@ Use [package downloads](#package-downloads) to provision FFmpeg explicitly, then
 
 ## Local vision
 
-Enable `local-face-detection`, `local-pose`, or both. For a known file, use the direct constructors below. For configurable model selection, pass the file to `with_model_file` and select a model URL. Both paths use the same ONNX loader. It validates the graph and tensor shapes. Use [package downloads](#package-downloads) to verify the exact weights by checksum. The ONNX backend never downloads weights or invokes FFmpeg. An unknown export, missing file or incompatible graph fails at construction. ONNX URLs reject query parameters and model compatibility aliases. Registry construction alone loads no models.
+Enable `local-face-detection`, `local-pose`, or both. For a known file, use the direct constructors below. For configurable model selection, pass the file to `with_model_file` and select a model URL. Both paths use the same ONNX loader. It validates the graph and tensor shapes. Use [package downloads](#package-downloads) to verify the exact weights by checksum. The ONNX backend never downloads weights or invokes FFmpeg. An unknown export, missing file or incompatible graph fails at construction. ONNX URLs reject query parameters. Registry construction alone loads no models.
 
 Use `Options::create` for built-ins or the corresponding registry method (`face_detection`, `head_pose`, `body_pose`) to include application factories. Reuse each client across requests. To mock one, implement `rath::processing::ExecuteLocal` for the borrowed request and pass the implementation to the client's `from_backend`. See the [face](tests/local_face_detection.rs) and [pose](tests/local_pose.rs) examples.
 

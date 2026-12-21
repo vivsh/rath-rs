@@ -149,7 +149,7 @@ impl ProviderFactory<ImageOptions> for Unaware {
 #[tokio::test]
 async fn incompatible_factories_reject_mappings_before_dispatch() {
     for result in [
-        ProviderRegistry::with_builtins()
+        crate::catalog_fixture::registry()
             .with_image_factory(Provider::Fal, Unaware)
             .unwrap()
             .with_image_translator("fal:///family/**", ImageTranslator::generate())
@@ -157,11 +157,11 @@ async fn incompatible_factories_reject_mappings_before_dispatch() {
             .image("fal:///family/v1", ImageOptions::default())
             .await,
         ProviderRegistry::new()
-            .with_image_factory(Provider::Krea, BuiltinProviderFactory)
+            .with_image_factory(Provider::Ollama, BuiltinProviderFactory)
             .unwrap()
-            .with_image_translator("krea:///image/**", ImageTranslator::generate())
+            .with_image_translator("ollama:///image/**", ImageTranslator::generate())
             .unwrap()
-            .image("krea:///image/krea/krea-3", ImageOptions::default())
+            .image("ollama:///image/model", ImageOptions::default())
             .await,
     ] {
         assert_eq!(
@@ -206,7 +206,7 @@ async fn explicit_image_factory_preserves_the_application_mapping() {
 #[tokio::test]
 async fn application_rejection_stops_each_audio_binding() {
     let (base, calls) = http::serve(vec![http::json(json!({}))]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_tts_translator("fal:///**", reject::<TtsRequest>)
         .unwrap()
         .with_stt_translator("fal:///**", reject::<SttRequest>)
@@ -251,3 +251,6 @@ async fn application_rejection_stops_each_audio_binding() {
     }
     assert!(calls.try_recv().is_err());
 }
+
+#[path = "support/catalog.rs"]
+mod catalog_fixture;

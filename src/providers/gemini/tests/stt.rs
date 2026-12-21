@@ -6,7 +6,7 @@ use crate::{
 
 /// Creates the actual factory adapter with a synthetic key and isolated loopback endpoint.
 fn client(base: &str) -> SttClient {
-    let mut url = ModelUrl::parse("gemini:///models/gemini-3.8-flash").unwrap();
+    let mut url = crate::catalog::fixture_url("gemini:///models/gemini-3.8-flash").unwrap();
     url.api_key = Some("gemini-audio-test-key".into());
     url.base_url = Some(base.into());
     crate::providers::create_stt_client(&url, SttOptions::default()).unwrap()

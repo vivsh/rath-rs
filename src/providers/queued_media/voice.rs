@@ -1,27 +1,32 @@
-//! MiniMax voice registration through WaveSpeed's ordinary queued media transport.
-use super::{Backend, request, response};
+//! Configurable voice registration through WaveSpeed's ordinary queued transport.
+use super::{Backend, request};
 use crate::audio::{
-    generation::AudioData,
     voice::Voice,
     voice_clone::{VoiceCloneBackend, VoiceCloneClient, VoiceCloneOptions, VoiceCloneRequest},
 };
-use crate::registry::InputFields;
-use crate::{
-    ErrorKind, JobOperation, JobReceipt, JobStatus, ModelUrl, Provider, RathError, Submission,
-};
+use crate::catalog::{VoiceCloneMapping, VoiceCloneResult, VoiceSampleEncoding};
+use crate::{JobOperation, JobReceipt, JobStatus, ModelUrl, Provider, RathError, Submission};
 use ::http::HeaderMap;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 const CLONE: &str = "voice cloning";
-const SCOPE: &str = "wavespeed/minimax";
 
 pub(in crate::providers) fn clone_voice(
     url: &ModelUrl,
     options: VoiceCloneOptions,
 ) -> Result<VoiceCloneClient, RathError> {
-    if url.model != "minimax/voice-clone" {
-        return Err(RathError::unsupported(Provider::WaveSpeed, CLONE));
+    let binding = url
+        .protocol_binding()
+        .ok_or_else(|| RathError::unsupported(Provider::WaveSpeed, CLONE))?;
+    let mapping = binding.voice_clone()?;
+    if mapping.sample_encoding != VoiceSampleEncoding::Https
+        || matches!(mapping.result, VoiceCloneResult::Embedding { .. })
+    {
+        return Err(RathError::unsupported(
+            Provider::WaveSpeed,
+            "selected voice clone transport contract",
+        ));
     }
     Ok(VoiceCloneClient::from_backend(Backend::new(
         url,
@@ -31,70 +36,27 @@ pub(in crate::providers) fn clone_voice(
     )?))
 }
 
-fn valid_voice_id(id: &str) -> bool {
-    id.len() >= 8
-        && id.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        && id.bytes().any(|byte| byte.is_ascii_digit())
-}
-
 impl Backend<()> {
-    fn clone_fields(&self, request: &VoiceCloneRequest) -> Result<(Value, String), RathError> {
-        let [sample] = request.samples.as_slice() else {
-            return Err(request::invalid(
-                "WaveSpeed MiniMax cloning requires exactly one recording",
-            ));
-        };
-        crate::audio::voice::validate_samples(&request.samples)?;
-        let AudioData::Url { url } = sample.audio() else {
-            return Err(RathError::unsupported(
-                Provider::WaveSpeed,
-                "inline voice-clone audio; use rath::wavespeed::upload",
-            ));
-        };
-        if crate::core::media::url(url)?.scheme() != "https" {
-            return Err(request::invalid(
-                "WaveSpeed cloning requires an HTTPS audio URL",
-            ));
-        }
-        let mut fields =
-            InputFields::new(self.defaults.as_ref(), request.provider_config.as_ref())?;
-        if let Some(name) = request.name.as_ref() {
-            fields.insert("custom_voice_id", json!(name))?;
-        }
-        let id = fields.get_native("custom_voice_id").and_then(Value::as_str)
-            .or(request.name.as_deref())
-            .filter(|id| valid_voice_id(id) && !id.contains(&self.key))
-            .ok_or_else(|| request::invalid("MiniMax voice ID must have at least eight ASCII letters, digits or hyphens, start with a letter and contain a digit"))?
-            .to_owned();
-        fields.insert("audio", json!(url))?;
-        // Ask for the documented preview, included in the cloning request. It gives the
-        // completion decoder a concrete result to check before returning the saved voice ID.
-        match fields.get_native("text") {
-            Some(value)
-                if !value.as_str().is_some_and(|text| {
-                    !text.trim().is_empty() && text.chars().count() <= 2000
-                }) =>
-            {
-                return Err(request::invalid(
-                    "MiniMax clone preview text must contain 1–2000 characters",
-                ));
-            }
-            Some(_) => {}
-            None => fields.insert("text", json!("This is a preview of the cloned voice."))?,
-        }
+    fn clone_mapping(&self) -> Result<&VoiceCloneMapping, RathError> {
+        self.protocol_binding
+            .as_ref()
+            .ok_or_else(|| request::invalid("missing clone mapping"))?
+            .voice_clone()
+    }
 
-        if let Some(enabled) = request.settings().noise_reduction() {
-            request.check_noise_reduction(self.defaults.as_ref(), "need_noise_reduction")?;
-            fields.insert("need_noise_reduction", json!(enabled))?;
+    fn clone_fields(
+        &self,
+        request: &VoiceCloneRequest,
+    ) -> Result<(Value, Option<String>), RathError> {
+        let mapping = self.clone_mapping()?;
+        let (mut payload, name) = mapping.fields(self.defaults.as_ref(), request)?;
+        if name.as_ref().is_some_and(|id| id.contains(&self.key)) {
+            return Err(request::invalid("clone identity contains a credential"));
         }
-        // This field selects only the provider's preview renderer. The clone route remains bound
-        // by the model URL and native overrides cannot change either role.
-        let mut payload = fields.finish()?;
-        payload.insert("model".into(), json!("speech-02-hd"));
-        Ok((Value::Object(payload), id))
+        if let Some(renderer) = mapping.preview.as_ref().and_then(|p| p.renderer.as_deref()) {
+            payload.insert("model".into(), json!(renderer));
+        }
+        Ok((Value::Object(payload), name))
     }
 }
 
@@ -104,6 +66,7 @@ impl VoiceCloneBackend for Backend<()> {
             .map(drop)
             .map_err(|error| self.error(CLONE, error))
     }
+
     fn supports_webhook_url(&self) -> bool {
         true
     }
@@ -117,9 +80,17 @@ impl VoiceCloneBackend for Backend<()> {
         request: &VoiceCloneRequest,
         headers: &HeaderMap,
     ) -> Result<Submission<Voice>, RathError> {
-        let (fields, voice_id) = self
+        let (fields, name) = self
             .clone_fields(request)
             .map_err(|error| self.error(CLONE, error))?;
+        let voice_id = if matches!(
+            self.clone_mapping()?.result,
+            VoiceCloneResult::CallerId { .. }
+        ) {
+            name
+        } else {
+            None
+        };
         let (id, _) = self
             .submit_job(fields, request.webhook_url.as_deref(), headers, CLONE)
             .await?;
@@ -127,7 +98,7 @@ impl VoiceCloneBackend for Backend<()> {
             id,
             JobOperation::VoiceClone {
                 transcript: None,
-                voice_id: Some(voice_id),
+                voice_id,
             },
         )
         .map(Submission::Queued)
@@ -150,34 +121,65 @@ impl VoiceCloneBackend for Backend<()> {
             },
             CLONE,
         )?;
-        let JobOperation::VoiceClone {
-            voice_id: Some(id), ..
-        } = &receipt.operation
-        else {
-            return Err(self.error(
-                CLONE,
-                request::invalid("missing MiniMax custom voice ID in saved clone receipt"),
-            ));
+        let mapping = self.clone_mapping()?;
+        let JobOperation::VoiceClone { voice_id, .. } = &receipt.operation else {
+            return Err(request::invalid("invalid saved clone receipt"));
         };
-        if !valid_voice_id(id) || id.contains(&self.key) {
-            return Err(self.error(
-                CLONE,
-                request::invalid("invalid MiniMax custom voice ID in saved clone receipt"),
-            ));
-        }
-        self.read_decoded(&receipt.id, headers, CLONE, |job| {
-            let preview = response::outputs(&job["outputs"], &[&self.key])?;
-            if preview.len() != 1
-                || job
-                    .get("custom_voice_id")
-                    .is_some_and(|value| value.as_str() != Some(id))
-            {
-                return Err(RathError::new(
-                    ErrorKind::InvalidResponse,
-                    "MiniMax clone did not confirm one matching preview",
-                ));
-            }
-            Ok(Voice::id(SCOPE, id))
+        let id = if matches!(mapping.result, VoiceCloneResult::CallerId { .. }) {
+            Some(
+                voice_id
+                    .as_deref()
+                    .filter(|id| {
+                        mapping.name.as_ref().is_some_and(|n| n.accepts(id))
+                            && !id.contains(&self.key)
+                    })
+                    .ok_or_else(|| {
+                        self.error(
+                            CLONE,
+                            request::invalid("missing or invalid saved clone identity"),
+                        )
+                    })?,
+            )
+        } else {
+            None
+        };
+        self.read_decoded(&receipt.id, headers, CLONE, |raw| {
+            let voice_id = match &mapping.result {
+                VoiceCloneResult::Id { field } => field
+                    .read(raw)
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty() && !s.contains(&self.key))
+                    .ok_or_else(|| {
+                        RathError::invalid("missing or invalid returned voice ID", raw)
+                    })?,
+                VoiceCloneResult::CallerId { preview, echo } => {
+                    let id = id.ok_or_else(|| request::invalid("missing saved clone identity"))?;
+                    let output = preview
+                        .project(raw, "audio/", "audio/mpeg", &self.key)?
+                        .ok_or_else(|| {
+                            RathError::invalid("missing clone preview projection", raw)
+                        })?;
+                    if output.len() != 1
+                        || echo
+                            .as_ref()
+                            .and_then(|field| field.read(raw))
+                            .is_some_and(|v| v.as_str() != Some(id))
+                    {
+                        return Err(RathError::invalid(
+                            "clone did not confirm one matching preview",
+                            raw,
+                        ));
+                    }
+                    id
+                }
+                VoiceCloneResult::Embedding { .. } => {
+                    return Err(RathError::unsupported(
+                        Provider::WaveSpeed,
+                        "embedding clone result",
+                    ));
+                }
+            };
+            Ok(Voice::id(&mapping.scope, voice_id))
         })
         .await
     }

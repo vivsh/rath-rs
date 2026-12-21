@@ -13,11 +13,12 @@ fn frame(value: &Value) -> String {
 /// Constructs an isolated model-bound adapter with the normal credential owner.
 fn client(base_url: String, options: LlmOptions) -> OpenAiClient {
     OpenAiClient {
+        embedding_translator: None,
         http: HttpClient::new(),
         api_key: "STREAM-SECRET".into(),
         base_url,
         model: "selected-model".into(),
-        url: ModelUrl::parse("openai:///selected-model").unwrap(),
+        url: crate::catalog::fixture_url("openai:///selected-model").unwrap(),
         provider_config: options.provider_config.clone(),
         options,
     }

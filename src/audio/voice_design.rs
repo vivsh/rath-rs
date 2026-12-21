@@ -15,7 +15,7 @@ pub struct VoiceDesignOptions {
 impl VoiceDesignOptions {
     /// Constructs an adapter or fails if the selected provider/model cannot design voices.
     pub async fn create(self, model_url: &str) -> Result<VoiceDesignClient, RathError> {
-        crate::registry::ProviderRegistry::with_builtins()
+        crate::registry::ProviderRegistry::standalone_for(model_url)?
             .voice_design(model_url, self)
             .await
     }

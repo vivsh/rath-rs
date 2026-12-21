@@ -7,67 +7,23 @@ use crate::audio::{
 use crate::{ModelUrl, Provider, RathError};
 use serde_json::{Map, Value, json};
 
-const VOICES: &[&str] = &[
-    "Zephyr",
-    "Puck",
-    "Charon",
-    "Kore",
-    "Fenrir",
-    "Leda",
-    "Orus",
-    "Aoede",
-    "Callirrhoe",
-    "Autonoe",
-    "Enceladus",
-    "Iapetus",
-    "Umbriel",
-    "Algieba",
-    "Despina",
-    "Erinome",
-    "Algenib",
-    "Rasalgethi",
-    "Laomedeia",
-    "Achernar",
-    "Alnilam",
-    "Schedar",
-    "Gacrux",
-    "Pulcherrima",
-    "Achird",
-    "Zubenelgenubi",
-    "Vindemiatrix",
-    "Sadachbia",
-    "Sadaltager",
-    "Sulafat",
-];
-const LANGUAGES: &[&str] = &[
-    "de-DE", "en-AU", "en-GB", "en-IN", "en-US", "es-US", "fr-FR", "hi-IN", "pt-BR", "ar-XA",
-    "es-ES", "fr-CA", "id-ID", "it-IT", "ja-JP", "tr-TR", "vi-VN", "bn-IN", "gu-IN", "kn-IN",
-    "ml-IN", "mr-IN", "ta-IN", "te-IN", "nl-NL", "ko-KR", "cmn-CN", "pl-PL", "ru-RU", "th-TH",
-];
-
 /// Binds only documented TTS models; the boolean selects Gemini 3.8's structured style contract.
-pub(super) fn model(model: &str) -> Result<bool, RathError> {
-    match model.trim_start_matches("models/") {
-        "gemini-3.8-flash-tts" | "gemini-3.8-flash-lite-tts" => Ok(true),
-        "gemini-2.5-flash-preview-tts"
-        | "gemini-2.5-pro-preview-tts"
-        | "gemini-3.1-flash-tts-preview" => Ok(false),
-        _ => Err(RathError::unsupported(
-            Provider::Gemini,
-            "speech generation for this model",
-        )),
-    }
+pub(super) fn model(url: &ModelUrl) -> Result<&crate::catalog::NativeSpeechMapping, RathError> {
+    url.protocol_binding()
+        .and_then(|b| b.parameters.speech.as_ref())
+        .ok_or_else(|| RathError::unsupported(Provider::Gemini, "speech generation for this model"))
 }
 
 /// Validates supported native controls separately before the established shallow precedence merge.
 pub(super) fn config(
+    mapping: &crate::catalog::NativeSpeechMapping,
     defaults: Option<&Value>,
     request: Option<&Value>,
 ) -> Result<Map<String, Value>, RathError> {
     for value in [defaults, request].into_iter().flatten() {
         let config = media::config(Some(value), None, &["generationConfig", "safetySettings"])?;
         if let Some(value) = config.get("generationConfig") {
-            generation(value)?;
+            generation(mapping, value)?;
         }
         if let Some(value) = config.get("safetySettings") {
             serde_json::from_value::<Vec<gemini_rust::SafetySetting>>(value.clone())
@@ -78,7 +34,10 @@ pub(super) fn config(
 }
 
 /// Restricts native generation fields to supported sampling and single-speaker controls.
-fn generation(value: &Value) -> Result<(), RathError> {
+fn generation(
+    mapping: &crate::catalog::NativeSpeechMapping,
+    value: &Value,
+) -> Result<(), RathError> {
     let fields = media::config(
         Some(value),
         None,
@@ -93,7 +52,7 @@ fn generation(value: &Value) -> Result<(), RathError> {
                 .is_some_and(|v| v > 0 && v <= i32::MAX as u64),
             "seed" => value.as_i64().is_some_and(|v| i32::try_from(v).is_ok()),
             "speechConfig" => {
-                speech(value)?;
+                speech(mapping, value)?;
                 true
             }
             _ => false,
@@ -108,7 +67,7 @@ fn generation(value: &Value) -> Result<(), RathError> {
 }
 
 /// Supports one native preset and language; cloning, multi-speaker and arbitrary IDs remain explicit failures.
-fn speech(value: &Value) -> Result<(), RathError> {
+fn speech(mapping: &crate::catalog::NativeSpeechMapping, value: &Value) -> Result<(), RathError> {
     let fields = media::config(Some(value), None, &["voiceConfig", "languageCode"])?;
     if let Some(voice) = fields.get("voiceConfig") {
         let fields = media::config(Some(voice), None, &["prebuiltVoiceConfig"])?;
@@ -116,24 +75,31 @@ fn speech(value: &Value) -> Result<(), RathError> {
             .get("prebuiltVoiceConfig")
             .ok_or_else(|| media::invalid("Gemini voiceConfig requires prebuiltVoiceConfig"))?;
         let preset = media::config(Some(preset), None, &["voiceName"])?;
-        validate_voice(preset.get("voiceName").and_then(Value::as_str))?;
+        validate_voice(mapping, preset.get("voiceName").and_then(Value::as_str))?;
     }
     if let Some(language) = fields.get("languageCode") {
-        validate_language(language.as_str())?;
+        validate_language(mapping, language.as_str())?;
     }
     Ok(())
 }
 
-fn validate_voice(voice: Option<&str>) -> Result<(), RathError> {
-    if voice.is_some_and(|voice| VOICES.contains(&voice)) {
+fn validate_voice(
+    mapping: &crate::catalog::NativeSpeechMapping,
+    voice: Option<&str>,
+) -> Result<(), RathError> {
+    if voice.is_some_and(|voice| mapping.voice_names.iter().any(|value| value == voice)) {
         Ok(())
     } else {
         Err(media::invalid("unsupported Gemini preset voice"))
     }
 }
 
-fn validate_language(language: Option<&str>) -> Result<(), RathError> {
-    if language.is_some_and(|language| LANGUAGES.contains(&language)) {
+fn validate_language(
+    mapping: &crate::catalog::NativeSpeechMapping,
+    language: Option<&str>,
+) -> Result<(), RathError> {
+    if language.is_some_and(|language| mapping.language_tags.iter().any(|value| value == language))
+    {
         Ok(())
     } else {
         Err(media::invalid(
@@ -146,7 +112,7 @@ fn validate_language(language: Option<&str>) -> Result<(), RathError> {
 fn effective_speech(
     generation: &mut Value,
     request: &TtsRequest,
-    current: bool,
+    mapping: &crate::catalog::NativeSpeechMapping,
 ) -> Result<(), RathError> {
     let mut speech = generation
         .get("speechConfig")
@@ -154,7 +120,7 @@ fn effective_speech(
         .unwrap_or_else(|| json!({}));
     let preset = match &request.voice {
         Some(voice) => {
-            voice.validate("gemini")?;
+            voice.validate(mapping.voice_scope.as_deref().unwrap_or("gemini"))?;
             let VoiceData::Id(id) = &voice.data else {
                 return Err(media::invalid("Gemini speech requires a preset voice ID"));
             };
@@ -163,17 +129,18 @@ fn effective_speech(
         None => speech
             .pointer("/voiceConfig/prebuiltVoiceConfig/voiceName")
             .and_then(Value::as_str)
-            .unwrap_or("Kore"),
+            .or(mapping.default_voice.as_deref())
+            .ok_or_else(|| media::invalid("Gemini speech requires a voice"))?,
     };
-    validate_voice(Some(preset))?;
-    let voice = if current {
+    validate_voice(mapping, Some(preset))?;
+    let voice = if mapping.gemini_structured_style {
         json!({"voice":preset})
     } else {
         json!({"prebuiltVoiceConfig":{"voiceName":preset}})
     };
     speech["voiceConfig"] = voice;
     if let Some(language) = request.language() {
-        validate_language(Some(language))?;
+        validate_language(mapping, Some(language))?;
         speech["languageCode"] = json!(language);
     }
     generation["speechConfig"] = speech;
@@ -212,11 +179,12 @@ pub(super) fn payload(
     options: &TtsOptions,
     request: &TtsRequest,
 ) -> Result<Value, RathError> {
+    let mapping = model(url)?;
     let settings = request.settings();
     if settings.speed().is_some()
         || settings
             .format()
-            .is_some_and(|f| f != crate::audio::tts::TtsFormat::Wav)
+            .is_some_and(|f| !mapping.output_formats.contains(&f))
     {
         return Err(RathError::unsupported(
             Provider::Gemini,
@@ -228,20 +196,25 @@ pub(super) fn payload(
             options.provider_config.as_ref(),
             "/generationConfig/speechConfig/languageCode",
         )?;
-        if !LANGUAGES.contains(&language) {
+        if !mapping.language_tags.iter().any(|value| value == language) {
             return Err(RathError::unsupported(
                 Provider::Gemini,
                 "requested speech language",
             ));
         }
     }
-    if !matches!(request.format.as_deref(), None | Some("wav" | "pcm")) {
+    if request
+        .format
+        .as_deref()
+        .is_some_and(|f| !mapping.legacy_formats.iter().any(|value| value == f))
+    {
         return Err(media::invalid(
             "Gemini speech supports only wav or pcm output",
         ));
     }
-    let current = model(url.contract_model())?;
+    let current = mapping.gemini_structured_style;
     let mut payload = Value::Object(config(
+        mapping,
         options.provider_config.as_ref(),
         request.provider_config.as_ref(),
     )?);
@@ -249,7 +222,7 @@ pub(super) fn payload(
         .get("generationConfig")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    effective_speech(&mut generation, request, current)?;
+    effective_speech(&mut generation, request, mapping)?;
     generation["responseModalities"] = json!(["AUDIO"]);
     if current {
         // Gemini 3.8 generateContent rejects explicit delivery; audio is inline by default.

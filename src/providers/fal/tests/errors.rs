@@ -14,7 +14,7 @@ use serde_json::json;
 
 /// Uses explicit credentials and isolated queue endpoints for failed-job checks.
 fn client<R: ?Sized>(base: String) -> FalClient<R> {
-    let mut url = ModelUrl::parse("fal:///fal-ai/video-model").unwrap();
+    let mut url = crate::catalog::fixture_url("fal:///fal-ai/video-model").unwrap();
     url.base_url = Some(base);
     url.api_key = Some("SECRET-KEY".into());
     FalClient::new(&url, None, "video").unwrap()
@@ -113,7 +113,11 @@ async fn single_video_poll_distinguishes_check_failure_from_job_failure() {
 async fn image_missing_required_output_is_invalid_response() {
     let (base, requests) = serve(vec![reply(json!({"other":"PRIVATE-PROSE"}))]);
     let mut backend = client::<crate::registry::translation::ImageMapping>(base);
-    backend.translator = Some(std::sync::Arc::new(image::translate));
+    backend.translator = Some(std::sync::Arc::new(
+        |_: &str,
+         plan: &crate::images::ImagePlan<'_>,
+         fields: &mut crate::registry::InputFields| image::translate(None, plan, fields),
+    ));
     let error = backend
         .generate_image(&ImageRequest::default())
         .await

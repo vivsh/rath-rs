@@ -3,7 +3,7 @@ use super::*;
 use serde_json::json;
 
 fn sound(base: &str) -> SoundClient {
-    let mut url = ModelUrl::parse(&format!("fal:///{SOUND}")).unwrap();
+    let mut url = crate::catalog::fixture_url("fal:///fal-ai/elevenlabs/sound-effects/v2").unwrap();
     url.base_url = Some(base.into());
     url.api_key = Some("dummy-secret".into());
     new_sound(&url, SoundOptions::default()).unwrap()
@@ -71,7 +71,7 @@ async fn sound_rejects_invalid_input_and_receipts() {
         "fixture".into(),
         JobOperation::Sound,
     );
-    job.provider_model = SOUND.into();
+    job.provider_model = "fal-ai/elevenlabs/sound-effects/v2".into();
     job.status_url = Some("http://evil.example/status".into());
     job.response_url = Some("http://127.0.0.1:1/fal-ai/elevenlabs/requests/job".into());
     assert_eq!(
@@ -81,7 +81,7 @@ async fn sound_rejects_invalid_input_and_receipts() {
 }
 
 fn music(base: &str, options: MusicOptions) -> MusicClient {
-    let mut url = ModelUrl::parse(&format!("fal:///{MUSIC}")).unwrap();
+    let mut url = crate::catalog::fixture_url("fal:///fal-ai/elevenlabs/music").unwrap();
     url.base_url = Some(base.into());
     url.api_key = Some("dummy-secret".into());
     new_music(&url, options).unwrap()
@@ -93,7 +93,7 @@ async fn ace_step_music_uses_its_native_controls() {
     let (base, calls) = serve(vec![reply(
         json!({"request_id":"job-ace","status_url":"BASE/fal-ai/ace-step/requests/job-ace/status","response_url":"BASE/fal-ai/ace-step/requests/job-ace"}),
     )]);
-    let mut url = ModelUrl::parse(&format!("fal:///{ACE_STEP}")).unwrap();
+    let mut url = crate::catalog::fixture_url("fal:///fal-ai/ace-step/prompt-to-audio").unwrap();
     url.base_url = Some(base);
     url.api_key = Some("dummy-secret".into());
     let client = new_music(&url, MusicOptions::default()).unwrap();
@@ -109,7 +109,7 @@ async fn ace_step_music_uses_its_native_controls() {
     let Submission::Queued(receipt) = client.submit(&request).await.unwrap() else {
         panic!("expected queued music")
     };
-    assert_eq!(receipt.provider_model, ACE_STEP);
+    assert_eq!(receipt.provider_model, "fal-ai/ace-step/prompt-to-audio");
     let request = calls.recv().unwrap();
     assert!(request.starts_with("POST /fal-ai/ace-step/prompt-to-audio "));
     let payload: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
@@ -205,7 +205,7 @@ async fn remote_failure_and_transport_errors() {
         "fixture".into(),
         JobOperation::Sound,
     );
-    job.provider_model = SOUND.into();
+    job.provider_model = "fal-ai/elevenlabs/sound-effects/v2".into();
     job.status_url = Some(format!("{base}/fal-ai/elevenlabs/requests/job/status"));
     job.response_url = Some(format!("{base}/fal-ai/elevenlabs/requests/job"));
     let state = sound(&base).poll(&job).await.unwrap();
@@ -234,7 +234,7 @@ async fn malformed_result_is_error() {
             "fixture".into(),
             JobOperation::Sound,
         );
-        job.provider_model = SOUND.into();
+        job.provider_model = "fal-ai/elevenlabs/sound-effects/v2".into();
         job.status_url = Some(format!("{base}/fal-ai/elevenlabs/requests/job/status"));
         job.response_url = Some(format!("{base}/fal-ai/elevenlabs/requests/job"));
         assert_eq!(
@@ -270,7 +270,7 @@ async fn queue_redirect_is_not_followed() {
         "fixture".into(),
         JobOperation::Sound,
     );
-    job.provider_model = SOUND.into();
+    job.provider_model = "fal-ai/elevenlabs/sound-effects/v2".into();
     job.status_url = Some(format!("{base}/fal-ai/elevenlabs/requests/job/status"));
     job.response_url = Some(format!("{base}/fal-ai/elevenlabs/requests/job"));
     assert!(sound(&base).poll(&job).await.is_err());
@@ -283,7 +283,7 @@ async fn sound_precedence_and_bounds() {
     let (base, calls) = serve(vec![reply(
         json!({"request_id":"job", "status_url":"BASE/fal-ai/elevenlabs/requests/job/status", "response_url":"BASE/fal-ai/elevenlabs/requests/job"}),
     )]);
-    let mut url = ModelUrl::parse(&format!("fal:///{SOUND}")).unwrap();
+    let mut url = crate::catalog::fixture_url("fal:///fal-ai/elevenlabs/sound-effects/v2").unwrap();
     url.base_url = Some(base);
     url.api_key = Some("dummy-secret".into());
     let client = new_sound(
@@ -317,14 +317,14 @@ async fn receipt_validation_and_unknown_status() {
         "fixture".into(),
         JobOperation::Sound,
     );
-    job.provider_model = MUSIC.into();
+    job.provider_model = "fal-ai/elevenlabs/music".into();
     job.status_url = Some(format!("{base}/fal-ai/elevenlabs/requests/job/status"));
     job.response_url = Some(format!("{base}/fal-ai/elevenlabs/requests/job"));
     assert_eq!(
         client.poll(&job).await.unwrap_err().kind(),
         ErrorKind::Validation
     );
-    job.provider_model = SOUND.into();
+    job.provider_model = "fal-ai/elevenlabs/sound-effects/v2".into();
     job.status_url = Some(format!(
         "{base}/fal-ai/elevenlabs/requests/job/status?token=secret"
     ));
@@ -361,7 +361,7 @@ fn job_for(base: &str, id: &str) -> JobReceipt {
         "fixture".into(),
         JobOperation::Sound,
     );
-    job.provider_model = SOUND.into();
+    job.provider_model = "fal-ai/elevenlabs/sound-effects/v2".into();
     job.status_url = Some(format!("{base}/fal-ai/elevenlabs/requests/{id}/status"));
     job.response_url = Some(format!("{base}/fal-ai/elevenlabs/requests/{id}"));
     job

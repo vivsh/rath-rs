@@ -18,7 +18,7 @@ async fn image_to_video_end_to_end() {
     let client = VideoOptions::default()
         .create(&format!(
             "fal:///{}?base_url={base}&api_key_env=PATH",
-            video_input::KLING_I2V
+            "fal-ai/kling-video/v3/pro/image-to-video"
         ))
         .await
         .unwrap();
@@ -53,7 +53,7 @@ async fn image_to_video_end_to_end() {
 }
 
 async fn local_client(base: &str, model: &str) -> VideoClient {
-    let mut url = ModelUrl::parse(&format!("fal:///{model}")).unwrap();
+    let mut url = crate::catalog::fixture_url(&format!("fal:///{model}")).unwrap();
     url.base_url = Some(base.into());
     url.api_key = Some("FAKE-SECRET".into());
     Fal.create(&url, VideoOptions::default()).await.unwrap()
@@ -63,7 +63,7 @@ async fn local_client(base: &str, model: &str) -> VideoClient {
 #[tokio::test]
 async fn wan_defers_inline_frame_encoding_until_submission() {
     let (base, calls) = serve(vec![reply(json!({"request_id":"job-1"}))]);
-    let client = local_client(&base, video_input::WAN_I2V).await;
+    let client = local_client(&base, "fal-ai/wan/v2.2-5b/image-to-video").await;
     let frame = |data: &str| ImageData::Base64 {
         mime_type: "image/png".into(),
         data: data.into(),
@@ -218,7 +218,7 @@ async fn unsupported_providers_and_config_fail_at_construction() {
         .err()
         .unwrap();
     assert_eq!(err.kind(), ErrorKind::UnsupportedCapability);
-    let mut url = ModelUrl::parse("fal:///owner/custom").unwrap();
+    let mut url = crate::catalog::fixture_url("fal:///owner/custom").unwrap();
     url.api_key = Some("FAKE-SECRET".into());
     let options = VideoOptions {
         provider_config: Some(json!([])),
@@ -329,7 +329,7 @@ async fn invalid_outputs_fail_after_one_submission() {
 #[tokio::test]
 async fn pending_check_returns_without_waiting() {
     let (base, calls) = serve(vec![reply(json!({"status":"IN_PROGRESS"}))]);
-    let mut url = ModelUrl::parse("fal:///owner/custom").unwrap();
+    let mut url = crate::catalog::fixture_url("fal:///owner/custom").unwrap();
     url.api_key = Some("FAKE-SECRET".into());
     url.base_url = Some(base);
     let client = Fal.create(&url, VideoOptions::default()).await.unwrap();
@@ -366,13 +366,13 @@ async fn lip_sync_resumes_after_restart() {
             sync_mode: LipSyncMode::Loop,
         },
     );
-    let job = local_client(&base, video_input::LIP_SYNC)
+    let job = local_client(&base, "fal-ai/sync-lipsync/v2")
         .await
         .submit(&request)
         .await
         .unwrap();
     let receipt: JobReceipt = serde_json::from_str(&serde_json::to_string(&job).unwrap()).unwrap();
-    let fresh = local_client(&base, video_input::LIP_SYNC).await;
+    let fresh = local_client(&base, "fal-ai/sync-lipsync/v2").await;
     assert!(matches!(
         fresh.poll(&receipt).await.unwrap(),
         JobStatus::Queued { .. }
@@ -425,9 +425,9 @@ async fn lip_sync_uses_provider_result_url() {
         reply(json!({"status":"COMPLETED","response_url":"BASE/provider/result"})),
         reply(json!({"video":{"url":"https://assets.example/result.mp4"}})),
     ]);
-    let state = local_client(&base, video_input::LIP_SYNC)
+    let state = local_client(&base, "fal-ai/sync-lipsync/v2")
         .await
-        .poll(&job(video_input::LIP_SYNC, "job"))
+        .poll(&job("fal-ai/sync-lipsync/v2", "job"))
         .await
         .unwrap();
     assert!(matches!(state, JobStatus::Succeeded(_)));
@@ -442,17 +442,17 @@ async fn lip_sync_failures_and_transport() {
     let (base, calls) = serve(vec![reply(
         json!({"status":"COMPLETED", "error":"failed FAKE-SECRET"}),
     )]);
-    let status = local_client(&base, video_input::LIP_SYNC)
+    let status = local_client(&base, "fal-ai/sync-lipsync/v2")
         .await
-        .poll(&job(video_input::LIP_SYNC, "job"))
+        .poll(&job("fal-ai/sync-lipsync/v2", "job"))
         .await
         .unwrap();
     assert!(matches!(status, JobStatus::Failed(_)));
     assert!(!format!("{status:?}").contains("FAKE-SECRET"));
     assert_eq!(calls.try_iter().count(), 1);
-    let error = local_client("http://127.0.0.1:1", video_input::LIP_SYNC)
+    let error = local_client("http://127.0.0.1:1", "fal-ai/sync-lipsync/v2")
         .await
-        .poll(&job(video_input::LIP_SYNC, "job"))
+        .poll(&job("fal-ai/sync-lipsync/v2", "job"))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -466,7 +466,7 @@ async fn lip_sync_failures_and_transport() {
 async fn lip_sync_invalid_before_http() {
     use crate::audio::generation::AudioData;
     let (base, calls) = serve(vec![reply(json!({"request_id":"unexpected"}))]);
-    let client = local_client(&base, video_input::LIP_SYNC).await;
+    let client = local_client(&base, "fal-ai/sync-lipsync/v2").await;
     let mut request = lip_request();
     request.prompt = "unexpected".into();
     assert_eq!(
@@ -484,7 +484,7 @@ async fn lip_sync_invalid_before_http() {
         client.submit(&request).await.unwrap_err().kind(),
         ErrorKind::Validation
     );
-    let wrong = local_client(&base, video_input::KLING_MOTION).await;
+    let wrong = local_client(&base, "fal-ai/kling-video/v3/pro/motion-control").await;
     assert_eq!(
         wrong.submit(&lip_request()).await.unwrap_err().kind(),
         ErrorKind::UnsupportedCapability
@@ -501,9 +501,9 @@ async fn lip_sync_rejects_foreign_result() {
     let (base, calls) = serve(vec![reply(
         json!({"status":"COMPLETED", "response_url":format!("{sink}/result")}),
     )]);
-    let err = local_client(&base, video_input::LIP_SYNC)
+    let err = local_client(&base, "fal-ai/sync-lipsync/v2")
         .await
-        .poll(&job(video_input::LIP_SYNC, "job"))
+        .poll(&job("fal-ai/sync-lipsync/v2", "job"))
         .await
         .unwrap_err();
     assert_eq!(err.kind(), ErrorKind::InvalidResponse);
@@ -515,9 +515,9 @@ async fn lip_sync_rejects_foreign_result() {
 #[tokio::test]
 async fn motion_transfer_queue_route() {
     let (base, calls) = serve(vec![reply(json!({"status":"IN_PROGRESS"}))]);
-    let status = local_client(&base, video_input::KLING_MOTION)
+    let status = local_client(&base, "fal-ai/kling-video/v3/pro/motion-control")
         .await
-        .poll(&job(video_input::KLING_MOTION, "job"))
+        .poll(&job("fal-ai/kling-video/v3/pro/motion-control", "job"))
         .await
         .unwrap();
     assert!(matches!(status, JobStatus::Running { .. }));

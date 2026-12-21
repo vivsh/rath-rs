@@ -27,7 +27,7 @@ impl SoundOptions {
 
     /// Constructs a model-bound client without submitting generation.
     pub async fn create(self, model_url: &str) -> Result<SoundClient, RathError> {
-        crate::registry::ProviderRegistry::with_builtins()
+        crate::registry::ProviderRegistry::standalone_for(model_url)?
             .sound(model_url, self)
             .await
     }

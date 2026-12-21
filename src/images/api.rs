@@ -34,7 +34,7 @@ impl ImageOptions {
 
     /// Builds a provider client for the given model URL.
     pub async fn create(self, model_url: &str) -> Result<ImageClient, RathError> {
-        crate::registry::ProviderRegistry::with_builtins()
+        crate::registry::ProviderRegistry::standalone_for(model_url)?
             .image(model_url, self)
             .await
     }
@@ -312,23 +312,6 @@ impl Canvas {
         Self::AspectRatio { width, height }
     }
 
-    /// Selects the provider's spelling for an equivalent aspect ratio.
-    pub(crate) fn ratio_label(self, labels: &[&'static str]) -> Option<&'static str> {
-        let Self::AspectRatio { width, height } = self else {
-            return None;
-        };
-        labels.iter().copied().find(|label| {
-            let Some((w, h)) = label.split_once(':') else {
-                return false;
-            };
-            match (w.parse::<u32>(), h.parse::<u32>()) {
-                (Ok(w), Ok(h)) => {
-                    u64::from(width) * u64::from(h) == u64::from(height) * u64::from(w)
-                }
-                _ => false,
-            }
-        })
-    }
     /// Requests exact pixel dimensions, checked against the bound model before generation.
     pub const fn exact(width: u32, height: u32) -> Self {
         Self::Exact { width, height }

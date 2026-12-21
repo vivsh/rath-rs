@@ -15,7 +15,7 @@ pub struct VoiceCloneOptions {
 impl VoiceCloneOptions {
     /// Constructs an adapter or reports an unsupported cloning capability.
     pub async fn create(self, model_url: &str) -> Result<VoiceCloneClient, RathError> {
-        crate::registry::ProviderRegistry::with_builtins()
+        crate::registry::ProviderRegistry::standalone_for(model_url)?
             .voice_clone(model_url, self)
             .await
     }

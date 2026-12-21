@@ -15,3 +15,6 @@ mod video;
 use ::rath;
 #[path = "../src/tests/media_jobs.rs"]
 mod media_jobs;
+
+#[path = "support/catalog.rs"]
+mod catalog_fixture;

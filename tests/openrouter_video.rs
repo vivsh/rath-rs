@@ -5,7 +5,7 @@ mod http;
 
 use http::{json as reply, serve};
 use rath::images::ImageData;
-use rath::registry::{ProviderRegistry, WebhookBinding};
+use rath::registry::WebhookBinding;
 use rath::video::{VideoClient, VideoData, VideoInput, VideoJobStatus, VideoOptions, VideoRequest};
 use rath::{ErrorKind, GenerationMetadata, JobReceipt, JobStatus, Provider, ProviderCost};
 use serde_json::{Value, json};
@@ -79,7 +79,7 @@ async fn restores_openrouter_video_receipt() {
             "unsigned_urls":["BASE/api/v1/videos/job-1/content?index=0","BASE/api/v1/videos/job-1/content?index=1"]
         }"#.to_owned()),
     ]);
-    let first = ProviderRegistry::with_builtins()
+    let first = crate::catalog_fixture::registry()
         .video(
             &locator(&base, MODEL),
             VideoOptions::default().with_provider_config(json!({"duration":4,"resolution":"720p"})),
@@ -420,7 +420,7 @@ async fn verifies_and_parses_signed_video_webhooks() {
     if !isolated("verifies_and_parses_signed_video_webhooks") {
         return;
     }
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_webhook_binding(
             "openrouter-video",
             WebhookBinding::OpenRouterVideo {
@@ -499,3 +499,6 @@ async fn verifies_and_parses_signed_video_webhooks() {
         assert!(client.parse_webhook(&headers, body).await.is_err());
     }
 }
+
+#[path = "support/catalog.rs"]
+mod catalog_fixture;

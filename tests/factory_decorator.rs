@@ -61,7 +61,7 @@ probe!(MusicOptions, MusicClient, "music");
 #[tokio::test]
 async fn forwards_all_capabilities() {
     let shared = std::sync::Arc::new(Probe);
-    let factory = ProviderRegistry::with_builtins()
+    let factory = crate::catalog_fixture::registry()
         .with_llm_factory(
             Provider::Ollama,
             decorator::NamedFactory::new(shared.clone()),
@@ -109,7 +109,7 @@ async fn forwards_all_capabilities() {
 /// An injected decorator forwards to real built-in construction without changing Options::create.
 #[tokio::test]
 async fn builtin_decorator_is_local_to_its_registry() {
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_llm_factory(
             Provider::Ollama,
             decorator::NamedFactory::new(rath::registry::BuiltinProviderFactory),
@@ -139,8 +139,20 @@ async fn voice_factories_are_independent_and_reject_duplicate_bindings() {
     use rath::registry::BuiltinProviderFactory;
     let design = "elevenlabs:///eleven_ttv_v3?api_key_env=CARGO_PKG_VERSION";
     let clone = "elevenlabs:///ivc?api_key_env=CARGO_PKG_VERSION";
+    let catalog = rath::catalog::ModelCatalog::new()
+        .with_translator(
+            "design",
+            rath::catalog::ModelCatalog::builtin().definitions()["elevenlabs/design"].clone(),
+        )
+        .unwrap()
+        .with_model(
+            rath::catalog::ModelEntry::new("elevenlabs:///eleven_ttv_v3").with_translator("design"),
+        )
+        .unwrap();
     let registry = ProviderRegistry::new()
         .with_voice_design_factory(Provider::ElevenLabs, BuiltinProviderFactory)
+        .unwrap()
+        .with_catalog(&catalog)
         .unwrap();
     registry
         .voice_design(design, Default::default())
@@ -153,8 +165,18 @@ async fn voice_factories_are_independent_and_reject_duplicate_bindings() {
         .unwrap();
     assert_eq!(disabled.kind(), ErrorKind::UnsupportedCapability);
     assert_eq!(disabled.provider(), Some(&Provider::ElevenLabs));
+    let clone_catalog = rath::catalog::ModelCatalog::new()
+        .with_translator(
+            "clone",
+            rath::catalog::ModelCatalog::builtin().definitions()["elevenlabs/clone"].clone(),
+        )
+        .unwrap()
+        .with_model(rath::catalog::ModelEntry::new("elevenlabs:///ivc").with_translator("clone"))
+        .unwrap();
     let registry = registry
         .with_voice_clone_factory(Provider::ElevenLabs, BuiltinProviderFactory)
+        .unwrap()
+        .with_catalog(&clone_catalog)
         .unwrap();
     registry
         .voice_clone(clone, Default::default())
@@ -188,3 +210,6 @@ async fn direct_delegation_preserves_url_precedence() {
         .unwrap();
     assert_eq!(error.kind(), ErrorKind::InvalidUrl);
 }
+
+#[path = "support/catalog.rs"]
+mod catalog_fixture;

@@ -3,11 +3,12 @@ use super::super::*;
 /// Constructs an isolated test client without contacting a provider.
 fn client(options: LlmOptions) -> OpenAiClient {
     OpenAiClient {
+        embedding_translator: None,
         http: HttpClient::new(),
         api_key: "test".into(),
         base_url: "http://127.0.0.1:1".into(),
         model: "selected-model".into(),
-        url: ModelUrl::parse("openai:///selected-model").unwrap(),
+        url: crate::catalog::fixture_url("openai:///selected-model").unwrap(),
         provider_config: options.provider_config.clone(),
         options,
     }

@@ -89,6 +89,31 @@ pub(crate) fn create_image_client(
     .map_err(|error| construction_error(error, url))
 }
 
+/// Constructs a local speech model on a blocking worker or a remote speech client.
+pub(crate) async fn create_speech_client(
+    url: &ModelUrl,
+    options: TtsOptions,
+) -> Result<TtsClient, RathError> {
+    if url.provider == Provider::Sherpa {
+        #[cfg(feature = "local-speech")]
+        return super::local_speech::speech(url, options)
+            .await
+            .map_err(|e| construction_error(e, url));
+        #[cfg(not(feature = "local-speech"))]
+        return Err(RathError::unsupported(
+            Provider::Sherpa,
+            "local speech; enable local-speech",
+        ));
+    }
+    if options.model_dir.is_some() {
+        return Err(RathError::unsupported(
+            url.provider.clone(),
+            "local model directory",
+        ));
+    }
+    create_tts_client(url, options)
+}
+
 /// Selects a supported speech synthesis adapter or returns an unsupported capability error.
 pub(crate) fn create_tts_client(
     url: &ModelUrl,
@@ -134,6 +159,31 @@ pub(crate) fn create_music_client(
         _ => Err(RathError::unsupported(url.provider.clone(), "music")),
     }
     .map_err(|error| construction_error(error, url))
+}
+
+/// Constructs the local Whisper client or a remote transcription client.
+pub(crate) async fn create_transcription_client(
+    url: &ModelUrl,
+    options: SttOptions,
+) -> Result<SttClient, RathError> {
+    if url.provider == Provider::Whisper {
+        #[cfg(feature = "local-speech")]
+        return super::local_speech::transcription(url, options)
+            .await
+            .map_err(|e| construction_error(e, url));
+        #[cfg(not(feature = "local-speech"))]
+        return Err(RathError::unsupported(
+            Provider::Whisper,
+            "local transcription; enable local-speech",
+        ));
+    }
+    if options.model_dir.is_some() {
+        return Err(RathError::unsupported(
+            url.provider.clone(),
+            "local model directory",
+        ));
+    }
+    create_stt_client(url, options)
 }
 
 /// Selects a supported speech transcription adapter or returns an unsupported capability error.
@@ -185,7 +235,11 @@ fn construction_error(error: RathError, url: &ModelUrl) -> RathError {
         Provider::Krea => "KREA_API_KEY",
         Provider::Replicate => "REPLICATE_API_TOKEN",
         Provider::ElevenLabs => "ELEVENLABS_API_KEY",
-        Provider::Onnx | Provider::FastEmbed | Provider::External(_) => {
+        Provider::Onnx
+        | Provider::FastEmbed
+        | Provider::Sherpa
+        | Provider::Whisper
+        | Provider::External(_) => {
             return error
                 .with_context(url.provider.clone(), "client construction")
                 .sanitized(&url.api_key.as_deref().into_iter().collect::<Vec<_>>());

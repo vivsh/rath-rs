@@ -15,7 +15,7 @@ fn client(base_url: String, options: LlmOptions) -> OpenRouterClient {
         base_url,
         model: "m".into(),
         options,
-        url: ModelUrl::parse("openrouter:///m").unwrap(),
+        url: crate::catalog::fixture_url("openrouter:///m").unwrap(),
     }
 }
 

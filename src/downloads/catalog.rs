@@ -12,6 +12,12 @@ pub enum Package {
     SixDRepNet,
     /// YOLOX-Pose-m body pose weights as `yolox-pose.onnx`.
     YoloxPose,
+    /// Supertonic 3 CPU ONNX speech model and preset voices.
+    Supertonic3,
+    /// Kokoro 82M CPU ONNX speech model and preset voices.
+    Kokoro,
+    /// Multilingual Whisper Large V3 Turbo Q5_0 GGML checkpoint.
+    WhisperTurbo,
     /// Paired FFmpeg and ffprobe executables for Apple Silicon macOS or GNU/Linux x86-64.
     Ffmpeg,
 }
@@ -138,6 +144,106 @@ pub(super) const LINUX_FFMPEG: Release = Release {
     },
 };
 
+const SUPERTONIC3: Release = Release {
+    directory: "supertonic3-cca5a0e",
+    source: Source::Direct(&[
+        Download {
+            url: "https://huggingface.co/csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11/resolve/cca5a0e6c96e1d2c720986bf7e75fcc81dee3ae4/LICENSE?download=true",
+            file: File {
+                name: "LICENSE",
+                sha256: "0dfe0d0ba84416fe3879d9a34f4909d8d0137c78d1e95834177b0414ac096fa2",
+            },
+        },
+        Download {
+            url: "https://huggingface.co/csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11/resolve/cca5a0e6c96e1d2c720986bf7e75fcc81dee3ae4/duration_predictor.int8.onnx?download=true",
+            file: File {
+                name: "duration_predictor.int8.onnx",
+                sha256: "c3eb91414d5ff8a7a239b7fe9e34e7e2bf8a8140d8375ffb14718b1c639325db",
+            },
+        },
+        Download {
+            url: "https://huggingface.co/csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11/resolve/cca5a0e6c96e1d2c720986bf7e75fcc81dee3ae4/text_encoder.int8.onnx?download=true",
+            file: File {
+                name: "text_encoder.int8.onnx",
+                sha256: "c7befd5ea8c3119769e8a6c1486c4edc6a3bc8365c67621c881bbb774b9902ff",
+            },
+        },
+        Download {
+            url: "https://huggingface.co/csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11/resolve/cca5a0e6c96e1d2c720986bf7e75fcc81dee3ae4/tts.json?download=true",
+            file: File {
+                name: "tts.json",
+                sha256: "42078d3aef1cd43ab43021f3c54f47d2d75ceb4e75f627f118890128b06a0d09",
+            },
+        },
+        Download {
+            url: "https://huggingface.co/csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11/resolve/cca5a0e6c96e1d2c720986bf7e75fcc81dee3ae4/unicode_indexer.bin?download=true",
+            file: File {
+                name: "unicode_indexer.bin",
+                sha256: "8402ca48e5189a8950138580b0fff64db6f072f24ac07cd54ba8b2fbb9883b30",
+            },
+        },
+        Download {
+            url: "https://huggingface.co/csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11/resolve/cca5a0e6c96e1d2c720986bf7e75fcc81dee3ae4/vector_estimator.int8.onnx?download=true",
+            file: File {
+                name: "vector_estimator.int8.onnx",
+                sha256: "20cd86fa5c6effedfda0e7cffe5b0569ca401c440a0c3a1d72bf39286c0db3fd",
+            },
+        },
+        Download {
+            url: "https://huggingface.co/csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11/resolve/cca5a0e6c96e1d2c720986bf7e75fcc81dee3ae4/vocoder.int8.onnx?download=true",
+            file: File {
+                name: "vocoder.int8.onnx",
+                sha256: "e923d60f53f95eb1ce235f1dc33ec56d9c057823c96fa6f8acf98f32b0da6152",
+            },
+        },
+        Download {
+            url: "https://huggingface.co/csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11/resolve/cca5a0e6c96e1d2c720986bf7e75fcc81dee3ae4/voice.bin?download=true",
+            file: File {
+                name: "voice.bin",
+                sha256: "67d5209b0ee8ce6c74105ffbe12fe6a7628aea3b4ba2fcb308a4a67938a93ce8",
+            },
+        },
+    ]),
+};
+
+const KOKORO: Release = Release {
+    directory: "kokoro-v1.0-f7b96bb",
+    source: Source::Direct(&[
+        Download {
+            url: "https://huggingface.co/csukuangfj/kokoro-multi-lang-v1_0/resolve/f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b/model.onnx?download=true",
+            file: File {
+                name: "model.onnx",
+                sha256: "b40f62b166ac8164b0627ef48a0b358eda0985e272fb03ef5252e7206305da11",
+            },
+        },
+        Download {
+            url: "https://huggingface.co/csukuangfj/kokoro-multi-lang-v1_0/resolve/f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b/tokens.txt?download=true",
+            file: File {
+                name: "tokens.txt",
+                sha256: "6ebb6bb288f20f3ae8d004d3c2ca27697da27c037d75e81a60e2a6a663f95425",
+            },
+        },
+        Download {
+            url: "https://huggingface.co/csukuangfj/kokoro-multi-lang-v1_0/resolve/f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b/voices.bin?download=true",
+            file: File {
+                name: "voices.bin",
+                sha256: "1c5a5b983d3d50d8586d437a51f3faa2da7919ce76a013c081e65671a3447c29",
+            },
+        },
+    ]),
+};
+
+const WHISPER_TURBO: Release = Release {
+    directory: "whisper-turbo-q5-0-fb5ed93",
+    source: Source::Direct(&[Download {
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/fb5ed9369c26eaf08392504d8446da431e0fffb9/ggml-large-v3-turbo-q5_0.bin?download=true",
+        file: File {
+            name: "ggml-large-v3-turbo-q5_0.bin",
+            sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+        },
+    }]),
+};
+
 impl Package {
     pub(super) fn label(self) -> &'static str {
         match self {
@@ -146,6 +252,9 @@ impl Package {
             Self::SixDRepNet => "6DRepNet",
             Self::YoloxPose => "YOLOX-Pose",
             Self::Ffmpeg => "FFmpeg",
+            Self::Supertonic3 => "Supertonic 3",
+            Self::Kokoro => "Kokoro 82M",
+            Self::WhisperTurbo => "Whisper Large V3 Turbo",
         }
     }
 
@@ -156,6 +265,9 @@ impl Package {
             Self::AnimeFace => Some(&ANIME_FACE),
             Self::SixDRepNet => Some(&SIXDREPNET),
             Self::YoloxPose => Some(&YOLOX_POSE),
+            Self::Supertonic3 => Some(&SUPERTONIC3),
+            Self::Kokoro => Some(&KOKORO),
+            Self::WhisperTurbo => Some(&WHISPER_TURBO),
             Self::Ffmpeg => match (std::env::consts::OS, std::env::consts::ARCH) {
                 ("macos", "aarch64") => Some(&MAC_FFMPEG),
                 ("linux", "x86_64") if cfg!(target_env = "gnu") => Some(&LINUX_FFMPEG),
@@ -168,7 +280,12 @@ impl Package {
     pub(super) fn trusted_host(self, host: &str) -> bool {
         match self {
             Self::YuNet => host == "media.githubusercontent.com",
-            Self::AnimeFace | Self::SixDRepNet | Self::YoloxPose => matches!(
+            Self::AnimeFace
+            | Self::SixDRepNet
+            | Self::YoloxPose
+            | Self::Supertonic3
+            | Self::Kokoro
+            | Self::WhisperTurbo => matches!(
                 host,
                 "huggingface.co"
                     | "cas-bridge.xethub.hf.co"
@@ -182,6 +299,38 @@ impl Package {
                     | "release-assets.githubusercontent.com"
                     | "objects.githubusercontent.com"
             ),
+        }
+    }
+}
+
+#[cfg(feature = "local-speech")]
+impl Package {
+    /// Languages supported by the pinned model and the installed pronunciation frontend.
+    pub(crate) fn speech_languages(self) -> &'static str {
+        match self {
+            Self::Supertonic3 => {
+                "en ko ja ar bg cs da de el es et fi fr hi hr hu id it lt lv nl pl pt ro ru sk sl sv tr uk vi na"
+            }
+            Self::Kokoro => "en en-us en-gb hi hi-in",
+            _ => "",
+        }
+    }
+
+    /// Preset voices runnable with the available local pronunciation frontend.
+    pub(crate) fn speech_voices(self) -> impl Iterator<Item = &'static str> {
+        self.voices().split_ascii_whitespace().filter(move |voice| {
+            self != Self::Kokoro || matches!(voice.as_bytes().first(), Some(b'a' | b'b' | b'h'))
+        })
+    }
+
+    /// Voice IDs in the verified model's speaker-index order.
+    pub(crate) fn voices(self) -> &'static str {
+        match self {
+            Self::Supertonic3 => "F1 F2 F3 F4 F5 M1 M2 M3 M4 M5",
+            Self::Kokoro => {
+                "af_alloy af_aoede af_bella af_heart af_jessica af_kore af_nicole af_nova af_river af_sarah af_sky am_adam am_echo am_eric am_fenrir am_liam am_michael am_onyx am_puck am_santa bf_alice bf_emma bf_isabella bf_lily bm_daniel bm_fable bm_george bm_lewis ef_dora em_alex ff_siwis hf_alpha hf_beta hm_omega hm_psi if_sara im_nicola jf_alpha jf_gongitsune jf_nezumi jf_tebukuro jm_kumo pf_dora pm_alex pm_santa zf_xiaobei zf_xiaoni zf_xiaoxiao zf_xiaoyi zm_yunjian zm_yunxi zm_yunxia zm_yunyang em_santa"
+            }
+            _ => "",
         }
     }
 }

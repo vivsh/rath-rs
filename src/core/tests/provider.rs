@@ -28,7 +28,9 @@ fn canonical_schemes_round_trip_once() {
         assert!(schemes.insert(provider.as_str().to_owned()));
         assert_eq!(builtin(provider.as_str()), Some(provider));
     }
-    assert_eq!(schemes.len(), 12);
+    assert_eq!(schemes.len(), 14);
+    assert!(schemes.contains("sherpa"));
+    assert!(schemes.contains("whisper"));
     assert!(!schemes.contains("claude"));
     assert!(schemes.contains("fastembed"));
     assert!(schemes.contains("onnx"));

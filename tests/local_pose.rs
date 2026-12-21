@@ -72,7 +72,7 @@ async fn invalid_model_files_are_diagnostic() {
     let model = dir.path().join("pose.onnx");
     let Err(error) = HeadPoseOptions::default()
         .with_model_file(&model)
-        .create("onnx:///6drepnet")
+        .create(rath::local_models::SIXDREPNET)
         .await
     else {
         panic!("missing head weights loaded");
@@ -85,7 +85,7 @@ async fn invalid_model_files_are_diagnostic() {
     std::fs::write(&model, b"bad graph").unwrap();
     let Err(error) = BodyPoseOptions::default()
         .with_model_file(&model)
-        .create("onnx:///yolox-pose-m")
+        .create(rath::local_models::YOLOX_POSE)
         .await
     else {
         panic!("malformed body weights loaded");
@@ -213,7 +213,7 @@ async fn real_body_pose_detects_multiple_people_and_empty_scenes() {
     let dir = fixtures();
     let body = BodyPoseOptions::default()
         .with_model_file(dir.join("yolox-pose.onnx"))
-        .create("onnx:///yolox-pose-m")
+        .create(rath::local_models::YOLOX_POSE)
         .await
         .unwrap();
     let skier = image::open(dir.join("skier.jpg")).unwrap().to_rgba8();
@@ -323,22 +323,25 @@ async fn shared_pose_factory_preserves_borrowed_requests() {
 #[tokio::test]
 async fn pose_validation_precedes_loading() {
     for (url, kind) in [
-        ("onnx:///6drepnet", ErrorKind::Validation),
-        ("onnx:///yolox-pose-m", ErrorKind::UnsupportedCapability),
+        (rath::local_models::SIXDREPNET, ErrorKind::Validation),
+        (
+            rath::local_models::YOLOX_POSE,
+            ErrorKind::UnsupportedCapability,
+        ),
     ] {
         let error = HeadPoseOptions::default().create(url).await.err().unwrap();
         assert_eq!(error.kind(), kind);
     }
     let error = BodyPoseOptions::default()
         .with_model_file("")
-        .create("onnx:///yolox-pose-m")
+        .create(rath::local_models::YOLOX_POSE)
         .await
         .err()
         .unwrap();
     assert_eq!(error.kind(), ErrorKind::Validation);
     let error = BodyPoseOptions::default()
         .with_model_file("missing.onnx")
-        .create("onnx:///6drepnet")
+        .create(rath::local_models::SIXDREPNET)
         .await
         .err()
         .unwrap();
@@ -350,17 +353,17 @@ async fn pose_validation_precedes_loading() {
 #[ignore = "requires separately downloaded pose model and fixture files"]
 async fn real_pose_registry_preserves_file_and_buffer_inputs() {
     let dir = fixtures();
-    let registry = ProviderRegistry::with_builtins();
+    let registry = rath::registry::ProviderRegistry::with_builtins();
     let head = registry
         .head_pose(
-            "onnx:///6drepnet",
+            rath::local_models::SIXDREPNET,
             HeadPoseOptions::default().with_model_file(dir.join("sixdrepnet.onnx")),
         )
         .await
         .unwrap();
     let body = registry
         .body_pose(
-            "onnx:///yolox-pose-m",
+            rath::local_models::YOLOX_POSE,
             BodyPoseOptions::default().with_model_file(dir.join("yolox-pose.onnx")),
         )
         .await

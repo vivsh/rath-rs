@@ -69,7 +69,7 @@ pub enum CacheControl {
 ///
 /// - `provider`: a built-in scheme such as `fal`, `wavespeed`, `krea`, `replicate`, or `openrouter`
 /// - URL path: provider-native model id or endpoint slug
-/// - ONNX models accept no query parameters.
+/// - Local ONNX, Sherpa and Whisper model URLs accept no query parameters.
 /// - Allowed query params for other providers: `temperature`, `thinking`, `api_key_env`, `cache`, `base_url`
 ///
 /// Rejected: fragments, inline credentials, non-empty authority, unknown/duplicate query params.
@@ -78,8 +78,7 @@ pub struct ModelUrl {
     pub(crate) provider: Provider,
     /// Provider-native model id or endpoint slug.
     pub(crate) model: String,
-    /// Reference model used only for request and response compatibility.
-    pub(crate) compatibility_model: Option<String>,
+    pub(crate) protocol_binding: Option<std::sync::Arc<crate::catalog::ProtocolBinding>>,
     /// API key resolved from `api_key_env` at parse time, or `None`.
     pub(crate) api_key: Option<String>,
     /// Custom endpoint URL. `None` means use the provider default.
@@ -131,10 +130,19 @@ pub(crate) fn split_locator(s: &str) -> Result<(&str, &str), RathError> {
 
 /// Builds an operation-local URL after its provider has been resolved by the caller.
 pub(crate) fn parse_parts(provider: Provider, rest: &str, s: &str) -> Result<ModelUrl, RathError> {
-    if provider == Provider::Onnx && rest.contains('?') {
-        return Err(invalid_url(
-            "ONNX model URLs do not accept query parameters".into(),
-        ));
+    if matches!(
+        provider,
+        Provider::Onnx | Provider::Sherpa | Provider::Whisper
+    ) && rest.contains('?')
+    {
+        return Err(invalid_url(format!(
+            "{} model URLs do not accept query parameters",
+            if provider == Provider::Onnx {
+                "ONNX"
+            } else {
+                provider.as_str()
+            }
+        )));
     }
     let (path_authority, query_str) = match rest.split_once('?') {
         Some((p, q)) => (p, Some(q)),
@@ -152,7 +160,7 @@ pub(crate) fn parse_parts(provider: Provider, rest: &str, s: &str) -> Result<Mod
     let url = ModelUrl {
         provider,
         model,
-        compatibility_model: None,
+        protocol_binding: None,
         api_key,
         base_url,
         temperature,
@@ -161,20 +169,6 @@ pub(crate) fn parse_parts(provider: Provider, rest: &str, s: &str) -> Result<Mod
     };
     validate_endpoint(&url)?;
     Ok(url)
-}
-
-/// Returns `true` when Gemini models below version 3.1 need an exit-tool workaround.
-pub(crate) fn gemini_needs_exit_tool(model: &str) -> bool {
-    let model = model.strip_prefix("models/").unwrap_or(model);
-    let model = model.strip_prefix("gemini-").unwrap_or(model);
-    let version = model.split('-').next().unwrap_or(model);
-    let mut parts = version.split('.');
-    let major: u32 = match parts.next().and_then(|s| s.parse().ok()) {
-        Some(n) => n,
-        None => return false,
-    };
-    let minor: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    (major, minor) < (3, 1)
 }
 
 fn parse_provider_scheme(scheme: &str, original: &str) -> Result<Provider, RathError> {
@@ -344,11 +338,14 @@ fn invalid_url(message: String) -> RathError {
 mod tests;
 
 impl ModelUrl {
-    /// Returns the reference contract model, or the bound model for ordinary locators.
-    pub fn contract_model(&self) -> &str {
-        self.compatibility_model.as_deref().unwrap_or(&self.model)
+    /// Selected model-independent protocol profile, when explicitly declared.
+    pub fn protocol_preset(&self) -> Option<crate::catalog::ProtocolPreset> {
+        self.protocol_binding.as_ref().map(|binding| binding.preset)
     }
-
+    /// Native profile and its model-specific parameters, if selected by the registry.
+    pub fn protocol_binding(&self) -> Option<&crate::catalog::ProtocolBinding> {
+        self.protocol_binding.as_deref()
+    }
     /// Provider identity resolved by the locator.
     pub fn provider(&self) -> &Provider {
         &self.provider

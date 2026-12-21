@@ -20,8 +20,8 @@ pub(crate) fn new_image_client(
     url: &ModelUrl,
     options: ImageOptions,
 ) -> Result<ImageClient, RathError> {
-    request::model(url.contract_model())?;
-    request::config(url.contract_model(), options.provider_config.as_ref(), None)?;
+    let mapping = request::model(url)?;
+    request::config(mapping, options.provider_config.as_ref(), None)?;
     Ok(ImageClient::from_backend(GeminiImageBackend {
         http: media::transport()?,
         url: media::resolved_url(url)?,
@@ -31,7 +31,7 @@ pub(crate) fn new_image_client(
 
 impl ImageBackend for GeminiImageBackend {
     fn validate_plan(&self, input: &ImageRequest, count: usize) -> Result<(), RathError> {
-        request::validate_portable(self.url.contract_model(), &self.options, input, count)
+        request::validate_portable(request::model(&self.url)?, &self.options, input, count)
     }
     async fn generate_image(&self, request: &ImageRequest) -> Result<ImageResponse, RathError> {
         ImageBackend::generate_image_with_headers(self, request, &::http::HeaderMap::new()).await

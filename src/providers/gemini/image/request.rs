@@ -4,24 +4,16 @@ use crate::images::{Canvas, ImageData, ImageOptions, ImageRequest};
 use crate::{ModelUrl, Provider, RathError};
 use serde_json::{Map, Value, json};
 
-/// Restricts construction to documented native image models, without runtime model discovery.
-pub(super) fn model(model: &str) -> Result<(), RathError> {
-    match model.trim_start_matches("models/") {
-        "gemini-2.5-flash-image"
-        | "gemini-3.1-flash-image"
-        | "gemini-3.1-flash-lite-image"
-        | "gemini-3-pro-image"
-        | "gemini-nano-banana-2.1" => Ok(()),
-        _ => Err(RathError::unsupported(
-            Provider::Gemini,
-            "image generation for this model",
-        )),
-    }
+/// The configured native image mapping, selected without model discovery.
+pub(super) fn model(url: &ModelUrl) -> Result<&crate::catalog::NativeImageMapping, RathError> {
+    url.protocol_binding()
+        .and_then(|binding| binding.parameters.image.as_ref())
+        .ok_or_else(|| RathError::unsupported(Provider::Gemini, "image generation mapping"))
 }
 
 /// Rejects native schema extensions that cannot be represented faithfully by this adapter.
 pub(super) fn config(
-    model: &str,
+    model: &crate::catalog::NativeImageMapping,
     defaults: Option<&Value>,
     request: Option<&Value>,
 ) -> Result<Map<String, Value>, RathError> {
@@ -42,7 +34,10 @@ pub(super) fn config(
 }
 
 /// Validates recognized native dimensions, including model-specific aspect ratio restrictions.
-fn image_config(model: &str, image: &Value) -> Result<(), RathError> {
+fn image_config(
+    model: &crate::catalog::NativeImageMapping,
+    image: &Value,
+) -> Result<(), RathError> {
     let fields = media::config(Some(image), None, &["aspectRatio", "imageSize"])?;
     if let Some(size) = fields.get("imageSize") {
         validate_size(model, size.as_str())?;
@@ -51,7 +46,7 @@ fn image_config(model: &str, image: &Value) -> Result<(), RathError> {
         let ratio = ratio
             .as_str()
             .ok_or_else(|| media::invalid("Gemini aspectRatio must be a string"))?;
-        if !ratios(model).contains(&ratio) {
+        if !model.canvas.accepts_ratio_label(ratio) {
             return Err(media::invalid(
                 "unsupported Gemini image aspectRatio for this model",
             ));
@@ -60,25 +55,9 @@ fn image_config(model: &str, image: &Value) -> Result<(), RathError> {
     Ok(())
 }
 
-/// Returns the exact aspect-ratio labels accepted by the bound generateContent model.
-fn ratios(model: &str) -> &'static [&'static str] {
-    const RATIOS: &[&str] = &[
-        "1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9", "1:4", "4:1",
-        "1:8", "8:1",
-    ];
-    if matches!(
-        model.trim_start_matches("models/"),
-        "gemini-3.1-flash-image" | "gemini-nano-banana-2.1"
-    ) {
-        RATIOS
-    } else {
-        &RATIOS[..10]
-    }
-}
-
 /// Checks portable requirements against Gemini's generateContent transport without reading assets.
 pub(super) fn validate_portable(
-    model: &str,
+    model: &crate::catalog::NativeImageMapping,
     options: &ImageOptions,
     request: &ImageRequest,
     count: usize,
@@ -109,12 +88,13 @@ pub(super) fn validate_portable(
                 "resolution tier conflicts with native imageSize",
             ));
         }
-        resolution.label(size_labels(model))?;
+        model.canvas.resolution_label(resolution)?;
     }
     if let Some(canvas) = settings.canvas() {
-        if canvas.ratio_label(ratios(model)).is_none() {
+        if !matches!(canvas, Canvas::AspectRatio { .. }) {
             return Err(unsupported("requested image canvas"));
         }
+        model.canvas.ratio_value(canvas)?;
         if [options.provider_config.as_ref(), request.provider_config()]
             .into_iter()
             .flatten()
@@ -126,16 +106,7 @@ pub(super) fn validate_portable(
             return Err(media::invalid("canvas conflicts with native aspectRatio"));
         }
     }
-    let max_refs = match model.trim_start_matches("models/") {
-        "gemini-2.5-flash-image" => 3,
-        "gemini-3.1-flash-image" | "gemini-3-pro-image" | "gemini-nano-banana-2.1" => 14,
-        _ => 0,
-    };
-    if count > max_refs {
-        return Err(unsupported(
-            "requested image reference count for this model",
-        ));
-    }
+    model.limits.check(request, count)?;
     for reference in request.references() {
         match reference {
             ImageData::Base64 { mime_type, .. }
@@ -154,22 +125,16 @@ pub(super) fn validate_portable(
 }
 
 /// Size is a Gemini resolution label, never guessed from arbitrary pixel dimensions.
-fn validate_size(model: &str, size: Option<&str>) -> Result<(), RathError> {
-    if size.is_some_and(|size| size_labels(model).contains(&size)) {
+fn validate_size(
+    model: &crate::catalog::NativeImageMapping,
+    size: Option<&str>,
+) -> Result<(), RathError> {
+    if size.is_some_and(|size| model.canvas.accepts_resolution_label(size)) {
         Ok(())
     } else {
         Err(media::invalid(
             "unsupported Gemini imageSize for this model",
         ))
-    }
-}
-
-fn size_labels(model: &str) -> &'static [&'static str] {
-    match model.trim_start_matches("models/") {
-        "gemini-3.1-flash-lite-image" => &["1K"],
-        "gemini-3.1-flash-image" => &["512", "1K", "2K", "4K"],
-        "gemini-3-pro-image" | "gemini-nano-banana-2.1" => &["1K", "2K", "4K"],
-        _ => &[],
     }
 }
 
@@ -182,8 +147,9 @@ pub(super) fn payload(
     if request.prompt().trim().is_empty() {
         return Err(media::invalid("Gemini image prompt must not be blank"));
     }
+    let mapping = model(url)?;
     let mut payload = Value::Object(config(
-        url.contract_model(),
+        mapping,
         options.provider_config.as_ref(),
         request.provider_config(),
     )?);
@@ -192,7 +158,7 @@ pub(super) fn payload(
         .cloned()
         .unwrap_or_else(|| json!({}));
     if let Some(size) = request.size() {
-        validate_size(url.contract_model(), Some(size))?;
+        validate_size(mapping, Some(size))?;
         let mut image = generation
             .get("imageConfig")
             .cloned()
@@ -202,15 +168,11 @@ pub(super) fn payload(
     }
     if let Some(resolution) = request.settings().resolution() {
         generation["imageConfig"]["imageSize"] =
-            json!(resolution.label(size_labels(url.contract_model()))?);
+            json!(mapping.canvas.resolution_label(resolution)?);
     }
     generation["responseModalities"] = json!(["TEXT", "IMAGE"]);
     if let Some(canvas @ Canvas::AspectRatio { .. }) = request.settings().canvas() {
-        generation["imageConfig"]["aspectRatio"] = json!(
-            canvas
-                .ratio_label(ratios(url.contract_model()))
-                .ok_or_else(|| media::invalid("unsupported Gemini image aspect ratio"))?
-        );
+        generation["imageConfig"]["aspectRatio"] = json!(mapping.canvas.ratio_value(canvas)?);
     }
     payload["generationConfig"] = generation;
     let mut parts = vec![json!({"text":request.prompt()})];

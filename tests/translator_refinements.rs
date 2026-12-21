@@ -16,7 +16,7 @@ use rath::images::{
 };
 use rath::registry::{
     CanvasMapping, DurationEncoding, DurationField, FieldPath, InputFields, PromptField,
-    ProviderRegistry, SizeEncoding, Translator,
+    SizeEncoding, Translator,
 };
 use rath::video::{
     DialogueOrder, DialogueSource, ReferenceOrder, VideoData, VideoInput, VideoOptions,
@@ -445,7 +445,7 @@ async fn verified_pilots_send_exact_geometry_and_duration() {
         wire::json(wire::ack("fal-ai/veo3.1")),
         wire::json(json!({"code":200,"data":{"id":"img","status":"created"}})),
     ]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_video_translator(
             "fal:///fal-ai/veo3.1",
             VideoTranslator::generate()
@@ -804,7 +804,7 @@ async fn motion_extension_and_dialogue_use_distinct_roles() {
         wire::json(json!({"code":200,"data":{"id":"extension","status":"created"}})),
         wire::json(json!({"code":200,"data":{"id":"dialogue","status":"created"}})),
     ]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_video_translator(
             "wavespeed:///kwaivgi/kling-v2.6-pro/motion-control",
             VideoTranslator::motion_transfer("image", "video")
@@ -910,7 +910,7 @@ async fn audio_roles_and_nested_voice_fields_reach_fal() {
         wire::json(wire::ack("fixture/music")),
         wire::json(wire::ack("fixture/stt")),
     ]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_speech_translator(
             "fal:///fixture/speech",
             SpeechTranslator::synthesize("text")
@@ -1102,7 +1102,7 @@ async fn normalized_openrouter_extension_and_upscale_submit() {
         wire::json(json!({"id":"extend","polling_url":"/videos/extend","status":"pending"})),
         wire::json(json!({"id":"upscale","polling_url":"/videos/upscale","status":"pending"})),
     ]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_video_translator(
             "openrouter:///x-ai/grok-imagine-video",
             VideoTranslator::openrouter(),
@@ -1152,3 +1152,6 @@ async fn normalized_openrouter_extension_and_upscale_submit() {
         ]
     );
 }
+
+#[path = "support/catalog.rs"]
+mod catalog_fixture;

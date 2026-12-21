@@ -6,6 +6,18 @@ use std::{collections::BTreeMap, fmt, sync::Arc};
 /// Writes model inputs without I/O. Both preflight and submission may invoke the mapper.
 /// Reject unsupported settings or roles. Transport, callbacks and decoding stay provider-owned.
 pub trait Translator<R>: Send + Sync {
+    /// Shared voice identity namespace declared by a speech mapping.
+    fn voice_scope(&self) -> Option<&str> {
+        None
+    }
+    /// Explicit file result projection, when the model declares a compatible layout.
+    fn file_result(&self) -> Option<&super::FileResult> {
+        None
+    }
+    /// Explicit response projection for a compatible transcript envelope.
+    fn text_result(&self) -> Option<&super::TextResult> {
+        None
+    }
     /// Maps this request into the checked fields, or fails before dispatch.
     fn translate(
         &self,
@@ -38,10 +50,27 @@ impl<R> fmt::Debug for dyn Translator<R> {
 pub(crate) type Selection<R> = Option<Arc<dyn Translator<R>>>;
 pub(crate) type ImageMapping = dyn for<'a> Translator<crate::images::ImagePlan<'a>>;
 pub(super) type Predicate = Box<dyn Fn(&str) -> bool + Send + Sync>;
-pub(super) struct Rule<T: ?Sized> {
+/// Selection priority; catalogue entries can be deliberately replaced by later loads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum RuleSource {
+    Explicit,
+    CatalogueExact,
+    CatalogueFamily(Option<crate::catalog::ModelGuard>),
+}
+impl RuleSource {
+    fn priority(&self) -> u8 {
+        match self {
+            Self::Explicit => 3,
+            Self::CatalogueExact => 2,
+            Self::CatalogueFamily(_) => 1,
+        }
+    }
+}
+pub(super) struct Rule<T> {
     path: String,
     predicate: Option<Predicate>,
-    translator: Arc<T>,
+    translator: T,
+    source: RuleSource,
 }
 pub(super) type Mappings<T> = BTreeMap<String, Vec<Rule<T>>>;
 
@@ -60,7 +89,7 @@ fn ends_with(path: &str, tail: &str) -> bool {
 }
 
 /// A wildcard consumes zero or more whole segments. Prefix and suffix cannot reuse a segment.
-pub(super) fn matches(pattern: &str, model: &str) -> bool {
+pub(crate) fn matches(pattern: &str, model: &str) -> bool {
     let Some((head, tail)) = wildcard(pattern) else {
         return model == pattern;
     };
@@ -98,18 +127,50 @@ pub(super) fn intersection(a: &str, b: &str) -> Option<String> {
 }
 
 /// Rejects unconditional overlaps before publishing a rule. Never probe arbitrary guards.
-pub(super) fn register<T: ?Sized>(
+pub(super) fn register<T>(
     registrations: &mut Mappings<T>,
     provider: &Provider,
     path: &str,
     predicate: Option<Predicate>,
-    translator: Arc<T>,
+    translator: T,
     capability: &str,
+) -> Result<(), RathError> {
+    register_rule(
+        registrations,
+        provider,
+        path,
+        predicate,
+        translator,
+        capability,
+        RuleSource::Explicit,
+    )
+}
+
+pub(super) fn register_rule<T>(
+    registrations: &mut Mappings<T>,
+    provider: &Provider,
+    path: &str,
+    predicate: Option<Predicate>,
+    translator: T,
+    capability: &str,
+    source: RuleSource,
 ) -> Result<(), RathError> {
     let scheme = provider.as_str();
     let entries = registrations.entry(scheme.into()).or_default();
+    if source != RuleSource::Explicit
+        && let Some(existing) = entries
+            .iter_mut()
+            .find(|r| r.path == path && r.source == source)
+    {
+        existing.translator = translator;
+        existing.predicate = predicate;
+        return Ok(());
+    }
     if predicate.is_none() {
-        for existing in entries.iter().filter(|r| r.predicate.is_none()) {
+        for existing in entries
+            .iter()
+            .filter(|r| r.predicate.is_none() && r.source.priority() == source.priority())
+        {
             if let Some(sample) = intersection(&existing.path, path)
                 && super::url::valid_path(provider, &sample)
             {
@@ -127,62 +188,66 @@ pub(super) fn register<T: ?Sized>(
         path: path.into(),
         predicate,
         translator,
+        source,
     });
     Ok(())
 }
 
 /// Evaluates scoped guards once at construction and rejects ambiguous or conflicting contracts.
-pub(super) fn select<T: ?Sized>(
+pub(super) fn select<T: Clone>(
     registrations: &Mappings<T>,
     url: &ModelUrl,
     capability: &str,
-) -> Result<Option<Arc<T>>, RathError> {
+) -> Result<Option<T>, RathError> {
     let scheme = url.provider().as_str();
     let Some(entries) = registrations.get(scheme) else {
         return Ok(None);
     };
-    let model = url.model();
-    let mut scoped = entries
-        .iter()
-        .enumerate()
-        .filter(|(_, entry)| matches(&entry.path, model))
-        .peekable();
-    // An unrelated translator must not narrow the factory's own locator grammar.
-    if scoped.peek().is_none() {
-        return Ok(None);
+    for priority in (1..=3).rev() {
+        let model = if priority == 3 {
+            url.model()
+        } else {
+            crate::catalog::canonical_model(url.provider(), url.model())
+        };
+        let mut scoped = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.source.priority() == priority && matches(&entry.path, model))
+            .peekable();
+        // Unrelated entries cannot narrow the locator grammar.
+        if scoped.peek().is_none() {
+            continue;
+        }
+        if !(if priority == 3 {
+            super::routing::valid_model_path(url)
+        } else {
+            super::url::valid_path(url.provider(), model)
+        }) {
+            return Err(RathError::new(
+                ErrorKind::Validation,
+                "invalid translator model path",
+            ));
+        }
+        let mut matching =
+            scoped.filter(|(_, entry)| entry.predicate.as_ref().is_none_or(|guard| guard(model)));
+        let Some((first, selected)) = matching.next() else {
+            continue;
+        };
+        if let Some((second, other)) = matching.next() {
+            return Err(RathError::new(
+                ErrorKind::Validation,
+                format!(
+                    "multiple {capability} translators match {scheme}:///{model}: #{} {scheme}:///{} and #{} {scheme}:///{}",
+                    first + 1,
+                    selected.path,
+                    second + 1,
+                    other.path
+                ),
+            ));
+        }
+        return Ok(Some(selected.translator.clone()));
     }
-    if !super::routing::valid_model_path(url) {
-        return Err(RathError::new(
-            ErrorKind::Validation,
-            "invalid translator model path",
-        ));
-    }
-    let mut matching =
-        scoped.filter(|(_, entry)| entry.predicate.as_ref().is_none_or(|guard| guard(model)));
-    let Some((first, selected)) = matching.next() else {
-        return Ok(None);
-    };
-    if let Some((second, other)) = matching.next() {
-        return Err(RathError::new(
-            ErrorKind::Validation,
-            format!(
-                "multiple {capability} translators match {scheme}:///{model}: #{} {scheme}:///{} and #{} {scheme}:///{}",
-                first + 1,
-                selected.path,
-                second + 1,
-                other.path
-            ),
-        ));
-    }
-    if url.compatibility_model.is_some() {
-        return Err(RathError::new(
-            ErrorKind::Validation,
-            format!(
-                "choose either a {capability} translator or a compatibility declaration for {scheme}:///{model}"
-            ),
-        ));
-    }
-    Ok(Some(Arc::clone(&selected.translator)))
+    Ok(None)
 }
 
 /// Per-request model inputs. Native overrides take precedence over defaults.
@@ -361,7 +426,14 @@ pub(crate) fn fields<R>(
     defaults: Option<&Value>,
     overrides: Option<&Value>,
 ) -> Result<Map<String, Value>, RathError> {
-    fields_with_mode(translator, model, request, defaults, overrides, false)
+    fields_with_mode(
+        translator,
+        crate::catalog::fixture_contract(model),
+        request,
+        defaults,
+        overrides,
+        false,
+    )
 }
 
 /// Runs the same checked translation in preflight or payload mode without retaining any inputs.
@@ -441,3 +513,25 @@ pub(crate) fn put(
 #[cfg(test)]
 #[path = "tests/translation.rs"]
 mod tests;
+
+/// One selected model contract, either a typed mapper or a native provider profile.
+pub(super) enum MediaBinding<T: ?Sized> {
+    Translator(Arc<T>),
+    Protocol(Arc<crate::catalog::ProtocolBinding>),
+}
+impl<T: ?Sized> Clone for MediaBinding<T> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Translator(mapping) => Self::Translator(Arc::clone(mapping)),
+            Self::Protocol(binding) => Self::Protocol(Arc::clone(binding)),
+        }
+    }
+}
+impl<T: ?Sized> MediaBinding<T> {
+    pub(super) fn preset(&self) -> Option<crate::catalog::ProtocolPreset> {
+        match self {
+            Self::Translator(_) => None,
+            Self::Protocol(binding) => Some(binding.preset),
+        }
+    }
+}

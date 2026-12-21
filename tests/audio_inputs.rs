@@ -13,7 +13,7 @@ use rath::audio::{
     stt::{SttRequest, SttSettings, SttTranslator},
     voice::Voice,
 };
-use rath::registry::{InputFields, ProviderRegistry, Translator};
+use rath::registry::{InputFields, Translator};
 use rath::{ErrorKind, JobReceipt, RathError, Submission};
 use serde_json::{Value, json};
 
@@ -82,7 +82,7 @@ async fn registered_audio_roles_and_references_reach_queue() {
         wire::json(wire::ack("studio/sound")),
         wire::json(wire::ack("studio/music")),
     ]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_speech_translator(
             "fal:///studio/speech/**",
             SpeechTranslator::convert("source").with_voice("target"),
@@ -378,3 +378,6 @@ fn single_reference_and_edit_preserve_their_roles() {
         json!({"prompt":"Thunder","audio_url":"https://media.example/recorded.wav"})
     );
 }
+
+#[path = "support/catalog.rs"]
+mod catalog_fixture;

@@ -58,9 +58,12 @@ super::client::vision_client!(
 impl HeadPoseEstimator {
     /// Opens a local 6DRepNet head pose model. Missing or incompatible ONNX files fail before inference.
     pub async fn load(path: impl Into<std::path::PathBuf>) -> Result<Self, crate::RathError> {
-        HeadPoseOptions::default()
-            .with_model_file(path)
-            .create("onnx:///6drepnet")
-            .await
+        let url = crate::ModelUrl::parse(crate::local_models::SIXDREPNET)?;
+        crate::registry::ProviderFactory::create(
+            &crate::registry::BuiltinProviderFactory,
+            &url,
+            HeadPoseOptions::default().with_model_file(path),
+        )
+        .await
     }
 }

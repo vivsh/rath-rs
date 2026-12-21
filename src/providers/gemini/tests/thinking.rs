@@ -4,7 +4,8 @@ use serde_json::json;
 /// Build the shared generation/counting payload without making provider calls.
 fn payload(model: &str, thinking: Option<ThinkingLevel>, minimal: bool) -> Value {
     let client = Gemini::with_model("test", GeminiModel::Custom(model.into())).unwrap();
-    let options = LlmOptions::default().with_thinking(thinking);
+    let mut options = LlmOptions::default().with_thinking(thinking);
+    options.translator = crate::catalog::fixture_llm_policy(model);
     serde_json::to_value(
         request::build_request(&client, model, &options, &[Message::user("hello")], minimal)
             .unwrap()
@@ -75,5 +76,47 @@ fn minimal_counting_omits_thinking() {
     ] {
         let body = payload(model, Some(ThinkingLevel::High), true);
         assert!(body["generationConfig"]["thinkingConfig"].is_null());
+    }
+}
+
+/// Application policy decides the actual depth values for both Gemini encodings.
+#[test]
+fn custom_thinking_values_are_applied_to_the_wire() {
+    use crate::llm::{GeminiThinkingLevel, LlmTranslator, ThinkingMapping};
+    let model = "custom-model";
+    let client = Gemini::with_model("test", GeminiModel::Custom(model.into())).unwrap();
+    for (mapping, expected) in [
+        (
+            ThinkingMapping::GeminiBudgets {
+                off: 0,
+                low: 32,
+                medium: 128,
+                high: 512,
+                xhigh: 1024,
+            },
+            json!({"thinkingBudget":128}),
+        ),
+        (
+            ThinkingMapping::GeminiLevels {
+                off: GeminiThinkingLevel::Minimal,
+                low: GeminiThinkingLevel::Minimal,
+                medium: GeminiThinkingLevel::Low,
+                high: GeminiThinkingLevel::Medium,
+                xhigh: GeminiThinkingLevel::High,
+            },
+            json!({"thinkingLevel":"LOW"}),
+        ),
+    ] {
+        let mut options = LlmOptions::default().with_thinking(Some(ThinkingLevel::Medium));
+        options.translator = Some(std::sync::Arc::new(
+            LlmTranslator::default().with_thinking(mapping),
+        ));
+        let body = serde_json::to_value(
+            request::build_request(&client, model, &options, &[Message::user("hello")], false)
+                .unwrap()
+                .build(),
+        )
+        .unwrap();
+        assert_eq!(body["generationConfig"]["thinkingConfig"], expected);
     }
 }

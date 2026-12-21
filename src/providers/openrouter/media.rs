@@ -19,9 +19,6 @@ use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 
 const IMAGE: &str = "image generation";
-const QWEN_RATIOS: &[&str] = &[
-    "1:1", "1:2", "1:4", "2:1", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "9:16", "16:9",
-];
 
 struct OpenRouterMediaClient<M: ?Sized> {
     translator: Arc<M>,
@@ -29,7 +26,6 @@ struct OpenRouterMediaClient<M: ?Sized> {
     api_key: String,
     endpoint: String,
     model: String,
-    compatibility_model: Option<String>,
     provider_config: Option<Value>,
 }
 
@@ -38,28 +34,70 @@ pub(crate) fn new_image_client(
     url: &ModelUrl,
     options: ImageOptions,
 ) -> Result<ImageClient, RathError> {
+    let binding = url.protocol_binding.clone();
     OpenRouterMediaClient::new(
         url,
         "images",
         options.provider_config,
-        options
-            .translator
-            .unwrap_or_else(|| Arc::new(translate_image)),
+        options.translator.unwrap_or_else(|| {
+            Arc::new(
+                move |_: &str, plan: &ImagePlan<'_>, fields: &mut InputFields| {
+                    translate_image(
+                        binding.as_ref().and_then(|b| b.parameters.image.as_ref()),
+                        plan,
+                        fields,
+                    )
+                },
+            )
+        }),
     )
     .map(ImageClient::from_backend)
 }
 
 /// Builds a model-bound client for the buffered OpenRouter speech endpoint.
 pub(crate) fn new_tts_client(url: &ModelUrl, options: TtsOptions) -> Result<TtsClient, RathError> {
+    reject_binary_projection(options.translator.as_deref())?;
     OpenRouterMediaClient::new(
         url,
         "audio/speech",
         options.provider_config,
-        options
-            .translator
-            .unwrap_or_else(|| Arc::new(speech::openrouter)),
+        options.translator.unwrap_or_else(|| {
+            Arc::new(NativeSpeech {
+                binding: url.protocol_binding.clone(),
+            })
+        }),
     )
     .map(TtsClient::from_backend)
+}
+
+/// Retains the native speech policy with the selected translator, including its voice identity scope.
+struct NativeSpeech {
+    binding: Option<Arc<crate::catalog::ProtocolBinding>>,
+}
+impl crate::registry::Translator<TtsRequest> for NativeSpeech {
+    fn translate(
+        &self,
+        _model: &str,
+        request: &TtsRequest,
+        fields: &mut InputFields,
+    ) -> Result<(), RathError> {
+        speech::openrouter(
+            self.binding
+                .as_ref()
+                .and_then(|binding| binding.parameters.speech.as_ref()),
+            request,
+            fields,
+        )
+    }
+    fn voice_scope(&self) -> Option<&str> {
+        self.binding
+            .as_ref()?
+            .parameters
+            .speech
+            .as_ref()?
+            .voice_scope
+            .as_deref()
+    }
 }
 
 /// Binds a Seed Audio sound-effect model to the buffered speech endpoint.
@@ -67,16 +105,51 @@ pub(crate) fn new_sound_client(
     url: &ModelUrl,
     options: SoundOptions,
 ) -> Result<SoundClient, RathError> {
-    if options.translator.is_none() && url.contract_model() != "bytedance-seed/seed-audio-1-5" {
+    reject_binary_projection(options.translator.as_deref())?;
+    let binding = url.protocol_binding.clone();
+    if options.translator.is_none()
+        && binding
+            .as_ref()
+            .and_then(|b| b.parameters.sound.as_ref())
+            .is_none()
+    {
         return Err(RathError::unsupported(Provider::OpenRouter, "sound model"));
     }
     OpenRouterMediaClient::new(
         url,
         "audio/speech",
         options.provider_config,
-        options.translator.unwrap_or_else(|| Arc::new(seed_sound)),
+        options.translator.unwrap_or_else(|| {
+            Arc::new(
+                move |_: &str, request: &SoundRequest, fields: &mut InputFields| {
+                    let mapping = binding
+                        .as_ref()
+                        .and_then(|b| b.parameters.sound.as_ref())
+                        .ok_or_else(|| {
+                            RathError::unsupported(Provider::OpenRouter, "sound mapping")
+                        })?;
+                    mapped_sound(mapping, request, fields)
+                },
+            )
+        }),
     )
     .map(SoundClient::from_backend)
+}
+
+/// Buffered audio is a binary HTTP response and cannot supply a JSON field projection.
+fn reject_binary_projection<R>(
+    translator: Option<&dyn crate::registry::Translator<R>>,
+) -> Result<(), RathError> {
+    if translator
+        .and_then(|mapper| mapper.file_result())
+        .is_some_and(|result| !matches!(result, crate::registry::FileResult::ProviderDefault))
+    {
+        return Err(RathError::unsupported(
+            Provider::OpenRouter,
+            "JSON file projection for buffered audio",
+        ));
+    }
+    Ok(())
 }
 
 impl<M: ?Sized> OpenRouterMediaClient<M> {
@@ -109,7 +182,6 @@ impl<M: ?Sized> OpenRouterMediaClient<M> {
             api_key: required_api_key(url, DEFAULT_API_KEY_ENV)?,
             endpoint: format!("{}/{path}", base_url.trim_end_matches('/')),
             model: url.model.clone(),
-            compatibility_model: url.compatibility_model.clone(),
             provider_config,
         })
     }
@@ -127,7 +199,7 @@ impl<M: ?Sized> OpenRouterMediaClient<M> {
     {
         let mut fields = crate::registry::translation::fields_with_mode(
             self.translator.as_ref(),
-            self.compatibility_model.as_deref().unwrap_or(&self.model),
+            &self.model,
             request,
             self.provider_config.as_ref(),
             overrides,
@@ -167,19 +239,15 @@ impl<M: ?Sized> OpenRouterMediaClient<M> {
     }
 }
 
-/// Checks Qwen limits against the complete set of native inputs, even for pending plans.
-fn validate_qwen_image(
+/// Checks the declared limits and native conflicts before encoding image references.
+fn validate_image_mapping(
+    mapping: &crate::catalog::NativeImageMapping,
     fields: &InputFields,
     request: &ImageRequest,
     count: usize,
 ) -> Result<(), RathError> {
+    mapping.limits.check(request, count)?;
     let native = |key: &str| fields.get_native(key).is_some();
-    if count > 3 {
-        return Err(RathError::unsupported(
-            Provider::OpenRouter,
-            "more than three Qwen Image 3 Pro references",
-        ));
-    }
     if count > 0 && native("input_references") {
         return Err(RathError::new(
             ErrorKind::Validation,
@@ -187,24 +255,15 @@ fn validate_qwen_image(
         ));
     }
     let settings = request.settings();
-    if settings.count().is_some_and(|n| n > 6) {
-        return Err(RathError::unsupported(
-            Provider::OpenRouter,
-            "more than six Qwen Image 3 Pro outputs",
-        ));
-    }
-    if settings
-        .format()
-        .is_some_and(|f| f != crate::images::ImageFormat::Png)
-    {
-        return Err(RathError::unsupported(
-            Provider::OpenRouter,
-            "Qwen Image 3 Pro output other than PNG",
-        ));
-    }
     for (specified, key) in [
-        (settings.count().is_some(), "n"),
-        (settings.format().is_some(), "output_format"),
+        (
+            settings.count().is_some(),
+            mapping.count_field.as_deref().unwrap_or("n"),
+        ),
+        (
+            settings.format().is_some(),
+            mapping.format_field.as_deref().unwrap_or("output_format"),
+        ),
         (
             settings.canvas().is_some() || settings.resolution().is_some(),
             "size",
@@ -223,29 +282,7 @@ fn validate_qwen_image(
             ));
         }
     }
-    if let Some(canvas @ crate::images::Canvas::AspectRatio { .. }) = settings.canvas()
-        && canvas.ratio_label(QWEN_RATIOS).is_none()
-    {
-        return Err(RathError::unsupported(
-            Provider::OpenRouter,
-            "requested Qwen Image 3 Pro aspect ratio",
-        ));
-    }
-    if let Some(crate::images::Canvas::Exact { width, height }) = settings.canvas() {
-        let pixels = u64::from(width) * u64::from(height);
-        if !(262_144..=4_194_304).contains(&pixels)
-            || u64::from(width.max(height)) > 8 * u64::from(width.min(height))
-        {
-            return Err(RathError::new(
-                ErrorKind::UnsupportedCapability,
-                "Qwen Image 3 Pro requires 262144 to 4194304 pixels and an aspect ratio within 8:1",
-            ));
-        }
-    }
-    if let Some(resolution) = settings.resolution() {
-        resolution.label(&["1K", "2K"])?;
-    }
-    Ok(())
+    mapping.apply(settings, &mut InputFields::new(None, None)?)
 }
 
 impl ImageBackend for OpenRouterMediaClient<crate::registry::translation::ImageMapping> {
@@ -282,7 +319,8 @@ impl ImageBackend for OpenRouterMediaClient<crate::registry::translation::ImageM
             IMAGE,
             &[&self.api_key],
             |raw, wire| {
-                let mut output = decode_images(raw, &self.api_key)?.checked(request.settings())?;
+                let mut output = decode_images(raw, &self.api_key, self.translator.file_result())?
+                    .checked(request.settings())?;
                 output.provider_cost = super::usage::cost(wire)?;
                 Ok(output)
             },
@@ -294,12 +332,16 @@ impl ImageBackend for OpenRouterMediaClient<crate::registry::translation::ImageM
 impl OpenRouterMediaClient<dyn crate::registry::Translator<TtsRequest>> {
     /// Builds the model-bound speech payload for offline validation and submission.
     fn speech_payload(&self, request: &TtsRequest) -> Result<Value, RathError> {
-        speech::validate_translated_input(Provider::OpenRouter, &self.model, request).map_err(
-            |e| {
-                e.with_context(Provider::OpenRouter, speech::OPERATION)
-                    .sanitized(&[&self.api_key])
-            },
-        )?;
+        speech::validate_translated_input(
+            Provider::OpenRouter,
+            &self.model,
+            self.translator.voice_scope(),
+            request,
+        )
+        .map_err(|e| {
+            e.with_context(Provider::OpenRouter, speech::OPERATION)
+                .sanitized(&[&self.api_key])
+        })?;
         let payload =
             self.translated(request, request.provider_config(), speech::OPERATION, false)?;
         speech::validate_buffered(&payload)?;
@@ -340,51 +382,19 @@ impl TtsBackend for OpenRouterMediaClient<dyn crate::registry::Translator<TtsReq
 }
 
 /// Encodes a sound-only cue for Seed. Bracketed text directs effects in the speech API.
-fn seed_sound(_: &str, request: &SoundRequest, fields: &mut InputFields) -> Result<(), RathError> {
-    if request.settings().format().is_some() {
+fn mapped_sound(
+    mapping: &crate::catalog::NativeSoundMapping,
+    request: &SoundRequest,
+    fields: &mut InputFields,
+) -> Result<(), RathError> {
+    let payload = mapping.fields(Provider::OpenRouter, request, fields)?;
+    if payload.get("response_format").is_some_and(|v| {
+        !v.as_str()
+            .is_some_and(|label| mapping.encodings.iter().any(|encoding| encoding == label))
+    }) {
         return Err(RathError::unsupported(
             Provider::OpenRouter,
-            "portable sound output format",
-        ));
-    }
-    request.input().validate_prompt_only(request.references())?;
-    let brief = request.prompt.trim();
-    if brief.is_empty() {
-        return Err(RathError::new(
-            ErrorKind::Validation,
-            "sound prompt must not be blank",
-        ));
-    }
-    if request
-        .settings()
-        .duration_seconds()
-        .or(request.duration_seconds)
-        .is_some()
-    {
-        return Err(RathError::unsupported(
-            Provider::OpenRouter,
-            "Seed Audio target duration",
-        ));
-    }
-    if request.settings().looped().or(request.looped) == Some(true) {
-        return Err(RathError::unsupported(
-            Provider::OpenRouter,
-            "seamless Seed Audio loops",
-        ));
-    }
-    let cue = if brief.starts_with('[') && brief.ends_with(']') {
-        brief.to_owned()
-    } else {
-        format!("[{brief}]")
-    };
-    let payload = fields.native();
-    if payload
-        .get("response_format")
-        .is_some_and(|v| !matches!(v.as_str(), Some("mp3" | "pcm")))
-    {
-        return Err(RathError::unsupported(
-            Provider::OpenRouter,
-            "Seed Audio encoding other than MP3 or PCM",
+            "requested sound encoding",
         ));
     }
     if payload.get("stream_format").is_some_and(|v| v != "audio")
@@ -397,10 +407,10 @@ fn seed_sound(_: &str, request: &SoundRequest, fields: &mut InputFields) -> Resu
     {
         return Err(RathError::unsupported(
             Provider::OpenRouter,
-            "Seed Audio output other than one audio track",
+            "sound output other than one audio track",
         ));
     }
-    fields.insert("input", Value::String(cue))
+    fields.extend(payload)
 }
 
 impl OpenRouterMediaClient<dyn crate::registry::Translator<SoundRequest>> {
@@ -467,7 +477,7 @@ impl SoundBackend for OpenRouterMediaClient<dyn crate::registry::Translator<Soun
 
 /// Applies typed inputs above the caller's native image settings.
 fn translate_image(
-    model: &str,
+    mapping: Option<&crate::catalog::NativeImageMapping>,
     plan: &ImagePlan<'_>,
     fields: &mut InputFields,
 ) -> Result<(), RathError> {
@@ -485,13 +495,13 @@ fn translate_image(
         ));
     }
     if count > 0 || !request.settings().is_empty() {
-        if model != "qwen/qwen-image-3-pro" {
-            return Err(RathError::unsupported(
+        let mapping = mapping.ok_or_else(|| {
+            RathError::unsupported(
                 Provider::OpenRouter,
                 "portable image controls for this model",
-            ));
-        }
-        validate_qwen_image(fields, request, count)?;
+            )
+        })?;
+        validate_image_mapping(mapping, fields, request, count)?;
     }
     if fields.validation_only() || matches!(plan, ImagePlan::Pending { .. }) {
         return Ok(());
@@ -499,24 +509,14 @@ fn translate_image(
     fields.take_native("prompt");
     fields.insert("prompt", json!(request.prompt()))?;
     if let Some(size) = request.size() {
-        fields.take_native("size");
-        fields.insert("size", json!(size))?;
+        let key = mapping
+            .and_then(|mapping| mapping.legacy_size_field.as_deref())
+            .unwrap_or("size");
+        fields.take_native(key);
+        fields.insert(key, json!(size))?;
     }
-    if let Some(crate::images::Canvas::Exact { width, height }) = request.settings().canvas() {
-        fields.insert("size", json!(format!("{width}x{height}")))?;
-    }
-    if let Some(resolution) = request.settings().resolution() {
-        fields.insert("resolution", json!(resolution.label(&["1K", "2K"])?))?;
-    }
-    if let Some(ratio) = request
-        .settings()
-        .canvas()
-        .and_then(|c| c.ratio_label(QWEN_RATIOS))
-    {
-        fields.insert("aspect_ratio", json!(ratio))?;
-    }
-    if let Some(count) = request.settings().count() {
-        fields.insert("n", json!(count))?;
+    if let Some(mapping) = mapping {
+        mapping.apply(request.settings(), fields)?;
     }
     if !request.references().is_empty() {
         fields.insert(
@@ -536,7 +536,31 @@ fn translate_image(
 }
 
 /// Produces typed images and retains native metadata without a second copy of the encoded bytes.
-fn decode_images(mut raw: Value, api_key: &str) -> Result<ImageResponse, RathError> {
+fn decode_images(
+    mut raw: Value,
+    api_key: &str,
+    projection: Option<&crate::registry::FileResult>,
+) -> Result<ImageResponse, RathError> {
+    if let Some(projection) = projection
+        && let Some(files) = projection.project(&raw, "image/", "image/png", api_key)?
+    {
+        let images = files
+            .into_iter()
+            .map(|file| match file {
+                crate::core::media::File::Url(url) => ImageData::Url {
+                    url: url.to_owned(),
+                },
+                crate::core::media::File::Inline { mime, data } => ImageData::Base64 {
+                    mime_type: mime.to_owned(),
+                    data: data.to_owned(),
+                },
+            })
+            .collect();
+        let mut output = ImageResponse::new(images).with_provider(Provider::OpenRouter);
+        output.usage = super::reported_tokens(&raw)?;
+        output.provider_model = raw["model"].as_str().map(str::to_owned);
+        return Ok(output.with_raw_metadata(raw));
+    }
     let items = raw["data"]
         .as_array()
         .filter(|data| !data.is_empty())

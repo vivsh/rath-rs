@@ -241,9 +241,4 @@ fn onnx_is_a_reserved_local_provider() {
         );
         assert!(error.source().is_none());
     }
-    let error = ProviderRegistry::new()
-        .with_compatible_model("onnx:///new", "onnx:///yunet")
-        .err()
-        .unwrap();
-    assert_eq!(error.kind(), ErrorKind::UnsupportedCapability);
 }

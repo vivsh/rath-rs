@@ -30,9 +30,12 @@ use serde_json::Value;
 use crate::llm::schema;
 use crate::llm::{
     Attachment, LlmClient, LlmOptions, LlmOutput, LlmResponse, Message, ModelUrl, Provider,
-    RathError, Role, ThinkingLevel, TokenUsage, ToolCall, ToolChoice, ToolDefinition,
-    decode_output_text, validate_tools,
+    RathError, Role, TokenUsage, ToolCall, ToolChoice, ToolDefinition, decode_output_text,
+    validate_tools,
 };
+
+#[cfg(test)]
+use crate::llm::ThinkingLevel;
 
 /// Constructs the provider client with resolved credentials and endpoint settings.
 fn build_client(url: &ModelUrl) -> Result<Gemini, RathError> {
@@ -453,7 +456,7 @@ impl LlmBackend for GeminiClient {
     ) -> Result<LlmResponse, RathError> {
         let body = request::build_request(
             &self.client,
-            self.url.contract_model(),
+            self.url.model(),
             &self.options,
             messages,
             false,
@@ -558,7 +561,7 @@ impl LlmBackend for GeminiClient {
         let wants_json_output = wants_json_output(&self.options);
         let response = request::build_request(
             &self.client,
-            self.url.contract_model(),
+            self.url.model(),
             &self.options,
             messages,
             false,
@@ -588,7 +591,7 @@ pub fn new_client(url: &ModelUrl, options: LlmOptions) -> Result<LlmClient, Rath
     let mut url = url.clone();
     url.api_key = Some(crate::llm::required_api_key(&url, "GEMINI_API_KEY")?);
     let client = build_client(&url)?;
-    crate::llm::output::prepare(url.provider.clone(), url.contract_model(), &options)?;
+    crate::llm::output::prepare(url.provider.clone(), url.model(), &options)?;
     Ok(LlmClient::from_backend(GeminiClient {
         client,
         options,

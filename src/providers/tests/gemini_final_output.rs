@@ -5,20 +5,22 @@ use serde_json::json;
 
 /// Routes the legacy Gemini model through a bounded local SDK transport fixture.
 fn client(base: &str) -> GeminiClient {
+    let mut options = LlmOptions::default()
+        .with_output_schema(json!({"type":"string"}))
+        .with_tools(vec![ToolDefinition::new(
+            "lookup".into(),
+            "Synthetic lookup".into(),
+            json!({"type":"object"}),
+        )]);
+    options.translator = crate::catalog::fixture_llm_policy("gemini-3-flash-preview");
     GeminiClient {
         client: gemini_rust::GeminiBuilder::new("test")
             .with_model(GeminiModel::Custom("models/gemini-3-flash-preview".into()))
             .with_base_url(base.parse().unwrap())
             .build()
             .unwrap(),
-        options: LlmOptions::default()
-            .with_output_schema(json!({"type":"string"}))
-            .with_tools(vec![ToolDefinition::new(
-                "lookup".into(),
-                "Synthetic lookup".into(),
-                json!({"type":"object"}),
-            )]),
-        url: ModelUrl::parse("gemini:///gemini-3-flash-preview").unwrap(),
+        options,
+        url: crate::catalog::fixture_url("gemini:///gemini-3-flash-preview").unwrap(),
     }
 }
 

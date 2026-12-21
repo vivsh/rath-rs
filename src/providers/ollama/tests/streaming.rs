@@ -12,12 +12,13 @@ fn frame(delta: Value, finish: Value) -> String {
 /// Builds an isolated adapter without changing the production endpoint or authentication pattern.
 fn client(base_url: String, options: LlmOptions) -> OllamaClient {
     OllamaClient {
+        embedding_translator: None,
         http: HttpClient::new(),
         api_key: Some("test".into()),
         base_url,
         model: "m".into(),
         options,
-        url: ModelUrl::parse("ollama:///m").unwrap(),
+        url: crate::catalog::fixture_url("ollama:///m").unwrap(),
     }
 }
 

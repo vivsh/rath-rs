@@ -130,7 +130,7 @@ async fn rejected_effort_preserves_error() {
 #[test]
 fn thinking_does_not_inflate_prompt_estimates() {
     let messages = [Message::user("summary")];
-    let mut url = ModelUrl::parse("openrouter:///selected-model").unwrap();
+    let mut url = crate::catalog::fixture_url("openrouter:///selected-model").unwrap();
     url.api_key = Some("test".into());
     let baseline = new_client(&url, LlmOptions::default()).unwrap();
     for level in [ThinkingLevel::Off, ThinkingLevel::XHigh] {

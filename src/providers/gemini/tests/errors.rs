@@ -65,7 +65,7 @@ async fn sdk_dispatch_keeps_failure_without_extra_requests() {
                 "private":"PRIVATE-PROSE"
             }),
         );
-        let mut url = ModelUrl::parse("gemini:///selected-model").unwrap();
+        let mut url = crate::catalog::fixture_url("gemini:///selected-model").unwrap();
         url.api_key = Some("KNOWN-KEY".into());
         let client = GeminiClient {
             client: gemini_rust::client::GeminiBuilder::new("KNOWN-KEY")

@@ -4,7 +4,6 @@ mod http;
 
 use http::{json as reply, serve};
 use rath::images::{Canvas, ImageData};
-use rath::registry::ProviderRegistry;
 use rath::video::{VideoInput, VideoOptions, VideoRequest, VideoSettings};
 use rath::{ErrorKind, JobReceipt, JobStatus};
 use serde_json::{Value, json};
@@ -93,8 +92,8 @@ async fn wan_alias_native_and_per_call_controls() {
         reply(http::ack("vendor/custom")),
         reply(http::ack("vendor/custom")),
     ]);
-    let registry = ProviderRegistry::with_builtins()
-        .with_compatible_model("fal:///vendor/custom/video", &format!("fal:///{WAN}"))
+    let registry = crate::catalog_fixture::registry()
+        .with_fixture_model("fal:///vendor/custom/video", &format!("fal:///{WAN}"))
         .unwrap();
     let client = registry
         .video(
@@ -173,3 +172,8 @@ async fn wan_failures_are_local_and_typed() {
     }
     assert_eq!(wires.try_iter().count(), 0);
 }
+
+#[path = "support/catalog.rs"]
+mod catalog_fixture;
+
+use catalog_fixture::FixtureBindings;

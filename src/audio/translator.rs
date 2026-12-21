@@ -21,7 +21,8 @@ fn invalid(role: &str) -> RathError {
     RathError::new(ErrorKind::Validation, role)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Source {
     Audio(FieldPath),
     Image(FieldPath),
@@ -29,7 +30,8 @@ enum Source {
 }
 
 /// The primary and supplemental URI fields shared by flat sound and music mappings.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct AudioFields {
     prompt: PromptField,
     source: Option<Source>,
@@ -97,17 +99,26 @@ impl AudioFields {
 }
 
 /// Flat model input mapping for sound generation or transformation.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct SoundTranslator {
+    #[serde(default)]
+    result: crate::registry::FileResult,
     input: AudioFields,
     duration: Option<DurationField>,
     looped: Option<FieldPath>,
     format: Option<FieldPath>,
 }
 impl SoundTranslator {
+    /// Declares an explicit output shape for the compatible provider result.
+    pub fn with_result(mut self, result: crate::registry::FileResult) -> Self {
+        self.result = result;
+        self
+    }
     /// Maps prompt-driven sound generation.
     pub fn generate(prompt: impl Into<PromptField>) -> Self {
         Self {
+            result: crate::registry::FileResult::ProviderDefault,
             input: AudioFields::generate(prompt),
             duration: None,
             looped: None,
@@ -164,6 +175,9 @@ impl SoundTranslator {
     }
 }
 impl Translator<SoundRequest> for SoundTranslator {
+    fn file_result(&self) -> Option<&crate::registry::FileResult> {
+        Some(&self.result)
+    }
     fn translate(
         &self,
         _: &str,
@@ -198,7 +212,8 @@ impl Translator<SoundRequest> for SoundTranslator {
 }
 
 /// A field's units and duration semantics are fixed by the model contract.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum MusicTiming {
     Target(DurationField),
     Max(DurationField),
@@ -206,25 +221,61 @@ enum MusicTiming {
 }
 
 /// Flat model input mapping for music generation or transformation.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct MusicTranslator {
+    #[serde(default)]
+    result: crate::registry::FileResult,
     input: AudioFields,
     timing: Option<MusicTiming>,
     instrumental: Option<FieldPath>,
     lyrics: Option<FieldPath>,
     format: Option<FieldPath>,
     count: Option<FieldPath>,
+    #[serde(default)]
+    max_count: Option<u32>,
+    #[serde(default)]
+    required_lyrics: bool,
+    #[serde(default)]
+    allowed_formats: Vec<String>,
 }
 impl MusicTranslator {
+    /// Declares an explicit output shape for the compatible provider result.
+    pub fn with_result(mut self, result: crate::registry::FileResult) -> Self {
+        self.result = result;
+        self
+    }
+    /// Restricts the number of requested tracks.
+    pub fn with_max_count(mut self, count: u32) -> Self {
+        self.max_count = Some(count);
+        self
+    }
+    /// Requires lyrics in the typed request or declared native lyrics field.
+    pub fn with_required_lyrics(mut self, required: bool) -> Self {
+        self.required_lyrics = required;
+        self
+    }
+    /// Restricts requested audio encodings.
+    pub fn with_allowed_formats(
+        mut self,
+        formats: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.allowed_formats = formats.into_iter().map(Into::into).collect();
+        self
+    }
     /// Maps prompt-driven music generation.
     pub fn generate(prompt: impl Into<PromptField>) -> Self {
         Self {
+            result: crate::registry::FileResult::ProviderDefault,
             input: AudioFields::generate(prompt),
             timing: None,
             instrumental: None,
             lyrics: None,
             format: None,
             count: None,
+            max_count: None,
+            required_lyrics: false,
+            allowed_formats: vec![],
         }
     }
     /// Maps an edit requiring a source recording.
@@ -347,6 +398,9 @@ Aim for {seconds} seconds.",
     }
 }
 impl Translator<MusicRequest> for MusicTranslator {
+    fn file_result(&self) -> Option<&crate::registry::FileResult> {
+        Some(&self.result)
+    }
     fn translate(
         &self,
         _: &str,
@@ -354,6 +408,32 @@ impl Translator<MusicRequest> for MusicTranslator {
         fields: &mut InputFields,
     ) -> Result<(), RathError> {
         request.validate_settings()?;
+        if let Some(max) = self.max_count
+            && (max == 0 || request.settings().count().is_some_and(|count| count > max))
+        {
+            return Err(invalid("music count is outside the declared range"));
+        }
+        if self.required_lyrics
+            && request.lyrics().is_none()
+            && !self
+                .lyrics
+                .as_ref()
+                .and_then(|path| fields.native_path(path))
+                .and_then(Value::as_str)
+                .is_some_and(|lyrics| !lyrics.trim().is_empty())
+        {
+            return Err(invalid("music requires lyrics"));
+        }
+        if !self.allowed_formats.is_empty()
+            && request.settings().format().is_some_and(|format| {
+                !self
+                    .allowed_formats
+                    .iter()
+                    .any(|allowed| allowed == format.as_str())
+            })
+        {
+            return Err(unsupported("requested music encoding"));
+        }
         let prompt = self.timing(request, fields)?;
         self.input.write(
             fields,
@@ -399,10 +479,15 @@ impl Translator<MusicRequest> for MusicTranslator {
 }
 
 /// Flat transcription mapping using MIME-labelled base64 input and optional language tag.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct SttTranslator {
     audio: FieldPath,
     language: Option<LanguageField>,
+    #[serde(default)]
+    result: crate::registry::TextResult,
+    #[serde(default)]
+    https_only: bool,
 }
 impl SttTranslator {
     /// Maps the supplied encoded recording to a data URI field.
@@ -410,7 +495,19 @@ impl SttTranslator {
         Self {
             audio: audio.into(),
             language: None,
+            result: crate::registry::TextResult::ProviderDefault,
+            https_only: false,
         }
+    }
+    /// Selects the result text field or the provider's standard projection.
+    pub fn with_result(mut self, result: crate::registry::TextResult) -> Self {
+        self.result = result;
+        self
+    }
+    /// Requires HTTPS for hosted recording inputs.
+    pub fn with_https_only(mut self, enabled: bool) -> Self {
+        self.https_only = enabled;
+        self
     }
     /// Enables a lowercase language tag with no language conversion.
     pub fn with_language(mut self, name: impl Into<FieldPath>) -> Self {
@@ -428,6 +525,9 @@ impl SttTranslator {
     }
 }
 impl Translator<SttRequest> for SttTranslator {
+    fn text_result(&self) -> Option<&crate::registry::TextResult> {
+        Some(&self.result)
+    }
     fn translate(
         &self,
         _: &str,
@@ -435,6 +535,12 @@ impl Translator<SttRequest> for SttTranslator {
         fields: &mut InputFields,
     ) -> Result<(), RathError> {
         request.validate_settings()?;
+        if self.https_only
+            && let AudioData::Url { url } = request.audio()
+            && crate::core::media::url(url)?.scheme() != "https"
+        {
+            return Err(invalid("translator requires an HTTPS recording URL"));
+        }
         let uri = crate::core::media::audio(request.audio(), fields.validation_only())?;
         fields.insert_path(&self.audio, Value::String(uri))?;
         if let Some(language) = request.settings().language() {

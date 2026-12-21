@@ -32,7 +32,10 @@ fn now() -> Result<u64, RathError> {
 
 /// Verifies the same queue envelope as the public ID verifier, then decodes typed video output.
 pub(super) async fn parse<const CUSTOM: bool>(
-    client: &FalClient<impl ?Sized, CUSTOM>,
+    client: &FalClient<
+        impl crate::registry::Translator<crate::video::VideoRequest> + ?Sized,
+        CUSTOM,
+    >,
     headers: &HeaderMap,
     body: &[u8],
 ) -> Result<VideoEvent, RathError> {
@@ -41,7 +44,10 @@ pub(super) async fn parse<const CUSTOM: bool>(
 
 /// Private clock and key-service injection keeps signed callback tests offline.
 async fn parse_at<const CUSTOM: bool>(
-    client: &FalClient<impl ?Sized, CUSTOM>,
+    client: &FalClient<
+        impl crate::registry::Translator<crate::video::VideoRequest> + ?Sized,
+        CUSTOM,
+    >,
     headers: &HeaderMap,
     body: &[u8],
     jwks_url: &str,
@@ -176,7 +182,10 @@ fn envelope(body: &[u8]) -> Result<(String, Value), RathError> {
 
 /// Decodes typed video output after authentication, preserving incomplete-output diagnostics.
 fn decode<const CUSTOM: bool>(
-    client: &FalClient<impl ?Sized, CUSTOM>,
+    client: &FalClient<
+        impl crate::registry::Translator<crate::video::VideoRequest> + ?Sized,
+        CUSTOM,
+    >,
     job_id: String,
     raw: Value,
 ) -> Result<VideoEvent, RathError> {
@@ -200,7 +209,10 @@ fn decode<const CUSTOM: bool>(
 
 /// Shares polling's media decoder but retains the complete authenticated notification as metadata.
 fn success<const CUSTOM: bool>(
-    client: &FalClient<impl ?Sized, CUSTOM>,
+    client: &FalClient<
+        impl crate::registry::Translator<crate::video::VideoRequest> + ?Sized,
+        CUSTOM,
+    >,
     request_id: &str,
     raw: Value,
 ) -> Result<VideoJobStatus, RathError> {

@@ -152,8 +152,8 @@ async fn non_text_metadata_is_preserved() {
 /// A fal image's billing units and a model's native usage object cannot establish a USD charge.
 #[tokio::test]
 async fn fal_image_keeps_units_distinct_from_money() {
+    use crate::GenerationMetadata;
     use crate::images::{ImageOptions, ImageRequest};
-    use crate::{GenerationMetadata, ModelUrl};
 
     let body = json!({"images":[{"url":"https://example.org/image.png"}], "usage":{"cost":7}});
     let base = serve(
@@ -162,7 +162,7 @@ async fn fal_image_keeps_units_distinct_from_money() {
         body.to_string().into_bytes(),
         None,
     );
-    let mut url = ModelUrl::parse("fal:///fal-ai/flux/schnell").unwrap();
+    let mut url = crate::catalog::fixture_url("fal:///fal-ai/flux/schnell").unwrap();
     url.base_url = Some(base);
     url.api_key = Some("test-key".into());
     let client = crate::providers::create_image_client(&url, ImageOptions::default()).unwrap();
@@ -177,11 +177,11 @@ async fn fal_image_keeps_units_distinct_from_money() {
 /// ElevenLabs' character charge is a metering quantity, even when explicitly zero.
 #[tokio::test]
 async fn elevenlabs_character_cost_is_not_money() {
+    use crate::GenerationMetadata;
     use crate::audio::{
         tts::{TtsOptions, TtsRequest},
         voice::Voice,
     };
-    use crate::{GenerationMetadata, ModelUrl};
 
     for credits in [0, 42] {
         let base = serve(
@@ -190,7 +190,7 @@ async fn elevenlabs_character_cost_is_not_money() {
             b"speech".to_vec(),
             None,
         );
-        let mut url = ModelUrl::parse("elevenlabs:///eleven_v3").unwrap();
+        let mut url = crate::catalog::fixture_url("elevenlabs:///eleven_v3").unwrap();
         url.base_url = Some(base);
         url.api_key = Some("test-key".into());
         let client = crate::providers::create_tts_client(&url, TtsOptions::default()).unwrap();

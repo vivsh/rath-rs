@@ -11,7 +11,7 @@ use rath::{
         stt::{SttOptions, SttRequest, SttSettings},
     },
     images::{ImageData, ImageFormat, ImageOptions, ImageRequest, ImageSettings, ImageTranslator},
-    registry::{PromptField, ProviderRegistry},
+    registry::PromptField,
     video::{VideoData, VideoInput, VideoOptions, VideoRequest, VideoTranslator},
 };
 use serde_json::{Value, json};
@@ -241,7 +241,7 @@ async fn registered_fal_audio_file_and_inline_speech_results() {
             json!({"audio_url":{"url":"data:audio/wav;base64,d2F2ZQ==","content_type":"audio/wav"}}),
         ),
     ]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_sound_translator(
             "fal:///fal-ai/deepfilternet3",
             SoundTranslator::edit(PromptField::Forbidden, "audio_url").with_format("audio_format"),
@@ -340,7 +340,7 @@ async fn fal_media_results_validate_every_inline_and_hosted_file() {
         wire::json(json!({"status":"COMPLETED"})),
         wire::json(json!({"videos":[{"url":"https://media.example/ok.mp4"},{"unknown":true}]})),
     ]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_image_translator(
             "fal:///blackforestlabs/flux-3.1/text-to-image",
             ImageTranslator::generate().with_format("output_format"),
@@ -435,7 +435,7 @@ async fn fal_hosted_media_checks_both_declared_mime_aliases() {
         wire::json(json!({"status":"COMPLETED"})),
         wire::json(json!({"video":{"url":"https://media.example/file","mime_type":"video/mp4"}})),
     ]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_image_translator("fal:///fal-ai/fixture-image", ImageTranslator::generate())
         .unwrap()
         .with_video_translator("fal:///fal-ai/fixture-video", VideoTranslator::generate())
@@ -506,7 +506,7 @@ async fn fal_audio_array_checks_every_singular_alias_on_poll() {
             json!({"audios":tracks,"audio":{"url":first},"audio_file":{"url":first},"audio_url":first}),
         ),
     ]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_sound_translator(
             "fal:///fal-ai/fixture-sound",
             SoundTranslator::generate("prompt"),
@@ -563,7 +563,7 @@ async fn openrouter_reusable_image_preset_maps_documented_output_format() {
     let (base, calls) = wire::serve(vec![wire::json(
         json!({"data":[{"b64_json":"/9j/","media_type":"image/jpeg"}]}),
     )]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_image_translator(
             "openrouter:///black-forest-labs/flux-3-1-image",
             ImageTranslator::openrouter(),
@@ -600,7 +600,7 @@ async fn openrouter_single_purpose_edit_omits_unsupported_task() {
     let (base, calls) = wire::serve(vec![wire::json(json!({
         "id":"editor","status":"pending","polling_url":"/videos/editor"
     }))]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_video_translator(
             "openrouter:///runway/aleph-2",
             VideoTranslator::openrouter_implicit_task(),
@@ -742,3 +742,6 @@ async fn wavespeed_minimax_voice_id_survives_restart_and_is_usable_for_speech() 
         json!({"text":"Hello","voice_id":"Narrator-123"})
     );
 }
+
+#[path = "support/catalog.rs"]
+mod catalog_fixture;

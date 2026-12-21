@@ -1,6 +1,5 @@
 use super::super::tests::http::{json as reply, serve};
 use super::*;
-use crate::core::ModelUrl;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::json;
@@ -9,7 +8,8 @@ const NOW: u64 = 1_800_000_000;
 
 /// Uses explicit fake credentials and never opens a production service.
 fn client() -> FalClient {
-    let mut url = ModelUrl::parse("fal:///fal-ai/kling-video/v3/pro/image-to-video").unwrap();
+    let mut url =
+        crate::catalog::fixture_url("fal:///fal-ai/kling-video/v3/pro/image-to-video").unwrap();
     url.api_key = Some("FAKE-SECRET".into());
     FalClient::new(&url, None, "video").unwrap()
 }
@@ -408,7 +408,8 @@ async fn registered_fal_callback_resumes_music() {
         }
     }
     let (keys_base, key_requests) = serve(vec![reply(jwks()), reply(jwks())]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = ProviderRegistry::standalone()
+        .unwrap()
         .with_webhook_binding("fal-media", LocalFalKeys(keys_base))
         .unwrap();
     let (base, calls) = serve(vec![
@@ -416,7 +417,7 @@ async fn registered_fal_callback_resumes_music() {
         reply(json!({"status":"COMPLETED"})),
         reply(json!({"audio":{"url":"https://media.example/song.mp3"}})),
     ]);
-    let mut url = ModelUrl::parse("fal:///fal-ai/elevenlabs/music").unwrap();
+    let mut url = crate::catalog::fixture_url("fal:///fal-ai/elevenlabs/music").unwrap();
     url.api_key = Some("fixture-key".into());
     url.base_url = Some(base);
     let client = crate::providers::create_music_client(&url, MusicOptions::default()).unwrap();

@@ -40,11 +40,19 @@ pub(crate) fn new_image_client(
 ) -> Result<ImageClient, RathError> {
     match options.translator {
         Some(mapper) => bind_image::<true>(url, options.provider_config, mapper),
-        None => bind_image::<false>(
-            url,
-            options.provider_config,
-            std::sync::Arc::new(image::translate),
-        ),
+        None => {
+            let binding = url.protocol_binding.clone();
+            let mapper = move |_: &str,
+                               plan: &crate::images::ImagePlan<'_>,
+                               fields: &mut crate::registry::InputFields| {
+                image::translate(
+                    binding.as_ref().and_then(|b| b.parameters.image.as_ref()),
+                    plan,
+                    fields,
+                )
+            };
+            bind_image::<false>(url, options.provider_config, std::sync::Arc::new(mapper))
+        }
     }
 }
 
@@ -70,7 +78,7 @@ struct FalClient<
     endpoint: String,
     queue_base_url: String,
     model: String,
-    compatibility_model: Option<String>,
+    protocol_binding: Option<std::sync::Arc<crate::catalog::ProtocolBinding>>,
     provider_config: Option<Value>,
 }
 
@@ -103,7 +111,7 @@ impl<M: ?Sized, const CUSTOM: bool> FalClient<M, CUSTOM> {
             endpoint,
             queue_base_url,
             model: url.model.clone(),
-            compatibility_model: url.compatibility_model.clone(),
+            protocol_binding: url.protocol_binding.clone(),
             provider_config,
         })
     }
@@ -143,7 +151,13 @@ impl<M: ?Sized, const CUSTOM: bool> FalClient<M, CUSTOM> {
     }
 
     fn contract_model(&self) -> &str {
-        self.compatibility_model.as_deref().unwrap_or(&self.model)
+        if CUSTOM {
+            &self.model
+        } else {
+            self.protocol_binding
+                .as_ref()
+                .map_or("", |binding| binding.preset.key())
+        }
     }
 
     /// Attaches per-call headers and decodes a synchronous response with credential redaction.
@@ -208,7 +222,11 @@ impl<const CUSTOM: bool> ImageBackend
             Value::Object(payload),
             "image generation",
             |raw| {
-                let images = extract_images(&raw, &self.api_key)
+                let projection = self
+                    .translator
+                    .as_deref()
+                    .and_then(|mapping| mapping.file_result());
+                let images = decode_images(&raw, &self.api_key, projection)
                     .map_err(|error| error.with_response(&raw).sanitized(&[&self.api_key]))?;
                 ImageResponse::new(images)
                     .with_provider(crate::Provider::Fal)
@@ -254,9 +272,17 @@ fn merged_config<'a>(
     payload
 }
 
+#[cfg(test)]
 fn extract_images(raw: &Value, api_key: &str) -> Result<Vec<ImageData>, RathError> {
-    media_result::files(raw, "images", &["image"], |value| {
-        let image = match media_result::file(value, "image/png", "image/", api_key)? {
+    decode_images(raw, api_key, None)
+}
+fn decode_images(
+    raw: &Value,
+    api_key: &str,
+    projection: Option<&crate::registry::FileResult>,
+) -> Result<Vec<ImageData>, RathError> {
+    fn image(value: crate::core::media::File<'_>) -> ImageData {
+        match value {
             media_result::File::Url(url) => ImageData::Url {
                 url: url.to_owned(),
             },
@@ -264,8 +290,20 @@ fn extract_images(raw: &Value, api_key: &str) -> Result<Vec<ImageData>, RathErro
                 mime_type: mime.to_owned(),
                 data: data.to_owned(),
             },
-        };
-        Ok(image)
+        }
+    }
+    if let Some(projection) = projection
+        && let Some(files) = projection.project(raw, "image/", "image/png", api_key)?
+    {
+        return Ok(files.into_iter().map(image).collect());
+    }
+    media_result::files(raw, "images", &["image"], |value| {
+        Ok(image(media_result::file(
+            value,
+            "image/png",
+            "image/",
+            api_key,
+        )?))
     })
 }
 

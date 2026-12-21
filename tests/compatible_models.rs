@@ -3,7 +3,6 @@
 mod wire;
 
 use rath::audio::music::{MusicOptions, MusicRequest};
-use rath::registry::ProviderRegistry;
 use rath::{ErrorKind, JobReceipt, JobStatus};
 use serde_json::{Value, json};
 use wire::{ack, json as reply, serve};
@@ -39,13 +38,13 @@ async fn portable_images_switch_by_locator() {
     if !fixture("portable_images_switch_by_locator") {
         return;
     }
-    let registry = ProviderRegistry::with_builtins()
-        .with_compatible_model(
+    let registry = crate::catalog_fixture::registry()
+        .with_fixture_model(
             "openrouter:///example/qwen-next",
             "openrouter:///qwen/qwen-image-3-pro",
         )
         .unwrap()
-        .with_compatible_model(
+        .with_fixture_model(
             "fal:///example/klein-next",
             "fal:///blackforestlabs/flux-3/klein/edit-image",
         )
@@ -127,7 +126,7 @@ async fn portable_images_fail_before_transport() {
         return;
     }
     let (base, calls) = serve(vec![reply(json!({}))]);
-    let registry = ProviderRegistry::with_builtins();
+    let registry = crate::catalog_fixture::registry();
     let plan = ImageRequest::new("Paint a landscape".into())
         .with_settings(ImageSettings::default().with_canvas(Canvas::exact(1536, 1024)));
     for (route, config, count, kind) in [
@@ -277,8 +276,8 @@ async fn music_uses_target_routes_and_reference_contract() {
         reply(json!({"audio":{"url":"https://media.example/song.mp3"}})),
     ]);
     let locator = endpoint(target, &base);
-    let registry = ProviderRegistry::with_builtins()
-        .with_compatible_model(target, reference)
+    let registry = crate::catalog_fixture::registry()
+        .with_fixture_model(target, reference)
         .unwrap();
     let client = registry
         .music(&locator, MusicOptions::default())
@@ -300,8 +299,8 @@ async fn music_uses_target_routes_and_reference_contract() {
     assert_eq!(receipt.provider_model, "example/music/v3");
     let receipt: JobReceipt =
         serde_json::from_slice(&serde_json::to_vec(&receipt).unwrap()).unwrap();
-    let registry = ProviderRegistry::with_builtins()
-        .with_compatible_model(target, reference)
+    let registry = crate::catalog_fixture::registry()
+        .with_fixture_model(target, reference)
         .unwrap();
     let reference_client = registry
         .music(&endpoint(reference, &base), MusicOptions::default())
@@ -327,47 +326,21 @@ async fn music_uses_target_routes_and_reference_contract() {
     assert!(wires[2].starts_with("GET /example/music/requests/job "));
 }
 
-/// Registrations are unambiguous and carry no provider-specific transport controls.
+/// Catalogue bindings reject cross-provider profiles and malformed model locators.
 #[test]
-fn compatible_models_reject_invalid_declarations() {
-    let target = "fal:///example/music/v3";
+fn catalogue_model_bindings_reject_invalid_declarations() {
     let reference = "fal:///elevenlabs/music/v2";
-    for (target, reference) in [
-        (target, "openai:///tts-1"),
-        (target, target),
-        (
-            target,
-            "fal:///elevenlabs/music/v2?api_key_env=PRIVATE_SETTING",
-        ),
-        ("fal:///example/%2e%2e/v3", reference),
-        ("external:///music-next", "external:///music"),
-        ("gemini:///model", "gemini:///models/model"),
+    for target in [
+        "openai:///speech-next",
+        "fal:///example/%2e%2e/v3",
+        "external:///music-next",
+        "fal:///example/music?api_key_env=PRIVATE_SETTING",
     ] {
-        let error = ProviderRegistry::with_builtins()
-            .with_compatible_model(target, reference)
+        let error = crate::catalog_fixture::registry()
+            .with_fixture_model(target, reference)
             .err()
             .unwrap();
-        assert_eq!(error.kind(), ErrorKind::Validation);
         assert!(!error.to_string().contains("PRIVATE_SETTING"));
-    }
-    let registry = || {
-        ProviderRegistry::with_builtins()
-            .with_compatible_model(target, reference)
-            .unwrap()
-    };
-    for (target, reference) in [
-        (target, "fal:///fal-ai/elevenlabs/music"),
-        ("fal:///example/music/v4", target),
-        (reference, "fal:///fal-ai/elevenlabs/music"),
-    ] {
-        assert_eq!(
-            registry()
-                .with_compatible_model(target, reference)
-                .err()
-                .unwrap()
-                .kind(),
-            ErrorKind::Validation
-        );
     }
 }
 
@@ -377,8 +350,8 @@ async fn incompatible_reference_fails_before_credentials_or_transport() {
     use rath::audio::tts::TtsOptions;
 
     let route = "fal:///example/music/v3";
-    let registry = ProviderRegistry::with_builtins()
-        .with_compatible_model(route, "fal:///elevenlabs/music/v2")
+    let registry = crate::catalog_fixture::registry()
+        .with_fixture_model(route, "fal:///elevenlabs/music/v2")
         .unwrap();
     let errors = [
         registry
@@ -407,8 +380,8 @@ async fn openai_speech_sends_the_target_model() {
     }
     let target = "openai:///speech-next";
     let (base, calls) = serve(vec![(200, "audio/mpeg", "sample audio".into())]);
-    let registry = ProviderRegistry::with_builtins()
-        .with_compatible_model(target, "openai:///tts-1")
+    let registry = crate::catalog_fixture::registry()
+        .with_fixture_model(target, "openai:///tts-1")
         .unwrap();
     let client = registry
         .tts(&endpoint(target, &base), TtsOptions::default())
@@ -443,8 +416,8 @@ async fn gemini_image_uses_reference_size_rules() {
             "data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9N8AAAAASUVORK5CYII="
         }}]}}]
     }))]);
-    let registry = ProviderRegistry::with_builtins()
-        .with_compatible_model("gemini:///image-next", "gemini:///gemini-3.1-flash-image")
+    let registry = crate::catalog_fixture::registry()
+        .with_fixture_model("gemini:///image-next", "gemini:///gemini-3.1-flash-image")
         .unwrap();
     let locator = endpoint("gemini:///models/image-next", &base);
     let client = registry
@@ -480,8 +453,8 @@ async fn gemini_video_binds_receipts_to_actual_model() {
         ),
     ]);
     let target = "gemini:///models/video-next";
-    let registry = ProviderRegistry::with_builtins()
-        .with_compatible_model(target, "gemini:///veo-3.1-fast-generate-preview")
+    let registry = crate::catalog_fixture::registry()
+        .with_fixture_model(target, "gemini:///veo-3.1-fast-generate-preview")
         .unwrap();
     let client = registry
         .video(&endpoint(target, &base), VideoOptions::default())
@@ -511,8 +484,13 @@ async fn gemini_llm_uses_reference_output_policy() {
     }
     let target = "gemini:///gemini-9-fixture";
     let reference = "gemini:///gemini-2.5-flash";
-    let registry = ProviderRegistry::with_builtins()
-        .with_compatible_model(target, reference)
+    let registry = crate::catalog_fixture::registry()
+        .with_llm_translator(
+            target,
+            rath::llm::LlmTranslator::default().with_structured_output(
+                rath::llm::StructuredOutputStrategy::FinalToolWhenToolsEnabled,
+            ),
+        )
         .unwrap();
     let locator = format!("{target}?api_key_env=RATH_COMPATIBLE_MODEL_TEST_KEY");
     let options = LlmOptions::default().with_tools(vec![ToolDefinition::new(
@@ -621,8 +599,8 @@ async fn masked_image_roles_survive_restore() {
     let request: ImageRequest =
         serde_json::from_value(serde_json::to_value(request).unwrap()).unwrap();
     let (base, calls) = serve(vec![reply(json!({"images":[{"url":url}]}))]);
-    let registry = ProviderRegistry::with_builtins()
-        .with_compatible_model("fal:///example/edit-next", "fal:///openai/gpt-image-2/edit")
+    let registry = crate::catalog_fixture::registry()
+        .with_fixture_model("fal:///example/edit-next", "fal:///openai/gpt-image-2/edit")
         .unwrap();
     let client = registry
         .image(
@@ -875,8 +853,8 @@ async fn portable_video_switches_by_locator() {
     let fal = "fal:///fal-ai/veo3.1/fast/first-last-frame-to-video";
     let openrouter = "openrouter:///google/veo-3.1";
     let gemini = "gemini:///veo-3.1-generate-preview";
-    let registry = ProviderRegistry::with_builtins()
-        .with_compatible_model("openrouter:///example/new-veo", openrouter)
+    let registry = crate::catalog_fixture::registry()
+        .with_fixture_model("openrouter:///example/new-veo", openrouter)
         .unwrap();
     for route in [fal, gemini, openrouter, "openrouter:///example/new-veo"] {
         let model = route.split_once(":///").unwrap().1;
@@ -1963,8 +1941,8 @@ async fn sound_alias_preserves_reference_duration_contract() {
     }
     let v2 = "fal:///fal-ai/elevenlabs/sound-effects/v2";
     let v3 = "fal:///elevenlabs/sound-effects/v3";
-    let registry = ProviderRegistry::with_builtins()
-        .with_compatible_model(v3, v2)
+    let registry = crate::catalog_fixture::registry()
+        .with_fixture_model(v3, v2)
         .unwrap();
     let client = registry
         .sound(&endpoint(v3, "http://127.0.0.1:1"), SoundOptions::default())
@@ -1989,3 +1967,8 @@ mod voices;
 
 #[path = "compatible_models/video.rs"]
 mod video;
+
+#[path = "support/catalog.rs"]
+mod catalog_fixture;
+
+use catalog_fixture::FixtureBindings;

@@ -10,10 +10,11 @@ mod openai;
 mod openrouter;
 pub(crate) mod queued_media;
 pub(crate) use openrouter::verify_openrouter_video_webhook;
+#[cfg(feature = "local-speech")]
+mod local_speech;
 mod speech;
 mod streaming;
-mod transcription;
-mod webhook_keys;
+pub(crate) mod webhook_keys;
 
 mod factory;
 pub(crate) use factory::*;

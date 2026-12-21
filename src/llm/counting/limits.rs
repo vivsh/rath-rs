@@ -4,6 +4,9 @@ use serde_json::Value;
 /// Validates the typed cap and rejects competing provider configuration locations.
 pub(crate) fn validate_options(provider: Provider, options: &LlmOptions) -> Result<(), RathError> {
     crate::registry::prepare::native(options.provider_config.as_ref())?;
+    if let Some(policy) = options.translator() {
+        policy.validate(&provider, options)?;
+    }
     if options
         .tools
         .iter()

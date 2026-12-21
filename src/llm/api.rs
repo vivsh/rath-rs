@@ -323,6 +323,7 @@ pub enum ResponseFormat {
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct LlmOptions {
+    pub(crate) translator: Option<std::sync::Arc<super::LlmTranslator>>,
     /// Provider generation-token cap, including reasoning where applicable.
     /// Zero, unrepresentable values, and provider_config cap aliases are rejected.
     pub max_output_tokens: Option<u32>,
@@ -350,6 +351,10 @@ pub struct LlmOptions {
 }
 
 impl LlmOptions {
+    /// Returns the selected explicit model policy, if any.
+    pub fn translator(&self) -> Option<&super::LlmTranslator> {
+        self.translator.as_deref()
+    }
     /// Sets the generation budget; validated at construction and request preparation.
     pub fn with_max_output_tokens(mut self, tokens: u32) -> Self {
         self.max_output_tokens = Some(tokens);
@@ -450,7 +455,7 @@ impl LlmOptions {
 
     /// Builds a provider client; explicit URL temperature, thinking and cache override these options.
     pub async fn create(self, model_url: &str) -> Result<LlmClient, RathError> {
-        crate::registry::ProviderRegistry::with_builtins()
+        crate::registry::ProviderRegistry::standalone_for(model_url)?
             .llm(model_url, self)
             .await
     }

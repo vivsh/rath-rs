@@ -2,7 +2,7 @@
 use super::{body, http, isolated, locator, reply, serve};
 use rath::audio::generation::AudioData;
 use rath::images::ImageData;
-use rath::registry::{InputFields, ProviderRegistry, Translator};
+use rath::registry::{InputFields, Translator};
 use rath::video::{
     VideoData, VideoInput, VideoOptions, VideoReference, VideoRequest, VideoSettings,
     VideoTranslator,
@@ -48,7 +48,7 @@ async fn speech_to_video_uses_supplied_recording() {
     ]);
     let model = "fal-ai/kling-video/ai-avatar/v2/pro";
     let url = locator("fal", &base, model);
-    let client = ProviderRegistry::with_builtins()
+    let client = crate::catalog_fixture::registry()
         .with_video_translator(
             &format!("fal:///{model}"),
             VideoTranslator::speech("image_url", "audio_url"),
@@ -102,7 +102,7 @@ async fn edit_video_and_references_keep_their_roles() {
     if !isolated("video::edit_video_and_references_keep_their_roles") {
         return;
     }
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_video_translator(
             "wavespeed:///kwaivgi/kling-video-o3-std/video-edit",
             VideoTranslator::edit("video").with_image_references("images"),
@@ -328,7 +328,7 @@ async fn invalid_video_media_never_dispatches() {
         return;
     }
     let (base, wires) = serve(vec![reply(json!({}))]);
-    let client = ProviderRegistry::with_builtins()
+    let client = crate::catalog_fixture::registry()
         .with_video_translator(
             "wavespeed:///studio/**",
             VideoTranslator::edit("clip").with_audio("sound"),

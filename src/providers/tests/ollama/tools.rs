@@ -36,12 +36,13 @@ async fn required_without_tools_is_validation_error() {
     assert_eq!(error.kind(), ErrorKind::Validation);
     assert!(error.message().contains("at least one tool"));
     let mut client = OllamaClient {
+        embedding_translator: None,
         http: HttpClient::new(),
         api_key: None,
         base_url: "http://127.0.0.1:1".into(),
         model: "test".into(),
         options: LlmOptions::default(),
-        url: ModelUrl::parse("ollama:///test").unwrap(),
+        url: crate::catalog::fixture_url("ollama:///test").unwrap(),
     };
     client.options = opts;
     assert_eq!(

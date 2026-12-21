@@ -17,6 +17,7 @@ pub struct BuiltinProviderFactory;
 
 impl ProviderFactory<LlmOptions> for BuiltinProviderFactory {
     type Client = LlmClient;
+    const ACCEPTS_TRANSLATORS: bool = true;
 
     async fn create(&self, url: &ModelUrl, options: LlmOptions) -> Result<LlmClient, RathError> {
         let options = super::prepare::llm(url, options)?;
@@ -26,6 +27,7 @@ impl ProviderFactory<LlmOptions> for BuiltinProviderFactory {
 
 impl ProviderFactory<EmbeddingOptions> for BuiltinProviderFactory {
     type Client = EmbeddingClient;
+    const ACCEPTS_TRANSLATORS: bool = true;
 
     /// Validate typed setup before a local loader can touch the filesystem or start a worker.
     async fn create(
@@ -43,6 +45,7 @@ impl ProviderFactory<EmbeddingOptions> for BuiltinProviderFactory {
 
 impl ProviderFactory<VoiceDesignOptions> for BuiltinProviderFactory {
     type Client = VoiceDesignClient;
+    const ACCEPTS_TRANSLATORS: bool = true;
 
     async fn create(
         &self,
@@ -56,6 +59,7 @@ impl ProviderFactory<VoiceDesignOptions> for BuiltinProviderFactory {
 
 impl ProviderFactory<VoiceCloneOptions> for BuiltinProviderFactory {
     type Client = VoiceCloneClient;
+    const ACCEPTS_TRANSLATORS: bool = true;
 
     async fn create(
         &self,
@@ -110,14 +114,22 @@ builtin_media!(
     ImageOptions,
     ImageClient,
     "image",
-    Provider::Fal | Provider::OpenRouter | Provider::WaveSpeed,
+    Provider::Fal
+        | Provider::OpenRouter
+        | Provider::WaveSpeed
+        | Provider::Krea
+        | Provider::Replicate,
     create_image_client
 );
 builtin_media!(
     VideoOptions,
     VideoClient,
     "video",
-    Provider::Fal | Provider::OpenRouter | Provider::WaveSpeed,
+    Provider::Fal
+        | Provider::OpenRouter
+        | Provider::WaveSpeed
+        | Provider::Krea
+        | Provider::Replicate,
     create_video_client,
     await
 );
@@ -126,14 +138,16 @@ builtin_media!(
     TtsClient,
     "tts",
     Provider::Fal | Provider::OpenRouter | Provider::WaveSpeed,
-    create_tts_client
+    create_speech_client,
+    await
 );
 builtin_media!(
     SttOptions,
     SttClient,
     "stt",
     Provider::Fal | Provider::WaveSpeed | Provider::OpenRouter,
-    create_stt_client
+    create_transcription_client,
+    await
 );
 builtin_media!(
     SoundOptions,

@@ -5,7 +5,7 @@ use serde_json::json;
 
 /// Supplies a local endpoint and explicit secret without process-wide environment changes.
 fn model(provider: &str, base: String) -> ModelUrl {
-    let mut url = ModelUrl::parse(&format!("{provider}:///test-model")).unwrap();
+    let mut url = crate::catalog::fixture_url(&format!("{provider}:///test-model")).unwrap();
     url.base_url = Some(base);
     url.api_key = Some("KNOWN-CREDENTIAL".into());
     url

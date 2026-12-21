@@ -6,7 +6,7 @@ fn client(options: LlmOptions) -> OpenRouterClient {
         api_key: "test".into(),
         base_url: "http://127.0.0.1:1".into(),
         model: "selected-model".into(),
-        url: ModelUrl::parse("openrouter:///selected-model").unwrap(),
+        url: crate::catalog::fixture_url("openrouter:///selected-model").unwrap(),
         options,
     }
 }

@@ -14,8 +14,8 @@ struct GeminiTtsBackend {
 
 /// Prepares a verified speech-model adapter without generating audio or creating remote resources.
 pub(crate) fn new_tts_client(url: &ModelUrl, options: TtsOptions) -> Result<TtsClient, RathError> {
-    request::model(url.contract_model())?;
-    request::config(options.provider_config.as_ref(), None)?;
+    let mapping = request::model(url)?;
+    request::config(mapping, options.provider_config.as_ref(), None)?;
     Ok(TtsClient::from_backend(GeminiTtsBackend {
         http: media::transport()?,
         url: media::resolved_url(url)?,

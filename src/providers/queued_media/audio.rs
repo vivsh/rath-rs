@@ -1,19 +1,18 @@
 //! WaveSpeed audio input contracts and capability-specific prediction results.
 
-use super::{Backend, request, response};
+use super::{Backend, response};
 use crate::audio::{
     generation::{AudioData, AudioInput, AudioResponse},
-    music::{MusicBackend, MusicClient, MusicOptions, MusicRequest, MusicTranslator},
-    sound::{SoundBackend, SoundClient, SoundOptions, SoundRequest, SoundTranslator},
+    music::{MusicBackend, MusicClient, MusicOptions, MusicRequest},
+    sound::{SoundBackend, SoundClient, SoundOptions, SoundRequest},
     speech::{
         SpeechBackend, SpeechClient, SpeechInput, SpeechOptions, SpeechRequest, SpeechResponse,
-        SpeechTranslator,
     },
-    stt::{SttBackend, SttClient, SttOptions, SttRequest, SttResponse, SttTranslator},
+    stt::{SttBackend, SttClient, SttOptions, SttRequest, SttResponse},
     voice::VoiceData,
 };
 use crate::core::error::http;
-use crate::registry::{DurationField, InputFields, PromptField, Translator};
+use crate::registry::Translator;
 use crate::{
     ErrorKind, JobOperation, JobReceipt, JobStatus, ModelUrl, Provider, RathError, Submission,
 };
@@ -39,14 +38,8 @@ pub(in crate::providers) fn speech(
     url: &ModelUrl,
     options: SpeechOptions,
 ) -> Result<SpeechClient, RathError> {
-    let mapping: Arc<dyn Translator<SpeechRequest>> = match options.translator {
-        Some(mapping) => mapping,
-        None if url.model == "minimax/speech-2.8-hd" => Arc::new(minimax_speech),
-        None if url.model == "elevenlabs/voice-changer" => {
-            Arc::new(SpeechTranslator::convert("audio").with_voice("voice_id"))
-        }
-        None => return Err(missing_mapping(SPEECH)),
-    };
+    let mapping: Arc<dyn Translator<SpeechRequest>> =
+        options.translator.ok_or_else(|| missing_mapping(SPEECH))?;
     Ok(SpeechClient::from_backend(Backend::new(
         url,
         options.provider_config,
@@ -55,57 +48,12 @@ pub(in crate::providers) fn speech(
     )?))
 }
 
-fn minimax_speech(
-    model: &str,
-    request: &SpeechRequest,
-    fields: &mut InputFields,
-) -> Result<(), RathError> {
-    if request.voice().is_none()
-        && !fields
-            .get_native("voice_id")
-            .and_then(Value::as_str)
-            .is_some_and(|voice| !voice.trim().is_empty())
-    {
-        return Err(request::invalid("MiniMax speech requires a voice ID"));
-    }
-    if request
-        .settings()
-        .speed()
-        .is_some_and(|speed| !(0.5..=2.0).contains(&speed))
-    {
-        return Err(request::invalid(
-            "MiniMax speech speed must be between 0.5 and 2",
-        ));
-    }
-    if request
-        .format()
-        .is_some_and(|format| !matches!(format, "mp3" | "wav" | "pcm" | "flac"))
-    {
-        return Err(RathError::unsupported(
-            Provider::WaveSpeed,
-            "MiniMax speech audio format",
-        ));
-    }
-    SpeechTranslator::synthesize("text")
-        .with_voice("voice_id")
-        .with_speed("speed")
-        .with_format("format")
-        .translate(model, request, fields)
-}
-
 pub(in crate::providers) fn sound(
     url: &ModelUrl,
     options: SoundOptions,
 ) -> Result<SoundClient, RathError> {
-    let mapping: Arc<dyn Translator<SoundRequest>> = match options.translator {
-        Some(mapping) => mapping,
-        None if url.model == "elevenlabs/sound-effects-v3" => Arc::new(
-            SoundTranslator::generate("prompt")
-                .with_duration(DurationField::new("duration").with_range(0.5, 30.0))
-                .with_looped("loop"),
-        ),
-        None => return Err(missing_mapping(SOUND)),
-    };
+    let mapping: Arc<dyn Translator<SoundRequest>> =
+        options.translator.ok_or_else(|| missing_mapping(SOUND))?;
     Ok(SoundClient::from_backend(Backend::new(
         url,
         options.provider_config,
@@ -118,16 +66,8 @@ pub(in crate::providers) fn music(
     url: &ModelUrl,
     options: MusicOptions,
 ) -> Result<MusicClient, RathError> {
-    let mapping: Arc<dyn Translator<MusicRequest>> = match options.translator {
-        Some(mapping) => mapping,
-        None if url.model == "minimax/music-3.0" => Arc::new(
-            MusicTranslator::generate("prompt")
-                .with_lyrics("lyrics")
-                .with_instrumental("is_instrumental"),
-        ),
-        None if url.model == "mureka-ai/mureka-v7.6/generate-song" => Arc::new(mureka),
-        None => return Err(missing_mapping(MUSIC)),
-    };
+    let mapping: Arc<dyn Translator<MusicRequest>> =
+        options.translator.ok_or_else(|| missing_mapping(MUSIC))?;
     Ok(MusicClient::from_backend(Backend::new(
         url,
         options.provider_config,
@@ -136,78 +76,12 @@ pub(in crate::providers) fn music(
     )?))
 }
 
-fn mureka(model: &str, request: &MusicRequest, fields: &mut InputFields) -> Result<(), RathError> {
-    if request.settings().count().is_some_and(|count| count > 3) {
-        return Err(request::invalid("Mureka accepts one to three songs"));
-    }
-    if request
-        .settings()
-        .format()
-        .is_some_and(|format| !matches!(format.as_str(), "mp3" | "wav" | "flac"))
-    {
-        return Err(RathError::unsupported(
-            Provider::WaveSpeed,
-            "Mureka audio format",
-        ));
-    }
-    if request.lyrics().is_none()
-        && !fields
-            .get_native("lyrics")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
-    {
-        return Err(request::invalid("Mureka requires lyrics"));
-    }
-    MusicTranslator::generate(PromptField::Optional("prompt".into()))
-        .with_lyrics("lyrics")
-        .with_count("number_of_songs")
-        .with_format("output_format")
-        .translate(model, request, fields)
-}
-
 pub(in crate::providers) fn stt(
     url: &ModelUrl,
     options: SttOptions,
 ) -> Result<SttClient, RathError> {
-    let mapping: Arc<dyn Translator<SttRequest>> = match options.translator {
-        Some(mapping) => mapping,
-        None if matches!(
-            url.model.as_str(),
-            "wavespeed-ai/openai-whisper" | "wavespeed-ai/openai-whisper-turbo"
-        ) =>
-        {
-            // The public model examples return one object with text in data.outputs.
-            let mapping = SttTranslator::transcribe("audio").with_language_map(
-                "language",
-                crate::providers::transcription::wavespeed_whisper_languages(),
-            );
-            Arc::new(
-                move |model: &str, request: &SttRequest, fields: &mut InputFields| {
-                    if let AudioData::Url { url } = request.audio()
-                        && crate::core::media::url(url)?.scheme() != "https"
-                    {
-                        return Err(super::request::invalid(
-                            "WaveSpeed Whisper requires an HTTPS audio URL",
-                        ));
-                    }
-                    mapping.translate(model, request, fields)
-                },
-            )
-        }
-        None if url.model == "wavespeed-ai/heartmula/transcribe-lyrics" => {
-            Arc::new(SttTranslator::transcribe("audio"))
-        }
-        None if matches!(
-            url.model.as_str(),
-            "elevenlabs/scribe-v2" | "elevenlabs/scribe-v3"
-        ) =>
-        {
-            // Both versions returned the same structured transcript in live verification.
-            // WaveSpeed accepts ISO 639-1 and 639-3 codes directly.
-            Arc::new(SttTranslator::transcribe("audio").with_language("language_code"))
-        }
-        None => return Err(missing_mapping(STT)),
-    };
+    let mapping: Arc<dyn Translator<SttRequest>> =
+        options.translator.ok_or_else(|| missing_mapping(STT))?;
     Ok(SttClient::from_backend(Backend::new(
         url,
         options.provider_config,
@@ -303,8 +177,20 @@ impl<M: ?Sized> Backend<M> {
             .await
     }
 
-    fn audio_result(&self, receipt: &JobReceipt, job: &Value) -> Result<AudioResponse, RathError> {
-        let urls = response::outputs(&job["outputs"], &[&self.key])?;
+    fn audio_result(
+        &self,
+        receipt: &JobReceipt,
+        job: &Value,
+        projection: Option<&crate::registry::FileResult>,
+    ) -> Result<AudioResponse, RathError> {
+        let urls = response::projected_urls(
+            &self.provider,
+            job,
+            &self.key,
+            projection,
+            "audio/",
+            "audio/mpeg",
+        )?;
         let result = AudioResponse::from_audios(
             urls.into_iter().map(|url| AudioData::Url { url }).collect(),
         )?;
@@ -323,7 +209,12 @@ impl<M: ?Sized> Backend<M> {
 
 impl Backend<dyn Translator<SpeechRequest>> {
     fn check(&self, request: &SpeechRequest) -> Result<(), RathError> {
-        super::super::speech::validate_translated_input(Provider::WaveSpeed, &self.model, request)?;
+        super::super::speech::validate_translated_input(
+            Provider::WaveSpeed,
+            &self.model,
+            self.translator.voice_scope(),
+            request,
+        )?;
         if let SpeechInput::SpeechToSpeech { audio } = request.input() {
             hosted(audio)?;
         }
@@ -416,7 +307,14 @@ impl SpeechBackend for Backend<dyn Translator<SpeechRequest>> {
         headers: &HeaderMap,
     ) -> Result<JobStatus<SpeechResponse>, RathError> {
         self.audio_poll(receipt, headers, &JobOperation::Speech, SPEECH, |job| {
-            let mut urls = response::outputs(&job["outputs"], &[&self.key])?;
+            let mut urls = response::projected_urls(
+                &self.provider,
+                job,
+                &self.key,
+                self.translator.file_result(),
+                "audio/",
+                "audio/mpeg",
+            )?;
             if urls.len() != 1 {
                 return Err(RathError::new(
                     ErrorKind::InvalidResponse,
@@ -495,7 +393,11 @@ queued_audio!(
     JobOperation::Sound,
     AudioResponse,
     |request: &SoundRequest| hosted_input(request.input(), request.references()),
-    Backend::audio_result
+    |backend: &Backend<dyn Translator<SoundRequest>>, receipt, job| backend.audio_result(
+        receipt,
+        job,
+        backend.translator.file_result()
+    )
 );
 queued_audio!(
     MusicBackend,
@@ -507,7 +409,11 @@ queued_audio!(
     JobOperation::Music { count: None },
     AudioResponse,
     |request: &MusicRequest| hosted_input(request.input(), request.references()),
-    Backend::audio_result
+    |backend: &Backend<dyn Translator<MusicRequest>>, receipt, job| backend.audio_result(
+        receipt,
+        job,
+        backend.translator.file_result()
+    )
 );
 queued_audio!(
     SttBackend,
@@ -518,16 +424,21 @@ queued_audio!(
     SttResponse,
     |request: &SttRequest| hosted(request.audio()),
     |backend: &Backend<dyn Translator<SttRequest>>, receipt: &JobReceipt, job: &Value| {
-        let text_field = if backend.model == "wavespeed-ai/heartmula/transcribe-lyrics" {
-            "lyrics"
-        } else {
-            "text"
-        };
-        let text = job["outputs"]
-            .as_array()
-            .and_then(|items| match items.as_slice() {
-                [output] => output.get(text_field).and_then(Value::as_str),
-                _ => None,
+        let text_field = "text";
+        let projected = backend
+            .translator
+            .text_result()
+            .map(|result| result.project(job))
+            .transpose()?
+            .flatten();
+        let text = projected
+            .or_else(|| {
+                job["outputs"]
+                    .as_array()
+                    .and_then(|items| match items.as_slice() {
+                        [output] => output.get(text_field).and_then(Value::as_str),
+                        _ => None,
+                    })
             })
             .ok_or_else(|| {
                 RathError::new(

@@ -6,7 +6,7 @@ fn client(options: LlmOptions) -> AnthropicClient {
         api_key: "test".into(),
         base_url: "http://127.0.0.1:1".into(),
         model: "selected-model".into(),
-        url: ModelUrl::parse("anthropic:///selected-model").unwrap(),
+        url: crate::catalog::fixture_url("anthropic:///selected-model").unwrap(),
         options,
     }
 }

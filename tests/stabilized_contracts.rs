@@ -40,7 +40,7 @@ impl LlmBackend for Backend {
 /// External LLM factories receive resolved URL precedence and return independent, borrowing clients.
 #[tokio::test]
 async fn external_llm_precedence_and_lifetimes() {
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_llm_factory(rath::Provider::External("acme".into()), Factory)
         .unwrap();
     let client = registry
@@ -194,3 +194,6 @@ async fn native_prompts_cannot_disappear_from_estimates() {
         ErrorKind::UnsupportedCapability
     );
 }
+
+#[path = "support/catalog.rs"]
+mod catalog_fixture;

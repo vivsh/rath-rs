@@ -1,9 +1,9 @@
-use crate::core::{ModelUrl, RathError};
+use crate::core::RathError;
 use crate::llm::{LlmClient, LlmOptions, Message, Role, ToolCall, ToolDefinition};
 use serde_json::json;
 
 fn client(provider: &str, options: LlmOptions) -> Result<LlmClient, RathError> {
-    let mut url = ModelUrl::parse(&format!("{provider}:///test-model"))?;
+    let mut url = crate::catalog::fixture_url(&format!("{provider}:///test-model"))?;
     url.api_key = Some("test-key".into());
     super::super::create_llm_client(&url, options)
 }
@@ -100,7 +100,7 @@ fn all_adapters_measure_complete_history() {
 #[test]
 fn injected_exit_tool_is_measured_once_as_effective_request_state() {
     for model_url in ["ollama:///qwen3:8b", "gemini:///gemini-2.5-flash"] {
-        let mut url = ModelUrl::parse(model_url).unwrap();
+        let mut url = crate::catalog::fixture_url(model_url).unwrap();
         url.api_key = Some("test".into());
         let mut opts = options();
 

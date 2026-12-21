@@ -11,7 +11,7 @@ const ID: &str = "models/veo-3.1-fast-generate-preview/operations/job_123";
 const KEY: &str = "gemini-video-test-key";
 
 fn url(base: &str, model: &str) -> ModelUrl {
-    let mut url = ModelUrl::parse(&format!("gemini:///{model}")).unwrap();
+    let mut url = crate::catalog::fixture_url(&format!("gemini:///{model}")).unwrap();
     url.api_key = Some(KEY.into());
     url.base_url = Some(base.into());
     url
@@ -333,3 +333,44 @@ async fn webhook_parser_is_optional() {
 }
 
 use crate::video::tests_support::VideoFixture as _;
+
+/// External profiles can declare different permitted image types and size limits.
+#[tokio::test]
+async fn custom_inline_image_constraints_are_enforced_before_http() {
+    let (base, requests) = serve(vec![(200, json!({"name":ID}))]);
+    let mut url = url(&base, MODEL);
+    let binding = std::sync::Arc::make_mut(url.protocol_binding.as_mut().unwrap());
+    let mapping = binding.parameters.video.as_mut().unwrap();
+    mapping.inline_frame_mime_types = vec!["image/webp".into()];
+    mapping.max_frame_base64_bytes = Some(4);
+    let client = crate::providers::create_video_client(&url, options())
+        .await
+        .unwrap();
+    let request = |mime: &str, data: &str| {
+        VideoRequest::new(
+            "animate".into(),
+            crate::video::VideoInput::ImageToVideo {
+                start_image: ImageData::Base64 {
+                    mime_type: mime.into(),
+                    data: data.into(),
+                },
+                end_image: None,
+            },
+        )
+    };
+    assert!(client.submit(&request("image/png", "YWJj")).await.is_err());
+    assert!(
+        client
+            .submit(&request("image/webp", "YWJjZA=="))
+            .await
+            .is_err()
+    );
+    assert!(requests.try_recv().is_err());
+    client.submit(&request("image/webp", "YWJj")).await.unwrap();
+    let call = requests.recv().unwrap();
+    let payload: Value = serde_json::from_str(call.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(
+        payload["instances"][0]["image"],
+        json!({"mimeType":"image/webp","bytesBase64Encoded":"YWJj"})
+    );
+}

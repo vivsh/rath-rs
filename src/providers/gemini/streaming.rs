@@ -15,7 +15,7 @@ pub(super) async fn start<'a>(
     wire::validate(&client.options)?;
     let stream = request::build_request(
         &client.client,
-        client.url.contract_model(),
+        client.url.model(),
         &client.options,
         messages,
         false,
@@ -47,7 +47,7 @@ pub(super) async fn start_with_headers<'a>(
     let secrets: Vec<_> = credential.into_iter().collect();
     let body = request::build_request(
         &client.client,
-        client.url.contract_model(),
+        client.url.model(),
         &client.options,
         messages,
         false,

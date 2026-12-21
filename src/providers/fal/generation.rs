@@ -1,60 +1,72 @@
 //! Stateless queue operations for sound effects and music.
 use super::{FalClient, audio, queue};
 use crate::audio::generation::{AudioData, AudioResponse};
-use crate::audio::music::{
-    MusicBackend, MusicClient, MusicDuration, MusicOptions, MusicRequest, MusicSettings,
-};
+use crate::audio::music::{MusicBackend, MusicClient, MusicDuration, MusicOptions, MusicRequest};
 use crate::audio::sound::{SoundBackend, SoundClient, SoundOptions, SoundRequest};
+use crate::catalog::{
+    NativeInstrumental, NativeMusicDuration, NativeMusicMapping, NativeSoundMapping,
+};
 use crate::core::error::http;
 use crate::{ErrorKind, ModelUrl, Provider, RathError};
 use crate::{JobOperation, JobReceipt, JobStatus, Submission};
 use serde_json::{Map, Value};
 use std::time::Duration;
 
-const MUSIC: &str = "fal-ai/elevenlabs/music";
-const MUSIC_V2: &str = "elevenlabs/music/v2";
-const MUSIC_V25: &str = "elevenlabs/music/v2.5";
-const LYRIA_35: &str = "google/lyria-3.5";
-const MINIMAX_MUSIC_3: &str = "minimax/music-3";
-const ACE_STEP: &str = "fal-ai/ace-step/prompt-to-audio";
-const STABLE_SFX: &str = "fal-ai/stable-audio-3/small/sfx/text-to-audio";
-const SOUND: &str = "fal-ai/elevenlabs/sound-effects/v2";
-const SOUND_V3: &str = "elevenlabs/sound-effects/v3";
-
 /// Constructs the requested sound model with redirects disabled and bounded requests.
 pub(crate) fn new_sound(url: &ModelUrl, options: SoundOptions) -> Result<SoundClient, RathError> {
-    if options.translator.is_none()
-        && !matches!(url.contract_model(), SOUND | SOUND_V3 | STABLE_SFX)
-    {
-        return Err(RathError::unsupported(Provider::Fal, "sound model"));
-    }
     let defaults = options.provider_config;
     Ok(match options.translator {
         Some(selected) => SoundClient::from_backend(client::<_, true>(url, defaults, selected)?),
-        None => SoundClient::from_backend(client::<
-            dyn crate::registry::Translator<SoundRequest>,
-            false,
-        >(url, defaults, std::sync::Arc::new(sound))?),
+        None => {
+            let binding = url
+                .protocol_binding
+                .clone()
+                .filter(|b| b.parameters.sound.is_some())
+                .ok_or_else(|| RathError::unsupported(Provider::Fal, "sound model"))?;
+            let mapper: std::sync::Arc<dyn crate::registry::Translator<SoundRequest>> =
+                std::sync::Arc::new(
+                    move |_: &str,
+                          request: &SoundRequest,
+                          fields: &mut crate::registry::InputFields| {
+                        let mapping = binding
+                            .parameters
+                            .sound
+                            .as_ref()
+                            .ok_or_else(|| invalid("missing sound mapping"))?;
+                        sound(mapping, request, fields)
+                    },
+                );
+            SoundClient::from_backend(client::<_, false>(url, defaults, mapper)?)
+        }
     })
 }
 
 /// Constructs a supported prompt-based music model without submitting work.
 pub(crate) fn new_music(url: &ModelUrl, options: MusicOptions) -> Result<MusicClient, RathError> {
-    if options.translator.is_none()
-        && !matches!(
-            url.contract_model(),
-            MUSIC | MUSIC_V2 | MUSIC_V25 | LYRIA_35 | MINIMAX_MUSIC_3 | ACE_STEP
-        )
-    {
-        return Err(RathError::unsupported(Provider::Fal, "music model"));
-    }
     let defaults = options.provider_config;
     Ok(match options.translator {
         Some(selected) => MusicClient::from_backend(client::<_, true>(url, defaults, selected)?),
-        None => MusicClient::from_backend(client::<
-            dyn crate::registry::Translator<MusicRequest>,
-            false,
-        >(url, defaults, std::sync::Arc::new(music))?),
+        None => {
+            let binding = url
+                .protocol_binding
+                .clone()
+                .filter(|b| b.parameters.music.is_some())
+                .ok_or_else(|| RathError::unsupported(Provider::Fal, "music model"))?;
+            let mapper: std::sync::Arc<dyn crate::registry::Translator<MusicRequest>> =
+                std::sync::Arc::new(
+                    move |_: &str,
+                          request: &MusicRequest,
+                          fields: &mut crate::registry::InputFields| {
+                        let mapping = binding
+                            .parameters
+                            .music
+                            .as_ref()
+                            .ok_or_else(|| invalid("missing music mapping"))?;
+                        music(mapping, request, fields)
+                    },
+                );
+            MusicClient::from_backend(client::<_, false>(url, defaults, mapper)?)
+        }
     })
 }
 
@@ -132,7 +144,14 @@ impl<const CUSTOM: bool> SoundBackend
         headers: &::http::HeaderMap,
     ) -> Result<JobStatus<AudioResponse>, RathError> {
         queue::poll(self, headers, job, &JobOperation::Sound, |raw| {
-            audio_result(self, raw).map(|result| result.with_provider_request_id(&job.id))
+            audio_result(
+                self,
+                raw,
+                self.translator
+                    .as_deref()
+                    .and_then(|mapping| mapping.file_result()),
+            )
+            .map(|result| result.with_provider_request_id(&job.id))
         })
         .await
     }
@@ -140,65 +159,11 @@ impl<const CUSTOM: bool> SoundBackend
 
 /// Encodes a sound effect using the selected model's native controls and duration range.
 fn sound(
-    model: &str,
+    mapping: &NativeSoundMapping,
     request: &SoundRequest,
     fields: &mut crate::registry::InputFields,
 ) -> Result<(), RathError> {
-    request.input().validate_prompt_only(request.references())?;
-    let mut payload = config(fields, &request.prompt)?;
-    let (prompt_key, duration_key, min, max) = match model {
-        SOUND => ("text", "duration_seconds", 0.5, 22.0),
-        SOUND_V3 => ("text", "duration_seconds", 0.5, 30.0),
-        STABLE_SFX => ("prompt", "duration", 1.0, 120.0),
-        _ => return Err(RathError::unsupported(Provider::Fal, "sound model")),
-    };
-    let settings = request.settings();
-    if settings.format().is_some() {
-        return Err(RathError::unsupported(
-            Provider::Fal,
-            "portable sound output format",
-        ));
-    }
-    if settings.duration_seconds().is_some() && payload.contains_key(duration_key) {
-        return Err(invalid(&format!(
-            "portable sound setting conflicts with native {duration_key}"
-        )));
-    }
-    if settings
-        .duration_seconds()
-        .is_some_and(|s| !(min..=max).contains(&s))
-    {
-        return Err(RathError::new(
-            ErrorKind::UnsupportedCapability,
-            format!("this fal sound model supports durations from {min} to {max} seconds"),
-        ));
-    }
-    let looped = settings.looped().or(request.looped);
-    if model == STABLE_SFX {
-        if looped == Some(true) {
-            return Err(RathError::unsupported(
-                Provider::Fal,
-                "seamless Stable Audio sound loops",
-            ));
-        }
-    } else {
-        if settings.looped().is_some() && payload.contains_key("loop") {
-            return Err(invalid("portable sound setting conflicts with native loop"));
-        }
-        if let Some(looped) = looped {
-            payload.insert("loop".into(), Value::Bool(looped));
-        }
-        boolean(&payload, "loop")?;
-        payload.insert(
-            "output_format".into(),
-            Value::String("mp3_44100_128".into()),
-        );
-    }
-    payload.insert(prompt_key.into(), Value::String(request.prompt.clone()));
-    if let Some(seconds) = settings.duration_seconds().or(request.duration_seconds) {
-        payload.insert(duration_key.into(), finite(seconds)?);
-    }
-    duration(&payload, duration_key, min, max)?;
+    let payload = mapping.fields(crate::Provider::Fal, request, fields)?;
     fields.extend(payload)
 }
 
@@ -260,7 +225,13 @@ impl<const CUSTOM: bool> MusicBackend
             job,
             &JobOperation::Music { count: None },
             |raw| {
-                let result = audio_result(self, raw)?;
+                let result = audio_result(
+                    self,
+                    raw,
+                    self.translator
+                        .as_deref()
+                        .and_then(|mapping| mapping.file_result()),
+                )?;
                 if let JobOperation::Music { count } = job.operation {
                     result.check_count(count)?;
                 }
@@ -273,7 +244,7 @@ impl<const CUSTOM: bool> MusicBackend
 
 /// Encodes the selected endpoint's prompt, instrumental control and duration semantics.
 fn music(
-    model: &str,
+    mapping: &NativeMusicMapping,
     request: &MusicRequest,
     fields: &mut crate::registry::InputFields,
 ) -> Result<(), RathError> {
@@ -291,136 +262,138 @@ fn music(
             "portable music output format or count",
         ));
     }
-    validate_music_settings(model, settings, &payload)?;
-    if let Some(lyrics) = request.lyrics() {
-        if model != MINIMAX_MUSIC_3 {
-            return Err(RathError::unsupported(
-                Provider::Fal,
-                "exact lyrics on this music route",
-            ));
+    for field in &mapping.forbidden_nonnull {
+        if payload.get(field).is_some_and(|value| !value.is_null()) {
+            return Err(invalid(&format!(
+                "{field} requires a different music contract"
+            )));
         }
-        if payload.contains_key("lyrics") {
+    }
+    let mut prompt = String::new();
+    apply_music_duration(mapping, request, &mut payload, &mut prompt)?;
+    if let Some(lyrics) = request.lyrics() {
+        let field = mapping.lyrics_field.as_ref().ok_or_else(|| {
+            RathError::unsupported(Provider::Fal, "exact lyrics on this music route")
+        })?;
+        if payload.contains_key(field) {
             return Err(invalid("typed lyrics conflict with native lyrics"));
         }
-        payload.insert("lyrics".into(), Value::String(lyrics.to_owned()));
+        payload.insert(field.clone(), Value::String(lyrics.into()));
     }
-    let seconds = settings
-        .duration()
-        .map(MusicDuration::seconds)
-        .or(request.duration_seconds);
-    let instrumental = settings.instrumental().or(request.instrumental);
-    match model {
-        LYRIA_35 => lyria_prompt(&mut payload, &request.prompt, seconds, instrumental)?,
-        ACE_STEP => {
-            payload.insert("prompt".into(), Value::String(request.prompt.clone()));
-            if let Some(seconds) = seconds {
-                payload.insert("duration".into(), finite(seconds)?);
-            }
-            if let Some(instrumental) = instrumental {
-                payload.insert("instrumental".into(), Value::Bool(instrumental));
-            }
-            duration(&payload, "duration", 5.0, 240.0)?;
-            boolean(&payload, "instrumental")?;
-        }
-        MINIMAX_MUSIC_3 => {
-            payload.insert("prompt".into(), Value::String(request.prompt.clone()));
-            if let Some(seconds) = seconds {
-                payload.insert("duration".into(), finite(seconds)?);
-            }
-            duration(&payload, "duration", 1.0, 300.0)?;
-            if instrumental == Some(true) {
-                payload.insert("lyrics".into(), Value::String("[instrumental]".into()));
-            }
-            if !payload
-                .get("lyrics")
-                .and_then(Value::as_str)
-                .is_some_and(|lyrics| !lyrics.trim().is_empty())
-            {
-                return Err(invalid(
-                    "MiniMax Music 3 requires lyrics for a vocal request",
-                ));
-            }
-        }
-        _ => {
-            payload.insert(
-                "output_format".into(),
-                Value::String("mp3_44100_128".into()),
-            );
-            if matches!(model, MUSIC_V2 | MUSIC_V25)
-                && payload.get("seed").is_some_and(|seed| !seed.is_null())
-            {
-                return Err(invalid("Eleven Music seed requires a composition plan"));
-            }
-            payload.insert("prompt".into(), Value::String(request.prompt.clone()));
-            if let Some(seconds) = seconds {
-                if !seconds.is_finite() || !(3.0..=600.0).contains(&seconds) {
-                    return Err(invalid("music duration is out of range"));
-                }
-                let millis = (seconds * 1000.0).round();
-                if !(3000.0..=600000.0).contains(&millis) {
-                    return Err(invalid("music duration is out of range"));
-                }
-                payload.insert("music_length_ms".into(), Value::from(millis as u64));
-            }
-            if let Some(value) = instrumental {
-                payload.insert("force_instrumental".into(), Value::Bool(value));
-            }
-            if let Some(value) = payload.get("music_length_ms") {
-                let ms = value
-                    .as_u64()
-                    .ok_or_else(|| invalid("music_length_ms must be an integer"))?;
-                if !(3000..=600000).contains(&ms) {
-                    return Err(invalid("music duration is out of range"));
-                }
-            }
-            boolean(&payload, "force_instrumental")?;
-        }
+    apply_instrumental(mapping, request, &mut payload, &mut prompt)?;
+    if mapping.lyrics_required
+        && !mapping
+            .lyrics_field
+            .as_ref()
+            .and_then(|field| payload.get(field))
+            .and_then(Value::as_str)
+            .is_some_and(|lyrics| !lyrics.trim().is_empty())
+    {
+        return Err(invalid("music mapping requires lyrics for a vocal request"));
     }
+    prompt.push_str(&request.prompt);
+    if mapping
+        .prompt_max_chars
+        .is_some_and(|max| prompt.chars().count() > max)
+    {
+        return Err(invalid("music prompt exceeds declared character limit"));
+    }
+    payload.extend(mapping.fixed.clone());
+    payload.insert(mapping.prompt_field.clone(), Value::String(prompt));
     fields.extend(payload)
 }
 
-/// Checks semantic compatibility before reusing the endpoint's existing wire encoder.
-/// Native objects are merged by top-level key, so a key present in either input remains present here.
-fn validate_music_settings(
-    model: &str,
-    settings: &MusicSettings,
-    native: &Map<String, Value>,
+fn apply_music_duration(
+    mapping: &NativeMusicMapping,
+    request: &MusicRequest,
+    payload: &mut Map<String, Value>,
+    prompt: &mut String,
 ) -> Result<(), RathError> {
-    if let Some(duration) = settings.duration() {
-        let key = match (duration, model) {
-            (MusicDuration::TargetSeconds(s), MUSIC | MUSIC_V2 | MUSIC_V25)
-                if (3.0..=600.0).contains(&s) =>
-            {
-                "music_length_ms"
+    let requirement = request.settings().duration();
+    let seconds = requirement
+        .map(MusicDuration::seconds)
+        .or(request.duration_seconds);
+    match &mapping.duration {
+        NativeMusicDuration::Target { mapping: duration }
+        | NativeMusicDuration::Max { mapping: duration } => {
+            if let Some(required) = requirement {
+                let compatible = matches!(
+                    (&mapping.duration, required),
+                    (
+                        NativeMusicDuration::Target { .. },
+                        MusicDuration::TargetSeconds(_)
+                    ) | (
+                        NativeMusicDuration::Max { .. },
+                        MusicDuration::MaxSeconds(_)
+                    )
+                );
+                if !compatible || !duration.seconds.contains(&required.seconds()) {
+                    return Err(RathError::unsupported(
+                        Provider::Fal,
+                        "requested music duration or timing mode",
+                    ));
+                }
+                reject_native_music_field(payload, &duration.field)?;
             }
-            (MusicDuration::TargetSeconds(s), ACE_STEP) if (5.0..=240.0).contains(&s) => "duration",
-            (MusicDuration::MaxSeconds(s), MINIMAX_MUSIC_3) if (1.0..=300.0).contains(&s) => {
-                "duration"
+            duration.apply(payload, seconds)?;
+        }
+        NativeMusicDuration::Prompt { prefix, suffix } => {
+            if requirement.is_some() {
+                if !matches!(requirement, Some(MusicDuration::PromptHintSeconds(_))) {
+                    return Err(RathError::unsupported(
+                        Provider::Fal,
+                        "requested music duration or timing mode",
+                    ));
+                }
+                reject_native_music_field(payload, &mapping.prompt_field)?;
             }
-            (MusicDuration::PromptHintSeconds(_), LYRIA_35) => "prompt",
-            _ => {
-                return Err(RathError::unsupported(
-                    Provider::Fal,
-                    "requested music duration or timing mode",
-                ));
+            if let Some(seconds) = seconds {
+                if !seconds.is_finite() || seconds <= 0.0 {
+                    return Err(invalid("music duration must be positive and finite"));
+                }
+                prompt.push_str(&format!("{prefix}{seconds}{suffix}"));
             }
-        };
-        reject_native_music_field(native, key)?;
+        }
     }
-    if let Some(instrumental) = settings.instrumental() {
-        match model {
-            MUSIC | MUSIC_V2 | MUSIC_V25 => {
-                reject_native_music_field(native, "force_instrumental")?
+    Ok(())
+}
+
+fn apply_instrumental(
+    mapping: &NativeMusicMapping,
+    request: &MusicRequest,
+    payload: &mut Map<String, Value>,
+    prompt: &mut String,
+) -> Result<(), RathError> {
+    let requirement = request.settings().instrumental();
+    let instrumental = requirement.or(request.instrumental);
+    match &mapping.instrumental {
+        NativeInstrumental::Flag { field } => {
+            if requirement.is_some() {
+                reject_native_music_field(payload, field)?;
             }
-            ACE_STEP => reject_native_music_field(native, "instrumental")?,
-            MINIMAX_MUSIC_3 if instrumental => reject_native_music_field(native, "lyrics")?,
-            LYRIA_35 if instrumental => {
+            if let Some(value) = instrumental {
+                payload.insert(field.clone(), Value::Bool(value));
+            }
+            crate::catalog::audio::boolean(payload, field)?;
+        }
+        NativeInstrumental::Lyrics { field, value } => {
+            if instrumental == Some(true) {
+                if requirement.is_some() {
+                    reject_native_music_field(payload, field)?;
+                }
+                payload.insert(field.clone(), Value::String(value.clone()));
+            }
+        }
+        NativeInstrumental::Prompt { instruction } => {
+            if requirement == Some(true) {
                 return Err(RathError::unsupported(
                     Provider::Fal,
                     "required instrumental output on a prompt-only model",
                 ));
             }
-            _ => {}
+            if instrumental == Some(true) {
+                prompt.push_str(instruction);
+            }
         }
     }
     Ok(())
@@ -435,53 +408,8 @@ fn reject_native_music_field(native: &Map<String, Value>, key: &str) -> Result<(
     Ok(())
 }
 
-/// Lyria uses prompt directions for both duration and an instrumental performance.
-fn lyria_prompt(
-    payload: &mut Map<String, Value>,
-    brief: &str,
-    seconds: Option<f64>,
-    instrumental: Option<bool>,
-) -> Result<(), RathError> {
-    let mut prompt = String::new();
-    if let Some(seconds) = seconds {
-        if !seconds.is_finite() || seconds <= 0.0 {
-            return Err(invalid("music duration must be positive and finite"));
-        }
-        prompt.push_str(&format!("Target duration: {seconds} seconds.\n"));
-    }
-    if instrumental == Some(true) {
-        prompt.push_str("Create instrumental music without vocals or spoken words.\n");
-    }
-    prompt.push_str(brief);
-    if prompt.chars().count() > 5000 {
-        return Err(invalid("Lyria music prompt exceeds 5000 characters"));
-    }
-    payload.insert("prompt".into(), Value::String(prompt));
-    Ok(())
-}
-
 fn invalid(message: &str) -> RathError {
     RathError::new(ErrorKind::Validation, message)
-}
-fn finite(value: f64) -> Result<Value, RathError> {
-    serde_json::Number::from_f64(value)
-        .map(Value::Number)
-        .ok_or_else(|| invalid("duration must be finite"))
-}
-fn duration(map: &Map<String, Value>, key: &str, min: f64, max: f64) -> Result<(), RathError> {
-    if let Some(v) = map.get(key) {
-        let n = v.as_f64().ok_or_else(|| invalid("invalid duration"))?;
-        if !n.is_finite() || !(min..=max).contains(&n) {
-            return Err(invalid("duration is out of range"));
-        }
-    }
-    Ok(())
-}
-fn boolean(map: &Map<String, Value>, key: &str) -> Result<(), RathError> {
-    if map.get(key).is_some_and(|v| !v.is_boolean()) {
-        return Err(invalid("invalid boolean control"));
-    }
-    Ok(())
 }
 /// Merges native defaults and enforces a nonblank prompt.
 fn config(
@@ -498,7 +426,24 @@ fn config(
 fn audio_result<const CUSTOM: bool>(
     client: &FalClient<impl ?Sized, CUSTOM>,
     raw: Value,
+    projection: Option<&crate::registry::FileResult>,
 ) -> Result<AudioResponse, RathError> {
+    if let Some(projection) = projection
+        && let Some(files) = projection.project(&raw, "audio/", "audio/mpeg", &client.api_key)?
+    {
+        let audios = files
+            .into_iter()
+            .map(|file| match file {
+                crate::core::media::File::Url(url) => AudioData::Url { url: url.into() },
+                crate::core::media::File::Inline { mime, data } => AudioData::Base64 {
+                    mime_type: mime.into(),
+                    data: data.into(),
+                },
+            })
+            .collect();
+        return AudioResponse::from_audios(audios)
+            .map(|result| result.with_provider(Provider::Fal).with_raw_metadata(raw));
+    }
     // Sonilo provides every track in audios and repeats the first in audio for preview.
     if let Some(audios) = raw.get("audios") {
         let list = audios
@@ -529,18 +474,25 @@ fn audio_file<const CUSTOM: bool>(
     client: &FalClient<impl ?Sized, CUSTOM>,
     audio: &Value,
 ) -> Result<AudioData, RathError> {
+    let policy = client.protocol_binding.as_ref().and_then(|b| {
+        b.parameters
+            .sound
+            .as_ref()
+            .map(|s| &s.result)
+            .or_else(|| b.parameters.music.as_ref().map(|m| &m.result))
+    });
     let url = audio
         .get("url")
         .and_then(Value::as_str)
         .or_else(|| {
-            (client.contract_model() == LYRIA_35 || CUSTOM)
+            (policy.is_some_and(|p| p.url_string) || CUSTOM)
                 .then(|| audio.as_str())
                 .flatten()
         })
         .ok_or_else(|| {
             RathError::invalid("missing audio.url", audio).sanitized(&[&client.api_key])
         })?;
-    if (client.contract_model() == STABLE_SFX || CUSTOM) && url.starts_with("data:") {
+    if (policy.is_some_and(|p| p.data_uri) || CUSTOM) && url.starts_with("data:") {
         return stable_inline_audio(url);
     }
     queue::parse_url(url, "audio URL")?;
@@ -552,7 +504,7 @@ fn audio_file<const CUSTOM: bool>(
             .as_str()
             .is_some_and(crate::audio::voice::valid_audio_mime);
         let stable_binary =
-            client.contract_model() == STABLE_SFX && mime == "application/octet-stream";
+            policy.is_some_and(|p| p.octet_stream) && mime == "application/octet-stream";
         if !valid && !stable_binary && !(CUSTOM && mime.is_null()) {
             return Err(RathError::invalid("invalid audio content_type", audio)
                 .sanitized(&[&client.api_key]));

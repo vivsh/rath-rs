@@ -39,6 +39,7 @@ struct Backend<M: ?Sized> {
     key: String,
     model: String,
     defaults: Option<Value>,
+    protocol_binding: Option<Arc<crate::catalog::ProtocolBinding>>,
 }
 
 /// Constructs the image backend without contacting the provider.
@@ -48,12 +49,23 @@ pub(super) fn image(url: &ModelUrl, options: ImageOptions) -> Result<ImageClient
         None => {
             request::supported(url, IMAGE)?;
             request::config(options.provider_config.as_ref())?;
-            match url.provider {
-                Provider::WaveSpeed => Arc::new(request::wavespeed_image),
-                Provider::Krea => Arc::new(request::krea_image),
-                Provider::Replicate => Arc::new(request::replicate_image),
-                _ => return Err(RathError::unsupported(url.provider.clone(), IMAGE)),
-            }
+            let binding = url
+                .protocol_binding
+                .clone()
+                .ok_or_else(|| RathError::unsupported(url.provider.clone(), "image mapping"))?;
+            let provider = url.provider.clone();
+            Arc::new(
+                move |_: &str,
+                      plan: &crate::images::ImagePlan<'_>,
+                      fields: &mut crate::registry::InputFields| {
+                    let profile = binding
+                        .parameters
+                        .image
+                        .as_ref()
+                        .ok_or_else(|| request::invalid("missing image mapping"))?;
+                    request::image(profile, &provider, plan, fields)
+                },
+            )
         }
     };
     Ok(ImageClient::from_backend(Backend::new(
@@ -71,12 +83,20 @@ pub(super) fn video(url: &ModelUrl, options: VideoOptions) -> Result<VideoClient
         None => {
             request::supported(url, SUBMIT)?;
             request::config(options.provider_config.as_ref())?;
-            match url.provider {
-                Provider::WaveSpeed => Arc::new(request::wavespeed_video),
-                Provider::Krea => Arc::new(request::krea_video),
-                Provider::Replicate => Arc::new(request::replicate_video),
-                _ => return Err(RathError::unsupported(url.provider.clone(), SUBMIT)),
-            }
+            let binding = url
+                .protocol_binding
+                .clone()
+                .ok_or_else(|| RathError::unsupported(url.provider.clone(), "video mapping"))?;
+            Arc::new(
+                move |_: &str, input: &VideoRequest, fields: &mut crate::registry::InputFields| {
+                    let profile = binding
+                        .parameters
+                        .video
+                        .as_ref()
+                        .ok_or_else(|| request::invalid("missing video mapping"))?;
+                    request::video(profile, input, fields)
+                },
+            )
         }
     };
     Ok(VideoClient::from_backend(Backend::new(
@@ -95,7 +115,29 @@ impl<M: ?Sized> Backend<M> {
         translator: Arc<M>,
         operation: &'static str,
     ) -> Result<Self, RathError> {
-        request::require_exact_binding(url)?;
+        if url.provider == Provider::Krea && matches!(operation, IMAGE | SUBMIT) {
+            let prefix = if operation == IMAGE {
+                "image/"
+            } else {
+                "video/"
+            };
+            if !url.model.starts_with(prefix) || url.model.len() == prefix.len() {
+                return Err(request::invalid(
+                    "Krea model locator must include the matching capability and model",
+                ));
+            }
+        }
+        if url.provider == Provider::Replicate {
+            let (model, version) = request::replicate_model(&url.model);
+            if model.split('/').count() != 2
+                || version
+                    .is_some_and(|v| v.len() != 64 || !v.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                return Err(request::invalid(
+                    "Replicate requires owner/model with an optional 64-digit version hash",
+                ));
+            }
+        }
         crate::registry::prepare::native(defaults.as_ref())?;
         let (endpoint, key_env) = match url.provider {
             Provider::WaveSpeed => ("https://api.wavespeed.ai/api/v3", "WAVESPEED_API_KEY"),
@@ -127,6 +169,7 @@ impl<M: ?Sized> Backend<M> {
             key,
             model: url.model.clone(),
             defaults,
+            protocol_binding: url.protocol_binding.clone(),
             translator,
         })
     }
@@ -244,13 +287,14 @@ impl<M: ?Sized> Backend<M> {
         headers: &HeaderMap,
         expected: &JobOperation,
         operation: &'static str,
+        projection: Option<&crate::registry::FileResult>,
     ) -> Result<JobStatus<Vec<String>>, RathError> {
         self.validate_receipt(receipt, expected, operation)?;
         let image_count = match receipt.operation {
             JobOperation::Image { count, .. } => count,
             _ => None,
         };
-        self.read_job(&receipt.id, headers, operation, image_count)
+        self.read_job(&receipt.id, headers, operation, image_count, projection)
             .await
     }
 
@@ -283,9 +327,16 @@ impl<M: ?Sized> Backend<M> {
         headers: &HeaderMap,
         operation: &'static str,
         image_count: Option<u32>,
+        projection: Option<&crate::registry::FileResult>,
     ) -> Result<JobStatus<Vec<String>>, RathError> {
         self.read_decoded(id, headers, operation, |job| {
-            let urls = response::media_outputs(&self.provider, job, &[&self.key])?;
+            let (prefix, mime) = if operation == IMAGE || operation == IMAGE_POLL {
+                ("image/", "image/png")
+            } else {
+                ("video/", "video/mp4")
+            };
+            let urls =
+                response::projected_urls(&self.provider, job, &self.key, projection, prefix, mime)?;
             ImageResponse::check_count(image_count, urls.len())?;
             Ok(urls)
         })
@@ -347,6 +398,7 @@ impl<M: ?Sized> Backend<M> {
         id: &str,
         status: JobStatus<Vec<String>>,
         count: Option<u32>,
+        projection: Option<&crate::registry::FileResult>,
     ) -> Result<Vec<String>, RathError> {
         let mut observation = Ok(status);
         let mut last_read_error = None;
@@ -377,7 +429,9 @@ impl<M: ?Sized> Backend<M> {
                     .unwrap_or_default()
                     .max(backoff);
                 tokio::time::sleep(Duration::from_secs(seconds.min(120))).await;
-                observation = self.read_job(id, &HeaderMap::new(), IMAGE, count).await;
+                observation = self
+                    .read_job(id, &HeaderMap::new(), IMAGE, count, projection)
+                    .await;
             }
         };
         tokio::time::timeout(IMAGE_WAIT, wait)
@@ -483,10 +537,16 @@ impl ImageBackend for Backend<crate::registry::translation::ImageMapping> {
             count: None,
             format: None,
         };
-        self.poll_job(receipt, headers, &expected, IMAGE_POLL)
-            .await?
-            .finish(|urls| async { Ok(self.image_response(receipt.id.clone(), urls)) })
-            .await
+        self.poll_job(
+            receipt,
+            headers,
+            &expected,
+            IMAGE_POLL,
+            self.translator.file_result(),
+        )
+        .await?
+        .finish(|urls| async { Ok(self.image_response(receipt.id.clone(), urls)) })
+        .await
     }
 
     async fn generate_image(&self, request: &ImageRequest) -> Result<ImageResponse, RathError> {
@@ -501,10 +561,25 @@ impl ImageBackend for Backend<crate::registry::translation::ImageMapping> {
         headers: &HeaderMap,
     ) -> Result<ImageResponse, RathError> {
         let (id, job) = self.start_image(request, headers).await?;
-        let status = response::status(&self.provider, IMAGE, &job, None, &[&self.key])
+        let status =
+            response::status_decoded(&self.provider, IMAGE, &job, None, &[&self.key], |job| {
+                response::projected_urls(
+                    &self.provider,
+                    job,
+                    &self.key,
+                    self.translator.file_result(),
+                    "image/",
+                    "image/png",
+                )
+            })
             .map_err(|error| self.error(IMAGE, error).with_request_id(&id, &[&self.key]))?;
         let urls = self
-            .wait_image(&id, status, request.settings().count())
+            .wait_image(
+                &id,
+                status,
+                request.settings().count(),
+                self.translator.file_result(),
+            )
             .await?;
         Ok(self.image_response(id, urls))
     }
@@ -591,18 +666,22 @@ impl VideoBackend for Backend<dyn crate::registry::Translator<VideoRequest>> {
         receipt: &JobReceipt,
         headers: &HeaderMap,
     ) -> Result<JobStatus<VideoResponse>, RathError> {
-        self.poll_job(receipt, headers, &JobOperation::Video, POLL)
-            .await?
-            .finish(|urls| async {
-                Ok(
-                    VideoResponse::new(
-                        urls.into_iter().map(|url| VideoData::Url { url }).collect(),
-                    )
+        self.poll_job(
+            receipt,
+            headers,
+            &JobOperation::Video,
+            POLL,
+            self.translator.file_result(),
+        )
+        .await?
+        .finish(|urls| async {
+            Ok(
+                VideoResponse::new(urls.into_iter().map(|url| VideoData::Url { url }).collect())
                     .with_provider(self.provider.clone())
                     .with_provider_model(&self.model)
                     .with_provider_request_id(&receipt.id),
-                )
-            })
-            .await
+            )
+        })
+        .await
     }
 }

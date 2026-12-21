@@ -34,7 +34,23 @@ impl EmbeddingBackend for GeminiEmbeddingBackend {
         request: &EmbedRequest,
         headers: &::http::HeaderMap,
     ) -> Result<EmbedResponse, RathError> {
-        validate_request(&self.options, request)?;
+        let mut translated;
+        let effective = if let Some(policy) = self.options.translator() {
+            policy.validate(&Provider::Gemini, request)?;
+            if policy.uses_native_tasks() {
+                request
+            } else {
+                translated = request.clone();
+                translated.input = policy.input(Provider::Gemini, request, true)?;
+                translated.task_type = None;
+                translated.instructions = None;
+                translated.title = None;
+                &translated
+            }
+        } else {
+            request
+        };
+        validate_request(&self.options, effective)?;
         let model = format!("models/{}", self.url.model.trim_start_matches("models/"));
         let endpoint = format!(
             "{}/{model}:batchEmbedContents",
@@ -44,8 +60,8 @@ impl EmbeddingBackend for GeminiEmbeddingBackend {
                 .unwrap_or("https://generativelanguage.googleapis.com/v1beta")
                 .trim_end_matches('/')
         );
-        let config = native_config(request)?;
-        let requests: Vec<_> = request.input.iter().map(|text| json!({"model":model,"content":{"parts":[{"text":text}]},"embedContentConfig":config})).collect();
+        let config = native_config(effective)?;
+        let requests: Vec<_> = effective.input.iter().map(|text| json!({"model":model,"content":{"parts":[{"text":text}]},"embedContentConfig":config})).collect();
         let key = self.url.api_key.as_deref().unwrap_or_default();
         http::mapped_generation(
             crate::provider_call::without_redirects(

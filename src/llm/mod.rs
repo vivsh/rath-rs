@@ -5,6 +5,10 @@ pub(crate) mod counting;
 pub(crate) mod schema;
 mod stream;
 mod tool;
+mod translator;
+pub use translator::{
+    GeminiThinkingLevel, LlmCapabilities, LlmTranslator, StructuredOutputStrategy, ThinkingMapping,
+};
 
 pub use api::*;
 pub use counting::{TokenCount, TokenCountSource};

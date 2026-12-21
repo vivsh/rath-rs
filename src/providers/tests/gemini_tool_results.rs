@@ -31,7 +31,7 @@ fn client(base: &str) -> GeminiClient {
                 "Synthetic lookup".into(),
                 json!({"type":"object"}),
             )]),
-        url: ModelUrl::parse("gemini:///gemini-3-flash-preview").unwrap(),
+        url: crate::catalog::fixture_url("gemini:///gemini-3-flash-preview").unwrap(),
     }
 }
 

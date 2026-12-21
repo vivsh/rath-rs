@@ -354,7 +354,7 @@ fn translate<R>(
 ) -> Result<(), RathError> {
     crate::registry::translation::fields_with_mode(
         translator,
-        url.contract_model(),
+        url.model(),
         request,
         defaults,
         overrides,

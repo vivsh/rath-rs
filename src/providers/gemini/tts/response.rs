@@ -117,25 +117,10 @@ fn output(
 
 /// Prepends one valid RIFF/WAVE PCM header; sample bytes and little-endian order are unchanged.
 fn wrap_wav(data: Vec<u8>, raw: &Value) -> Result<Vec<u8>, RathError> {
-    let len = u32::try_from(data.len())
-        .ok()
-        .filter(|n| *n <= u32::MAX - 36)
-        .ok_or_else(|| RathError::invalid("Gemini PCM is too large for RIFF/WAVE", raw))?;
-    let mut wav = Vec::with_capacity(44 + data.len());
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(len + 36).to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&24000u32.to_le_bytes());
-    wav.extend_from_slice(&48000u32.to_le_bytes());
-    wav.extend_from_slice(&2u16.to_le_bytes());
-    wav.extend_from_slice(&16u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&len.to_le_bytes());
-    wav.extend_from_slice(&data);
-    Ok(wav)
+    crate::audio::generation::pcm16_wav(data, 24000).map_err(|error| {
+        RathError::invalid("Gemini PCM is too large or malformed for RIFF/WAVE", raw)
+            .with_source(error)
+    })
 }
 
 /// Checks complete RIFF chunk bounds, nonempty aligned data and the documented PCM format.

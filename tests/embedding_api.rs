@@ -14,7 +14,7 @@ async fn openai_batch_through_registry() {
         r#"{"data":[{"index":1,"embedding":[3,4]},{"index":0,"embedding":[1,2]}],"model":"echoed","usage":{"prompt_tokens":7}}"#,
     );
     let url = format!("openai:///test?api_key_env=USER&base_url={endpoint}");
-    let registry = ProviderRegistry::with_builtins();
+    let registry = crate::catalog_fixture::registry();
     let client = registry
         .embeddings(&url, EmbeddingOptions::default())
         .await
@@ -123,7 +123,7 @@ async fn fastembed_can_be_overridden_without_loading_a_session() {
     use rath::Provider;
     use rath::embeddings::FastEmbedOptions;
 
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_embeddings_factory(Provider::FastEmbed, Factory)
         .unwrap();
     let setup = FastEmbedOptions::new("unused")
@@ -142,3 +142,6 @@ async fn fastembed_can_be_overridden_without_loading_a_session() {
     assert_eq!(error.message(), "fixture rejected");
     assert_eq!(error.provider(), Some(&Provider::FastEmbed));
 }
+
+#[path = "support/catalog.rs"]
+mod catalog_fixture;

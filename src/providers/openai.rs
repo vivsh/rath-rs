@@ -31,6 +31,7 @@ struct OpenAiClient {
     options: LlmOptions,
     url: ModelUrl,
     provider_config: Option<Value>,
+    embedding_translator: Option<std::sync::Arc<crate::embeddings::EmbeddingTranslator>>,
 }
 
 pub fn new_client(url: &ModelUrl, options: LlmOptions) -> Result<LlmClient, RathError> {
@@ -43,11 +44,9 @@ pub fn new_embedding_client(
     options: EmbeddingOptions,
 ) -> Result<EmbeddingClient, RathError> {
     crate::embeddings::contract::remote_options(&options, &["user"])?;
-    Ok(EmbeddingClient::from_backend(build_client(
-        url,
-        LlmOptions::default(),
-        options.provider_config,
-    )?))
+    let mut client = build_client(url, LlmOptions::default(), options.provider_config)?;
+    client.embedding_translator = options.translator;
+    Ok(EmbeddingClient::from_backend(client))
 }
 
 pub fn new_tts_client(url: &ModelUrl, options: TtsOptions) -> Result<TtsClient, RathError> {
@@ -81,6 +80,7 @@ fn build_client(
         options,
         url: url.clone(),
         provider_config,
+        embedding_translator: None,
     })
 }
 
@@ -230,14 +230,25 @@ impl EmbeddingBackend for OpenAiClient {
         headers: &::http::HeaderMap,
     ) -> Result<EmbedResponse, RathError> {
         use crate::embeddings::contract as embedding;
-        embedding::controls(Provider::OpenAi, request, false, false)?;
+        let input = if let Some(policy) = self.embedding_translator.as_deref() {
+            if request.truncate.is_some() {
+                return Err(RathError::unsupported(
+                    Provider::OpenAi,
+                    "embedding truncation",
+                ));
+            }
+            policy.input(Provider::OpenAi, request, false)?
+        } else {
+            embedding::controls(Provider::OpenAi, request, false, false)?;
+            request.input.clone()
+        };
         let mut payload = embedding::config(
             self.provider_config.as_ref(),
             request.provider_config.as_ref(),
             &["user"],
         )?;
         payload.insert("model".into(), json!(self.model));
-        payload.insert("input".into(), json!(request.input));
+        payload.insert("input".into(), json!(input));
         payload.insert("encoding_format".into(), json!("float"));
         if let Some(d) = request.output_dimensionality {
             payload.insert("dimensions".into(), json!(d));
@@ -265,8 +276,14 @@ impl OpenAiClient {
         super::speech::payload(
             Provider::OpenAi,
             &self.model,
-            self.url.contract_model(),
-            "openai",
+            self.url
+                .protocol_binding()
+                .and_then(|binding| binding.parameters.speech.as_ref()),
+            self.url
+                .protocol_binding()
+                .and_then(|binding| binding.parameters.speech.as_ref())
+                .and_then(|mapping| mapping.voice_scope.as_deref())
+                .unwrap_or("openai"),
             self.provider_config.as_ref(),
             request,
         )
@@ -316,22 +333,28 @@ impl TtsBackend for OpenAiClient {
 impl OpenAiClient {
     /// Resolves the portable transcription control locally, retaining native-only access to other models.
     fn transcription_language<'a>(
-        &self,
+        &'a self,
         request: &'a SttRequest,
-    ) -> Result<Option<&'a str>, RathError> {
+    ) -> Result<Option<(&'a str, &'a str)>, RathError> {
         crate::registry::prepare::native(self.provider_config.as_ref())?;
         crate::registry::prepare::native(request.provider_config.as_ref())?;
         let Some(language) = request.settings().language() else {
             return Ok(None);
         };
-        if self.url.contract_model() != "whisper-1" {
-            return Err(RathError::unsupported(
-                Provider::OpenAi,
-                "portable input language for selected transcription model",
-            ));
-        }
-        request.check_language_field(self.provider_config.as_ref(), "language")?;
-        crate::providers::transcription::whisper_language(language, Provider::OpenAi).map(Some)
+        let mapping = self
+            .url
+            .protocol_binding()
+            .and_then(|b| b.parameters.transcription.as_ref())
+            .ok_or_else(|| {
+                RathError::unsupported(
+                    Provider::OpenAi,
+                    "portable input language for selected transcription model",
+                )
+            })?;
+        request.check_language_field(self.provider_config.as_ref(), &mapping.field)?;
+        mapping
+            .code(language)
+            .map(|code| Some((mapping.field.as_str(), code)))
     }
 }
 
@@ -367,8 +390,8 @@ impl SttBackend for OpenAiClient {
                     .sanitized(&[&self.api_key])
             })?;
         let form = Form::new().text("model", model).part("file", file);
-        if let Some(code) = language {
-            native.insert("language".into(), Value::String(code.into()));
+        if let Some((field, code)) = language {
+            native.insert(field.into(), Value::String(code.into()));
         }
         let form = add_form_fields(form, &Some(Value::Object(native)));
 

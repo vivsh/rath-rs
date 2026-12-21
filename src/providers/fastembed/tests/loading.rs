@@ -55,7 +55,7 @@ fn hub(count: usize, fail: bool) -> (String, Arc<Mutex<Vec<String>>>) {
 fn download_pins_revision_and_reuses_cache() {
     let directory = tempfile::tempdir().unwrap();
     let (base, requests) = hub(3, false);
-    let mut url = ModelUrl::parse("fastembed:///BGESmallENV15").unwrap();
+    let mut url = crate::catalog::fixture_url("fastembed:///BGESmallENV15").unwrap();
     url.base_url = Some(base);
     url.api_key = Some("explicit-only".into());
     let setup = FastEmbedOptions::new(directory.path())
@@ -87,7 +87,7 @@ fn download_pins_revision_and_reuses_cache() {
 fn offline_and_rejection_do_not_retry() {
     let directory = tempfile::tempdir().unwrap();
     let (base, requests) = hub(1, true);
-    let mut url = ModelUrl::parse("fastembed:///BGESmallENV15").unwrap();
+    let mut url = crate::catalog::fixture_url("fastembed:///BGESmallENV15").unwrap();
     url.base_url = Some(base);
     let setup = FastEmbedOptions::new(directory.path());
     let repo = Repo::new("org/model".into(), RepoType::Model);

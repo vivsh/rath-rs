@@ -49,7 +49,7 @@ pub(crate) fn parse_for(raw: &str, llm: bool) -> Result<ModelUrl, RathError> {
 }
 
 /// Parses a registration without resolving query secrets or reflecting malformed input.
-pub(super) fn pattern(raw: &str) -> Result<(Provider, &str), RathError> {
+pub(crate) fn pattern(raw: &str) -> Result<(Provider, &str), RathError> {
     let (scheme, path) = raw
         .split_once(":///")
         .ok_or_else(|| invalid("expected translator pattern scheme:///model-path"))?;

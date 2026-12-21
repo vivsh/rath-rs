@@ -348,3 +348,32 @@ impl AudioFormat {
         }
     }
 }
+
+/// Wraps nonempty little-endian mono PCM16 samples in a checked WAV container.
+pub(crate) fn pcm16_wav(data: Vec<u8>, sample_rate: u32) -> Result<Vec<u8>, RathError> {
+    let length = u32::try_from(data.len())
+        .ok()
+        .filter(|n| *n > 0 && n % 2 == 0 && *n <= u32::MAX - 36)
+        .ok_or_else(|| {
+            RathError::new(ErrorKind::Validation, "invalid PCM16 length for RIFF/WAVE")
+        })?;
+    let byte_rate = sample_rate
+        .checked_mul(2)
+        .filter(|n| *n > 0)
+        .ok_or_else(|| RathError::new(ErrorKind::Validation, "invalid WAV sample rate"))?;
+    let mut wav = Vec::with_capacity(44 + data.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(length + 36).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&length.to_le_bytes());
+    wav.extend_from_slice(&data);
+    Ok(wav)
+}

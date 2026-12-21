@@ -10,7 +10,8 @@ use crate::registry::{
 };
 use serde_json::{Map, Value, json};
 
-#[derive(Default, Clone, Debug)]
+#[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Source {
     #[default]
     Prompt,
@@ -33,7 +34,8 @@ enum Source {
     References,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct DialogueOrderField {
     path: FieldPath,
     values: Vec<(DialogueOrder, String)>,
@@ -41,8 +43,11 @@ struct DialogueOrderField {
 
 /// Maps typed video roles and explicitly enabled settings to JSON model fields.
 /// Mixed references keep caller order, unless the request permits grouping by kind.
-#[derive(Default, Clone, Debug)]
+#[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "snake_case", deny_unknown_fields)]
 pub struct VideoTranslator {
+    #[serde(default)]
+    result: crate::registry::FileResult,
     source: Source,
     prompt: Option<PromptField>,
     audio: Option<FieldPath>,
@@ -56,6 +61,11 @@ pub struct VideoTranslator {
 }
 
 impl VideoTranslator {
+    /// Declares an explicit output shape for the compatible provider result.
+    pub fn with_result(mut self, result: crate::registry::FileResult) -> Self {
+        self.result = result;
+        self
+    }
     /// Accepts a text-to-video prompt.
     pub fn generate() -> Self {
         Self::default()
@@ -442,6 +452,9 @@ pub(crate) fn write_frames(
 }
 
 impl Translator<VideoRequest> for VideoTranslator {
+    fn file_result(&self) -> Option<&crate::registry::FileResult> {
+        Some(&self.result)
+    }
     fn translate(
         &self,
         _: &str,

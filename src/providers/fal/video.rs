@@ -25,17 +25,24 @@ impl crate::registry::ProviderFactory<VideoOptions> for Fal {
         url: &ModelUrl,
         options: VideoOptions,
     ) -> Result<VideoClient, RathError> {
-        if let Some(reference) = url.compatibility_model.as_deref() {
-            video_input::validate_reference_model(reference)?;
-        }
         video_input::validate_config(&options.provider_config)?;
         let defaults = options.provider_config;
         match options.translator {
             Some(mapper) => bind::<true>(url, defaults, mapper),
-            None if url.contract_model() == video_input::WAN_I2V => {
-                bind::<false>(url, defaults, std::sync::Arc::new(video_input::wan))
+            None => {
+                let binding = url.protocol_binding.clone();
+                let mapper =
+                    move |_: &str,
+                          request: &VideoRequest,
+                          fields: &mut crate::registry::InputFields| {
+                        video_input::translate(
+                            binding.as_ref().and_then(|b| b.parameters.video.as_ref()),
+                            request,
+                            fields,
+                        )
+                    };
+                bind::<false>(url, defaults, std::sync::Arc::new(mapper))
             }
-            None => bind::<false>(url, defaults, std::sync::Arc::new(video_input::translate)),
         }
     }
 }
@@ -90,8 +97,12 @@ impl<const CUSTOM: bool> FalClient<dyn Translator<VideoRequest>, CUSTOM> {
             "video input",
             validation_only,
         )?;
-        if !CUSTOM && !validation_only {
-            video_input::bind_lip_sync(request.input(), &mut fields);
+        if !CUSTOM {
+            let selectors = self
+                .protocol_binding
+                .as_ref()
+                .and_then(|binding| binding.parameters.lip_sync.as_ref());
+            video_input::bind_lip_sync(request.input(), selectors, &mut fields)?;
         }
         Ok(fields)
     }
@@ -157,27 +168,51 @@ pub(super) fn queue_model(model: &str) -> &str {
 }
 
 /// Extracts existing supported result shapes without following media URLs.
+#[cfg(test)]
 pub(super) fn extract_videos(raw: &Value, api_key: &str) -> Result<Vec<VideoData>, RathError> {
-    super::media_result::files(raw, "videos", &["video", "video_url"], |value| {
-        let video = match super::media_result::file(value, "video/mp4", "video/", api_key)? {
-            super::media_result::File::Url(url) => VideoData::Url {
+    projected_videos(raw, api_key, None)
+}
+fn projected_videos(
+    raw: &Value,
+    api_key: &str,
+    projection: Option<&crate::registry::FileResult>,
+) -> Result<Vec<VideoData>, RathError> {
+    fn video(value: crate::core::media::File<'_>) -> VideoData {
+        match value {
+            crate::core::media::File::Url(url) => VideoData::Url {
                 url: url.to_owned(),
             },
-            super::media_result::File::Inline { mime, data } => VideoData::Base64 {
+            crate::core::media::File::Inline { mime, data } => VideoData::Base64 {
                 mime_type: mime.to_owned(),
                 data: data.to_owned(),
             },
-        };
-        Ok(video)
+        }
+    }
+    if let Some(projection) = projection
+        && let Some(files) = projection.project(raw, "video/", "video/mp4", api_key)?
+    {
+        return Ok(files.into_iter().map(video).collect());
+    }
+    super::media_result::files(raw, "videos", &["video", "video_url"], |value| {
+        Ok(video(super::media_result::file(
+            value,
+            "video/mp4",
+            "video/",
+            api_key,
+        )?))
     })
 }
 
 /// Validates required video output fields and preserves the full result on failure.
 fn decode_video<const CUSTOM: bool>(
     response_raw: Value,
-    client: &FalClient<impl ?Sized, CUSTOM>,
+    client: &FalClient<impl Translator<VideoRequest> + ?Sized, CUSTOM>,
 ) -> Result<VideoResponse, RathError> {
-    let videos = extract_videos(&response_raw, &client.api_key).map_err(|error| {
+    let projection = client
+        .translator
+        .as_deref()
+        .and_then(|mapping| mapping.file_result());
+    let videos = projected_videos(&response_raw, &client.api_key, projection).map_err(|error| {
         error
             .with_context(Provider::Fal, "video result")
             .with_response(&response_raw)
@@ -191,7 +226,7 @@ fn decode_video<const CUSTOM: bool>(
 /// Decodes a successful authenticated webhook into its serializable event payload.
 pub(super) fn completed_video<const CUSTOM: bool>(
     raw: Value,
-    client: &FalClient<impl ?Sized, CUSTOM>,
+    client: &FalClient<impl Translator<VideoRequest> + ?Sized, CUSTOM>,
 ) -> Result<VideoJobStatus, RathError> {
     Ok(VideoJobStatus::Succeeded {
         response: decode_video(raw, client)?,

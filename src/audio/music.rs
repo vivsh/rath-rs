@@ -27,7 +27,7 @@ impl MusicOptions {
 
     /// Constructs a model-bound client without submitting generation.
     pub async fn create(self, model_url: &str) -> Result<MusicClient, RathError> {
-        crate::registry::ProviderRegistry::with_builtins()
+        crate::registry::ProviderRegistry::standalone_for(model_url)?
             .music(model_url, self)
             .await
     }

@@ -37,6 +37,7 @@
 
 /// Speech synthesis, transcription and caller-owned voices.
 pub mod audio;
+pub mod catalog;
 /// Shared errors, locators, provider identity and token usage.
 pub mod core;
 /// Explicit provisioning for checksum-pinned Rath packages.
@@ -53,6 +54,7 @@ pub mod wavespeed {
 }
 pub mod images;
 pub mod llm;
+pub mod local_models;
 /// Single-step native still-image processing and FFmpeg-backed audio and video processing.
 #[cfg(feature = "local-media")]
 pub mod processing;

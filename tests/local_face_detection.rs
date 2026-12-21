@@ -4,7 +4,7 @@ use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use rath::{
     ErrorKind, ModelUrl, Provider, RathError,
     processing::{ExecuteLocal, ImageInput, LocalIssue, Rect},
-    registry::{ProviderFactory, ProviderRegistry},
+    registry::ProviderFactory,
     vision::{DetectFaces, DetectedFace, FaceDetectionOptions, FaceDetector},
 };
 use std::{io::Cursor, path::PathBuf};
@@ -37,7 +37,7 @@ async fn missing_model_reports_a_loading_failure() {
     let dir = tempfile::tempdir().unwrap();
     let Err(error) = FaceDetectionOptions::default()
         .with_model_file(dir.path().join("missing.onnx"))
-        .create("onnx:///yunet")
+        .create(rath::local_models::YUNET)
         .await
     else {
         panic!("missing model unexpectedly loaded");
@@ -133,7 +133,7 @@ async fn real_deepghs_detects_anime_face() {
     );
     let Err(error) = FaceDetectionOptions::default()
         .with_model_file(dir.join("yunet.onnx"))
-        .create("onnx:///animeface")
+        .create(rath::local_models::ANIME_FACE)
         .await
     else {
         panic!("human weights unexpectedly loaded as an anime model");
@@ -147,6 +147,7 @@ async fn real_deepghs_detects_anime_face() {
 
 impl ProviderFactory<FaceDetectionOptions> for FixtureDetector {
     type Client = FaceDetector;
+    const ACCEPTS_TRANSLATORS: bool = true;
     async fn create(
         &self,
         url: &ModelUrl,
@@ -164,12 +165,12 @@ impl ProviderFactory<FaceDetectionOptions> for FixtureDetector {
 /// The selected factory sees the file but can inject a mock without touching it.
 #[tokio::test]
 async fn registered_faces_outlive_the_registry() {
-    let registry = ProviderRegistry::with_builtins()
+    let registry = rath::registry::ProviderRegistry::with_builtins()
         .with_face_detection_factory(Provider::Onnx, FixtureDetector)
         .unwrap();
     let client = registry
         .face_detection(
-            "onnx:///yunet",
+            rath::local_models::YUNET,
             FaceDetectionOptions::default().with_model_file("mock.onnx"),
         )
         .await
@@ -188,7 +189,7 @@ async fn registered_faces_outlive_the_registry() {
 #[tokio::test]
 async fn missing_files_and_unsupported_routes_are_distinct() {
     for (uri, expected) in [
-        ("onnx:///yunet", ErrorKind::Validation),
+        (rath::local_models::YUNET, ErrorKind::Validation),
         ("onnx:///unknown", ErrorKind::UnsupportedCapability),
         ("fal:///yunet", ErrorKind::UnsupportedCapability),
     ] {
@@ -207,6 +208,7 @@ async fn selected_face_factory_cannot_fall_back() {
     struct Reject;
     impl ProviderFactory<FaceDetectionOptions> for Reject {
         type Client = FaceDetector;
+        const ACCEPTS_TRANSLATORS: bool = true;
         async fn create(
             &self,
             _: &ModelUrl,
@@ -218,11 +220,11 @@ async fn selected_face_factory_cannot_fall_back() {
             ))
         }
     }
-    let registry = ProviderRegistry::with_builtins()
+    let registry = rath::registry::ProviderRegistry::with_builtins()
         .with_face_detection_factory(Provider::Onnx, Reject)
         .unwrap();
     let error = registry
-        .face_detection("onnx:///yunet", Default::default())
+        .face_detection(rath::local_models::YUNET, Default::default())
         .await
         .err()
         .unwrap();
@@ -246,17 +248,17 @@ async fn selected_face_factory_cannot_fall_back() {
 #[ignore = "requires separately downloaded face model and fixture files"]
 async fn real_face_factories_keep_source_coordinates_and_scores() {
     let dir = fixtures();
-    let registry = ProviderRegistry::with_builtins();
+    let registry = rath::registry::ProviderRegistry::with_builtins();
     for (url, model, input, expected, score) in [
         (
-            "onnx:///yunet",
+            rath::local_models::YUNET,
             "yunet.onnx",
             "astronaut.png",
             Rect::new(178, 62, 92, 113),
             0.943366,
         ),
         (
-            "onnx:///animeface",
+            rath::local_models::ANIME_FACE,
             "anime-face.onnx",
             "anime-portrait.jpg",
             Rect::new(169, 354, 563, 569),

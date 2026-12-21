@@ -13,6 +13,15 @@ const LIMIT: u64 = 192 * 1024 * 1024;
 
 const OP: &str = "install_package";
 
+/// The added CPU checkpoints are larger than the original vision/tool bundles.
+fn file_limit(package: Package) -> u64 {
+    match package {
+        Package::Kokoro => 384 * 1024 * 1024,
+        Package::WhisperTurbo => 640 * 1024 * 1024,
+        _ => LIMIT,
+    }
+}
+
 impl Package {
     fn error(self, kind: ErrorKind, message: impl std::fmt::Display) -> RathError {
         RathError::new(kind, format!("{}: {message}", self.label())).with_operation(OP)
@@ -71,10 +80,28 @@ pub async fn install(package: Package, directory: impl AsRef<Path>) -> Result<Pa
     .await
 }
 
+/// Checks a caller-supplied installed model without downloading or changing it.
+#[cfg(feature = "local-speech")]
+pub(crate) async fn verify_installed(package: Package, directory: &Path) -> Result<(), RathError> {
+    let release = package.release().ok_or_else(|| {
+        package.error(
+            ErrorKind::UnsupportedCapability,
+            "pinned package unavailable",
+        )
+    })?;
+    verify(package, release, directory).await
+}
+
 fn client(package: Package) -> Result<reqwest::Client, RathError> {
     reqwest::Client::builder()
         .https_only(true)
-        .timeout(Duration::from_secs(120))
+        .timeout(Duration::from_secs(
+            if matches!(package, Package::Kokoro | Package::WhisperTurbo) {
+                600
+            } else {
+                120
+            },
+        ))
         .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() < 5
                 && attempt.url().scheme() == "https"
@@ -105,7 +132,8 @@ async fn fetch(
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(|error| package.network(error))?;
-    if response.content_length().is_some_and(|size| size > LIMIT) {
+    let limit = file_limit(package);
+    if response.content_length().is_some_and(|size| size > limit) {
         return Err(package.error(
             ErrorKind::InvalidResponse,
             "download exceeds release size limit",
@@ -121,7 +149,7 @@ async fn fetch(
         .map_err(|error| package.network(error))?
     {
         size += chunk.len() as u64;
-        if size > LIMIT {
+        if size > limit {
             return Err(package.error(
                 ErrorKind::InvalidResponse,
                 "download exceeded release size limit",
@@ -142,7 +170,8 @@ async fn verify_file(package: Package, directory: &Path, pin: &File) -> Result<(
     let meta = tokio::fs::symlink_metadata(&path)
         .await
         .map_err(|e| package.io(format_args!("inspect {}", pin.name), e))?;
-    if !meta.is_file() || meta.len() == 0 || meta.len() > LIMIT {
+    let limit = file_limit(package);
+    if !meta.is_file() || meta.len() == 0 || meta.len() > limit {
         return Err(package.error(
             ErrorKind::InvalidResponse,
             format_args!(
@@ -154,7 +183,7 @@ async fn verify_file(package: Package, directory: &Path, pin: &File) -> Result<(
     let mut file = tokio::fs::File::open(&path)
         .await
         .map_err(|e| package.io(format_args!("read {}", pin.name), e))?
-        .take(LIMIT + 1);
+        .take(limit + 1);
     let mut hash = Sha256::new();
     let mut buf = vec![0; 65536];
     loop {

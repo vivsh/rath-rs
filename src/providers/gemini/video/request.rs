@@ -6,17 +6,12 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
 mod controls;
 
-/// Restricts typed generation to the documented Veo 3.1 variants.
-pub(super) fn model(value: &str) -> Result<&str, RathError> {
-    let value = value.strip_prefix("models/").unwrap_or(value);
-    match value {
-        "veo-3.1-generate-preview"
-        | "veo-3.1-fast-generate-preview"
-        | "veo-3.1-lite-generate-preview" => Ok(value),
-        _ => Err(RathError::unsupported(Provider::Gemini, "video model")),
-    }
+/// The declared native video transport contract.
+pub(super) fn model(url: &ModelUrl) -> Result<&crate::catalog::NativeVideoMapping, RathError> {
+    url.protocol_binding()
+        .and_then(|b| b.parameters.video.as_ref())
+        .ok_or_else(|| unsupported("video mapping"))
 }
-
 /// Uses the bound API root and model; requests cannot override routing.
 pub(super) fn submit_url(url: &ModelUrl) -> String {
     format!(
@@ -66,6 +61,7 @@ pub(super) fn payload(
     request: &VideoRequest,
 ) -> Result<Value, RathError> {
     let mut config = prepare(url, options, request)?;
+    let mapping = model(url)?;
     let mut instance = Map::from_iter([("prompt".into(), json!(request.prompt))]);
     match &request.input {
         VideoInput::TextToVideo if request.references().is_empty() => {}
@@ -73,9 +69,9 @@ pub(super) fn payload(
             start_image,
             end_image,
         } => {
-            instance.insert("image".into(), image(start_image)?);
+            instance.insert("image".into(), image(mapping, start_image)?);
             if let Some(image_data) = end_image {
-                instance.insert("lastFrame".into(), image(image_data)?);
+                instance.insert("lastFrame".into(), image(mapping, image_data)?);
             }
         }
         VideoInput::TextToVideo | VideoInput::ReferenceToVideo { .. } => {
@@ -85,7 +81,7 @@ pub(super) fn payload(
                 let VideoReference::Image(asset) = reference else {
                     return Err(unsupported("Veo video guidance"));
                 };
-                let (mime, data) = checked_image(asset)?;
+                let (mime, data) = checked_image(mapping, asset)?;
                 assets.push(json!({"image":{"inlineData":{"mimeType":mime,"data":data}},"referenceType":"asset"}));
             }
             instance.insert("referenceImages".into(), Value::Array(assets));
@@ -114,8 +110,8 @@ pub(super) fn prepare(
     if request.prompt().trim().is_empty() {
         return Err(media::invalid("Veo requires a nonblank prompt"));
     }
-    let model = model(url.contract_model())?;
-    validate_roles(model, request)?;
+    let mapping = model(url)?;
+    validate_roles(mapping, request)?;
     let mut config = config(options.provider_config.as_ref(), request.provider_config())?;
     let parameters = config.entry("parameters").or_insert_with(|| json!({}));
     let settings = request.settings();
@@ -140,55 +136,32 @@ pub(super) fn prepare(
             )));
         }
     }
-    if let Some(s) = settings.duration_seconds() {
-        if !matches!(s, 4 | 6 | 8) {
-            return Err(unsupported("requested Veo duration"));
-        }
-        parameters["durationSeconds"] = json!(s);
+    let mut inputs = crate::registry::InputFields::new(Some(parameters), None)?;
+    mapping.output.apply(settings, &mut inputs)?;
+    let mapped = inputs.finish()?;
+    if !settings.is_empty() {
+        mapping.output.check_rules(&mapped)?;
     }
-    if settings.generate_audio() == Some(false) {
-        return Err(unsupported("silent output on Veo with native audio"));
-    }
-    if let Some(canvas) = settings.canvas() {
-        let ratio = if let Canvas::Exact { width, height } = canvas {
-            let resolution = match (width.max(height), width.min(height)) {
-                (1280, 720) => "720p",
-                (1920, 1080) => "1080p",
-                (3840, 2160) if model != "veo-3.1-lite-generate-preview" => "4k",
-                _ => return Err(unsupported("requested Veo dimensions")),
-            };
-            parameters["resolution"] = json!(resolution);
-            if width > height { "16:9" } else { "9:16" }
-        } else {
-            canvas
-                .ratio_label(&["16:9", "9:16"])
-                .ok_or_else(|| unsupported("requested Veo aspect ratio"))?
-        };
-        parameters["aspectRatio"] = json!(ratio);
-    }
-    if let Some(resolution) = settings.resolution() {
-        let labels: &[&str] = if model == "veo-3.1-lite-generate-preview" {
-            &["720p", "1080p"]
-        } else {
-            &["720p", "1080p", "4k"]
-        };
-        parameters["resolution"] = json!(resolution.label(labels)?);
-    }
-    if parameters["durationSeconds"]
-        .as_u64()
-        .is_some_and(|d| d != 8)
-        && (!request.references().is_empty()
-            || (!settings.is_empty()
-                && matches!(parameters["resolution"].as_str(), Some("1080p" | "4k"))))
+    if !request.references().is_empty()
+        && let Some(required) = mapping.reference_duration
+        && mapped
+            .get("durationSeconds")
+            .and_then(Value::as_u64)
+            .is_some_and(|d| d != u64::from(required))
     {
-        return Err(unsupported("this Veo configuration requires eight seconds"));
+        return Err(unsupported("reference guidance requires declared duration"));
     }
-    controls::validate(model, parameters, request)?;
+    *parameters = Value::Object(mapped);
+    controls::validate(mapping, parameters, request)?;
     Ok(config)
 }
 
 /// Preflights the media kinds and reference count for the selected Veo variant.
-fn validate_roles(model: &str, request: &VideoRequest) -> Result<(), RathError> {
+fn validate_roles(
+    mapping: &crate::catalog::NativeVideoMapping,
+    request: &VideoRequest,
+) -> Result<(), RathError> {
+    mapping.roles.check(request)?;
     let references = request.standalone_references()?;
     match request.input() {
         VideoInput::TextToVideo if references.is_empty() => {}
@@ -196,20 +169,17 @@ fn validate_roles(model: &str, request: &VideoRequest) -> Result<(), RathError> 
             start_image,
             end_image,
         } => {
-            inline(start_image)?;
+            inline(mapping, start_image)?;
             if let Some(end) = end_image {
-                inline(end)?;
+                inline(mapping, end)?;
             }
         }
         VideoInput::TextToVideo | VideoInput::ReferenceToVideo { .. } => {
-            if model == "veo-3.1-lite-generate-preview" || references.len() > 3 {
-                return Err(unsupported("Veo reference images for this model or count"));
-            }
             for r in references {
                 let VideoReference::Image(asset) = r else {
                     return Err(unsupported("Veo video guidance"));
                 };
-                inline(asset)?;
+                inline(mapping, asset)?;
             }
         }
         _ => return Err(unsupported("video input")),
@@ -217,32 +187,37 @@ fn validate_roles(model: &str, request: &VideoRequest) -> Result<(), RathError> 
     Ok(())
 }
 
-/// Checks the media representation without decoding or fetching it.
-fn inline(value: &ImageData) -> Result<(), RathError> {
-    match value {
-        ImageData::Base64 { .. } => Ok(()),
-        _ => Err(unsupported("Veo requires inline base64 images")),
+/// Checks the inline media representation and declared limits without decoding or fetching it.
+fn inline<'a>(
+    mapping: &crate::catalog::NativeVideoMapping,
+    value: &'a ImageData,
+) -> Result<(&'a str, &'a str), RathError> {
+    let ImageData::Base64 { mime_type, data } = value else {
+        return Err(unsupported("Veo requires inline base64 images"));
+    };
+    if !mapping.inline_frame_mime_types.contains(mime_type) {
+        return Err(media::invalid(
+            "video input image MIME type outside declared formats",
+        ));
     }
+    if data.is_empty()
+        || mapping
+            .max_frame_base64_bytes
+            .is_some_and(|max| data.len() > max)
+    {
+        return Err(media::invalid(
+            "video input image must be nonempty and within the declared encoded size limit",
+        ));
+    }
+    Ok((mime_type, data))
 }
 
 /// Validates the caller's encoded image for use in either Gemini wire representation.
-fn checked_image(value: &ImageData) -> Result<(&str, &str), RathError> {
-    let ImageData::Base64 { mime_type, data } = value else {
-        return Err(RathError::unsupported(
-            Provider::Gemini,
-            "Veo requires inline base64 images",
-        ));
-    };
-    if !matches!(mime_type.as_str(), "image/png" | "image/jpeg") {
-        return Err(media::invalid(
-            "Veo input images must be image/png or image/jpeg",
-        ));
-    }
-    if data.is_empty() || data.len() > 28_000_000 {
-        return Err(media::invalid(
-            "Veo input images must be nonempty and at most 28 MB encoded",
-        ));
-    }
+fn checked_image<'a>(
+    mapping: &crate::catalog::NativeVideoMapping,
+    value: &'a ImageData,
+) -> Result<(&'a str, &'a str), RathError> {
+    let (mime_type, data) = inline(mapping, value)?;
     STANDARD
         .decode(data)
         .map_err(|_| media::invalid("invalid Veo image base64"))?;
@@ -250,7 +225,10 @@ fn checked_image(value: &ImageData) -> Result<(&str, &str), RathError> {
 }
 
 /// Encodes a boundary frame in the existing Veo image representation.
-fn image(value: &ImageData) -> Result<Value, RathError> {
-    let (mime_type, data) = checked_image(value)?;
+fn image(
+    mapping: &crate::catalog::NativeVideoMapping,
+    value: &ImageData,
+) -> Result<Value, RathError> {
+    let (mime_type, data) = checked_image(mapping, value)?;
     Ok(json!({"bytesBase64Encoded":data, "mimeType":mime_type}))
 }

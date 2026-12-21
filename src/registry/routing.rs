@@ -1,5 +1,5 @@
 use super::erased::{ErasedFactory, Factories};
-use super::translation::{self, ImageMapping, Mappings, Translator};
+use super::translation::{self, ImageMapping, Mappings, MediaBinding, Translator};
 use super::{BuiltinProviderFactory, ProviderFactory, url};
 use crate::audio::music::{MusicClient, MusicOptions, MusicRequest};
 use crate::audio::sound::{SoundClient, SoundOptions, SoundRequest};
@@ -58,17 +58,25 @@ macro_rules! media_methods {
             raw: &str,
             mut options: $options,
         ) -> Result<$client, RathError> {
-            let url = self.model_url(raw, false)?;
+            let mut url = url::parse_for(raw, false)?;
             super::prepare::native(options.provider_config.as_ref())?;
             let factory = self.factory(&self.$kind, &url, $operation)?;
-            options.translator = translation::select(&self.$rules, &url, stringify!($kind))
+            let selected = translation::select(&self.$rules, &url, stringify!($kind))
                 .map_err(|error| construction_error(error, &url))?;
-            if options.translator.is_some() && !factory.accepts_translators() {
+            if selected.is_some() && !factory.accepts_translators() {
                 return Err(construction_error(RathError::new(
                     ErrorKind::UnsupportedCapability,
                     concat!("selected ", stringify!($kind), " factory does not accept translators"),
                 ), &url));
             }
+            options.translator = match selected {
+                Some(MediaBinding::Translator(mapping)) => Some(mapping),
+                Some(MediaBinding::Protocol(binding)) => {
+                    url.protocol_binding = Some(binding);
+                    None
+                }
+                None => None,
+            };
             factory.create(&url, options).await.map_err(|error| construction_error(error, &url))
         }
 
@@ -107,7 +115,7 @@ macro_rules! media_methods {
                 return Err($options::unsupported_translation(provider));
             }
             translation::register(
-                &mut self.$rules, &provider, path, predicate, Arc::new(translator), stringify!($kind),
+                &mut self.$rules, &provider, path, predicate, MediaBinding::Translator(Arc::new(translator)), stringify!($kind),
             )?;
             Ok(self)
         }
@@ -122,7 +130,7 @@ macro_rules! vision_methods {
 
         #[doc = concat!("Opens a ", $name, " client. Unknown models and invalid files fail during construction.")]
         pub async fn $kind(&self, raw: &str, options: $options) -> Result<$client, RathError> {
-            let url = self.model_url(raw, false)?;
+            let url = url::parse_for(raw, false)?;
             self.factory(&self.$kind, &url, $name)?
                 .create(&url, options)
                 .await
@@ -154,13 +162,16 @@ pub struct ProviderRegistry {
     stt: Factories<SttOptions, SttClient>,
     sound: Factories<SoundOptions, SoundClient>,
     music: Factories<MusicOptions, MusicClient>,
-    video_translators: Mappings<dyn Translator<VideoRequest>>,
-    image_translators: Mappings<ImageMapping>,
-    tts_translators: Mappings<dyn Translator<TtsRequest>>,
-    stt_translators: Mappings<dyn Translator<SttRequest>>,
-    sound_translators: Mappings<dyn Translator<SoundRequest>>,
-    music_translators: Mappings<dyn Translator<MusicRequest>>,
-    compatible_models: BTreeMap<String, BTreeMap<String, String>>,
+    video_translators: Mappings<MediaBinding<dyn Translator<VideoRequest>>>,
+    image_translators: Mappings<MediaBinding<ImageMapping>>,
+    tts_translators: Mappings<MediaBinding<dyn Translator<TtsRequest>>>,
+    stt_translators: Mappings<MediaBinding<dyn Translator<SttRequest>>>,
+    sound_translators: Mappings<MediaBinding<dyn Translator<SoundRequest>>>,
+    music_translators: Mappings<MediaBinding<dyn Translator<MusicRequest>>>,
+    llm_translators: Mappings<Arc<crate::llm::LlmTranslator>>,
+    embedding_translators: Mappings<Arc<crate::embeddings::EmbeddingTranslator>>,
+    other_presets:
+        BTreeMap<crate::catalog::Capability, Mappings<Arc<crate::catalog::ProtocolBinding>>>,
 }
 impl ProviderRegistry {
     /// Starts empty. Explicit capability factories can enable individual providers.
@@ -176,64 +187,449 @@ impl ProviderRegistry {
         }
     }
 
-    /// Declares that a remote built-in model uses the contract of another model from that provider.
-    ///
-    /// Pass bare model locators. Supply credentials, base URL and other options when opening the
-    /// target model. Registration performs no I/O. Duplicate targets, self references and chains
-    /// are rejected. The chosen client checks the reference contract when it is constructed.
-    pub fn with_compatible_model(
-        mut self,
-        model_url: &str,
-        reference_url: &str,
-    ) -> Result<Self, RathError> {
-        let target = compatibility_locator(model_url)?;
-        let reference = compatibility_locator(reference_url)?;
-        if target.provider != reference.provider {
-            return Err(compatibility_error(
-                "model and reference must use the same provider",
-            ));
-        }
-        let target_model = compatibility_key(&target);
-        let reference_model = compatibility_key(&reference);
-        let models = self
-            .compatible_models
-            .entry(target.provider.as_str().into())
-            .or_default();
-        if target_model == reference_model
-            || models.contains_key(reference_model)
-            || models.values().any(|model| model == target_model)
+    pub(crate) fn standalone_for(raw: &str) -> Result<Self, RathError> {
+        let registry = Self::with_builtins();
+        #[cfg(feature = "builtin-catalog")]
+        if raw
+            .split_once(":///")
+            .and_then(|(scheme, _)| crate::core::builtin(scheme))
+            .is_some_and(|provider| crate::local_models::is_local_provider(&provider))
         {
-            return Err(compatibility_error(
-                "model compatibility must reference a model directly",
-            ));
+            return Ok(registry);
         }
-        if models.contains_key(target_model) {
-            return Err(compatibility_error(
-                "model compatibility is already declared",
-            ));
+        #[cfg(feature = "builtin-catalog")]
+        return registry.with_catalog(&crate::catalog::ModelCatalog::builtin_for(raw));
+        #[cfg(not(feature = "builtin-catalog"))]
+        {
+            let _ = raw;
+            Ok(registry)
         }
-        models.insert(target_model.into(), reference_model.into());
+    }
+    #[cfg(test)]
+    pub(crate) fn standalone() -> Result<Self, RathError> {
+        let registry = Self::with_builtins();
+        #[cfg(feature = "builtin-catalog")]
+        return registry.with_catalog(&crate::catalog::ModelCatalog::builtin());
+        #[cfg(not(feature = "builtin-catalog"))]
+        Ok(registry)
+    }
+
+    fn model_with_preset(
+        &self,
+        raw: &str,
+        llm: bool,
+        capability: crate::catalog::Capability,
+    ) -> Result<ModelUrl, RathError> {
+        let mut url = url::parse_for(raw, llm)?;
+        if let Some(rules) = self.other_presets.get(&capability) {
+            url.protocol_binding = translation::select(rules, &url, "model")?;
+        }
+        Ok(url)
+    }
+
+    fn register_catalogue_policy<T>(
+        rules: &mut Mappings<Arc<T>>,
+        catalog: &crate::catalog::ModelCatalog,
+        name: &str,
+        mapper: Arc<T>,
+        capability: &str,
+        supported: impl Fn(&Provider) -> bool,
+    ) -> Result<(), RathError> {
+        let mut register = |pattern: &str, guard: Option<crate::catalog::ModelGuard>, source| {
+            let (provider, path) = url::pattern(pattern)?;
+            if !supported(&provider) {
+                return Err(RathError::unsupported(provider, capability));
+            }
+            let path = crate::catalog::canonical_model(&provider, path);
+            let predicate = guard.map(|guard| {
+                Box::new(move |model: &str| guard.matches(model)) as translation::Predicate
+            });
+            translation::register_rule(
+                rules,
+                &provider,
+                path,
+                predicate,
+                Arc::clone(&mapper),
+                capability,
+                source,
+            )
+        };
+        for entry in catalog
+            .entries()
+            .iter()
+            .filter(|e| e.translators().iter().any(|n| n == name))
+        {
+            register(entry.url(), None, translation::RuleSource::CatalogueExact)?;
+        }
+        for rule in catalog.rules().iter().filter(|r| r.translator() == name) {
+            register(
+                rule.pattern(),
+                rule.guard().cloned(),
+                translation::RuleSource::CatalogueFamily(rule.guard().cloned()),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Installs a validated catalogue. Later catalogue entries replace identical model bindings;
+    /// explicit application translators take precedence over catalogue rules.
+    pub fn with_catalog(
+        mut self,
+        catalog: &crate::catalog::ModelCatalog,
+    ) -> Result<Self, RathError> {
+        catalog.validate()?;
+        use crate::catalog::TranslatorDefinition;
+        // Definitions are compiled once and shared by every locator in this catalogue.
+        for (name, definition) in catalog.definitions() {
+            macro_rules! bind {
+                ($mapping:expr, $options:ty, $factory:ident, $rules:ident, $capability:literal, $ty:ty) => {{
+                    let mapper: MediaBinding<$ty> = $mapping;
+                    let profile = mapper.preset();
+                    let mut register = |pattern: &str,
+                                        guard: Option<crate::catalog::ModelGuard>,
+                                        source: translation::RuleSource|
+                     -> Result<(), RathError> {
+                        let (provider, path) = url::pattern(pattern)?;
+                        let path = crate::catalog::canonical_model(&provider, path);
+                        if let Some(preset) = profile {
+                            if preset.provider() != provider {
+                                return Err(RathError::unsupported(
+                                    provider,
+                                    "catalogue protocol profile",
+                                ));
+                            }
+                        }
+                        if !(self.builtins
+                            && (profile.is_some() || <$options>::supports_translation(&provider)))
+                            && !self
+                                .$factory
+                                .get(provider.as_str())
+                                .is_some_and(|f| f.accepts_translators())
+                        {
+                            return Err(<$options>::unsupported_translation(provider));
+                        }
+                        let predicate = guard.map(|guard| {
+                            Box::new(move |model: &str| guard.matches(model))
+                                as translation::Predicate
+                        });
+                        translation::register_rule(
+                            &mut self.$rules,
+                            &provider,
+                            path,
+                            predicate,
+                            mapper.clone(),
+                            $capability,
+                            source,
+                        )
+                    };
+                    for entry in catalog
+                        .entries()
+                        .iter()
+                        .filter(|e| e.translators().iter().any(|n| n == name))
+                    {
+                        register(entry.url(), None, translation::RuleSource::CatalogueExact)?;
+                    }
+                    for rule in catalog.rules().iter().filter(|r| r.translator() == name) {
+                        register(
+                            rule.pattern(),
+                            rule.guard().cloned(),
+                            translation::RuleSource::CatalogueFamily(rule.guard().cloned()),
+                        )?;
+                    }
+                }};
+            }
+            match definition {
+                TranslatorDefinition::Llm(mapping) => Self::register_catalogue_policy(
+                    &mut self.llm_translators,
+                    catalog,
+                    name,
+                    Arc::new(mapping.clone()),
+                    "LLM",
+                    |p| {
+                        self.builtins
+                            && matches!(
+                                p,
+                                Provider::Gemini
+                                    | Provider::OpenAi
+                                    | Provider::OpenRouter
+                                    | Provider::Anthropic
+                                    | Provider::Ollama
+                            )
+                            || self
+                                .llm
+                                .get(p.as_str())
+                                .is_some_and(|f| f.accepts_translators())
+                    },
+                )?,
+                TranslatorDefinition::Embeddings(mapping) => Self::register_catalogue_policy(
+                    &mut self.embedding_translators,
+                    catalog,
+                    name,
+                    Arc::new(mapping.clone()),
+                    "embeddings",
+                    |p| {
+                        self.builtins
+                            && matches!(
+                                p,
+                                Provider::Gemini
+                                    | Provider::OpenAi
+                                    | Provider::Ollama
+                                    | Provider::FastEmbed
+                            )
+                            || self
+                                .embeddings
+                                .get(p.as_str())
+                                .is_some_and(|f| f.accepts_translators())
+                    },
+                )?,
+                TranslatorDefinition::Image(mapping) => bind!(
+                    MediaBinding::Translator(Arc::new(mapping.clone())),
+                    ImageOptions,
+                    image,
+                    image_translators,
+                    "image",
+                    ImageMapping
+                ),
+                TranslatorDefinition::Video(mapping) => bind!(
+                    MediaBinding::Translator(Arc::new(mapping.clone())),
+                    VideoOptions,
+                    video,
+                    video_translators,
+                    "video",
+                    dyn Translator<VideoRequest>
+                ),
+                TranslatorDefinition::Speech(mapping) => bind!(
+                    MediaBinding::Translator(Arc::new(mapping.clone())),
+                    TtsOptions,
+                    tts,
+                    tts_translators,
+                    "tts",
+                    dyn Translator<TtsRequest>
+                ),
+                TranslatorDefinition::Transcription(mapping) => bind!(
+                    MediaBinding::Translator(Arc::new(mapping.clone())),
+                    SttOptions,
+                    stt,
+                    stt_translators,
+                    "stt",
+                    dyn Translator<SttRequest>
+                ),
+                TranslatorDefinition::Sound(mapping) => bind!(
+                    MediaBinding::Translator(Arc::new(mapping.clone())),
+                    SoundOptions,
+                    sound,
+                    sound_translators,
+                    "sound",
+                    dyn Translator<SoundRequest>
+                ),
+                TranslatorDefinition::Music(mapping) => bind!(
+                    MediaBinding::Translator(Arc::new(mapping.clone())),
+                    MusicOptions,
+                    music,
+                    music_translators,
+                    "music",
+                    dyn Translator<MusicRequest>
+                ),
+                TranslatorDefinition::Preset(binding) => {
+                    let preset = &binding.preset;
+                    let binding = Arc::<crate::catalog::ProtocolBinding>::from(binding.clone());
+                    use crate::catalog::Capability::*;
+                    match preset.capability() {
+                        Image => bind!(
+                            MediaBinding::Protocol(Arc::clone(&binding)),
+                            ImageOptions,
+                            image,
+                            image_translators,
+                            "image",
+                            ImageMapping
+                        ),
+                        Video => bind!(
+                            MediaBinding::Protocol(Arc::clone(&binding)),
+                            VideoOptions,
+                            video,
+                            video_translators,
+                            "video",
+                            dyn Translator<VideoRequest>
+                        ),
+                        Speech => bind!(
+                            MediaBinding::Protocol(Arc::clone(&binding)),
+                            TtsOptions,
+                            tts,
+                            tts_translators,
+                            "tts",
+                            dyn Translator<TtsRequest>
+                        ),
+                        Transcription => bind!(
+                            MediaBinding::Protocol(Arc::clone(&binding)),
+                            SttOptions,
+                            stt,
+                            stt_translators,
+                            "stt",
+                            dyn Translator<SttRequest>
+                        ),
+                        Sound => bind!(
+                            MediaBinding::Protocol(Arc::clone(&binding)),
+                            SoundOptions,
+                            sound,
+                            sound_translators,
+                            "sound",
+                            dyn Translator<SoundRequest>
+                        ),
+                        Music => bind!(
+                            MediaBinding::Protocol(Arc::clone(&binding)),
+                            MusicOptions,
+                            music,
+                            music_translators,
+                            "music",
+                            dyn Translator<MusicRequest>
+                        ),
+                        capability => {
+                            let factory_enabled = match capability {
+                                VoiceDesign => self
+                                    .voice_design
+                                    .get(preset.provider().as_str())
+                                    .is_some_and(|f| f.accepts_translators()),
+                                VoiceClone => self
+                                    .voice_clone
+                                    .get(preset.provider().as_str())
+                                    .is_some_and(|f| f.accepts_translators()),
+                                _ => false,
+                            };
+                            let builtin_available = matches!(capability, VoiceDesign | VoiceClone);
+                            let enabled = (self.builtins && builtin_available) || factory_enabled;
+                            let rules = self.other_presets.entry(capability).or_default();
+                            let mut register =
+                                |pattern: &str,
+                                 guard: Option<crate::catalog::ModelGuard>,
+                                 source|
+                                 -> Result<(), RathError> {
+                                    let (provider, path) = url::pattern(pattern)?;
+                                    if preset.provider() != provider || !enabled {
+                                        return Err(RathError::unsupported(
+                                            provider,
+                                            "catalogue protocol profile",
+                                        ));
+                                    }
+                                    let path = crate::catalog::canonical_model(&provider, path);
+                                    let predicate = guard.map(|guard| {
+                                        Box::new(move |model: &str| guard.matches(model))
+                                            as translation::Predicate
+                                    });
+                                    translation::register_rule(
+                                        rules,
+                                        &provider,
+                                        path,
+                                        predicate,
+                                        Arc::clone(&binding),
+                                        "model",
+                                        source,
+                                    )
+                                };
+                            for entry in catalog
+                                .entries()
+                                .iter()
+                                .filter(|e| e.translators().iter().any(|n| n == name))
+                            {
+                                register(
+                                    entry.url(),
+                                    None,
+                                    translation::RuleSource::CatalogueExact,
+                                )?;
+                            }
+                            for rule in catalog.rules().iter().filter(|r| r.translator() == name) {
+                                register(
+                                    rule.pattern(),
+                                    rule.guard().cloned(),
+                                    translation::RuleSource::CatalogueFamily(rule.guard().cloned()),
+                                )?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Ok(self)
     }
 
-    /// Preserves all target options and attaches only the declared reference model.
-    fn model_url(&self, raw: &str, llm: bool) -> Result<ModelUrl, RathError> {
-        let mut url = url::parse_for(raw, llm)?;
-        url.compatibility_model = self
-            .compatible_models
-            .get(url.provider.as_str())
-            .and_then(|models| models.get(compatibility_key(&url)))
-            .cloned();
-        Ok(url)
+    /// Registers a typed language model policy for a model URL pattern.
+    pub fn with_llm_translator(
+        mut self,
+        pattern: &str,
+        translator: crate::llm::LlmTranslator,
+    ) -> Result<Self, RathError> {
+        let (provider, path) = url::pattern(pattern)?;
+        if !(self.builtins
+            && matches!(
+                provider,
+                Provider::Gemini
+                    | Provider::OpenAi
+                    | Provider::OpenRouter
+                    | Provider::Anthropic
+                    | Provider::Ollama
+            ))
+            && !self
+                .llm
+                .get(provider.as_str())
+                .is_some_and(|f| f.accepts_translators())
+        {
+            return Err(RathError::unsupported(provider, "LLM translation"));
+        }
+        translation::register(
+            &mut self.llm_translators,
+            &provider,
+            path,
+            None,
+            Arc::new(translator),
+            "LLM",
+        )?;
+        Ok(self)
+    }
+
+    /// Registers an explicit embedding task policy for a model URL pattern.
+    pub fn with_embeddings_translator(
+        mut self,
+        pattern: &str,
+        translator: crate::embeddings::EmbeddingTranslator,
+    ) -> Result<Self, RathError> {
+        let (provider, path) = url::pattern(pattern)?;
+        if !(self.builtins
+            && matches!(
+                provider,
+                Provider::Gemini | Provider::OpenAi | Provider::Ollama | Provider::FastEmbed
+            ))
+            && !self
+                .embeddings
+                .get(provider.as_str())
+                .is_some_and(|f| f.accepts_translators())
+        {
+            return Err(RathError::unsupported(provider, "embedding translation"));
+        }
+        translation::register(
+            &mut self.embedding_translators,
+            &provider,
+            path,
+            None,
+            Arc::new(translator),
+            "embeddings",
+        )?;
+        Ok(self)
     }
 
     factory_method!(llm, with_llm_factory, LlmOptions, LlmClient, "llm");
 
     /// Opens an LLM after applying URL precedence. Validation or factory errors are final.
-    pub async fn llm(&self, raw: &str, options: LlmOptions) -> Result<LlmClient, RathError> {
-        let url = self.model_url(raw, true)?;
+    pub async fn llm(&self, raw: &str, mut options: LlmOptions) -> Result<LlmClient, RathError> {
+        let url = self.model_with_preset(raw, true, crate::catalog::Capability::Llm)?;
+        options.translator = translation::select(&self.llm_translators, &url, "LLM")?;
+        let factory = self.factory(&self.llm, &url, "llm")?;
+        if options.translator.is_some() && !factory.accepts_translators() {
+            return Err(RathError::unsupported(
+                url.provider.clone(),
+                "selected LLM factory does not accept translators",
+            ));
+        }
         let options = super::prepare::llm(&url, options)?;
-        self.factory(&self.llm, &url, "llm")?
+        factory
             .create(&url, options)
             .await
             .map_err(|e| construction_error(e, &url))
@@ -250,11 +646,19 @@ impl ProviderRegistry {
     pub async fn embeddings(
         &self,
         raw: &str,
-        options: EmbeddingOptions,
+        mut options: EmbeddingOptions,
     ) -> Result<EmbeddingClient, RathError> {
-        let url = self.model_url(raw, false)?;
+        let url = self.model_with_preset(raw, false, crate::catalog::Capability::Embeddings)?;
         super::prepare::native(options.provider_config.as_ref())?;
-        self.factory(&self.embeddings, &url, "embeddings")?
+        let factory = self.factory(&self.embeddings, &url, "embeddings")?;
+        options.translator = translation::select(&self.embedding_translators, &url, "embeddings")?;
+        if options.translator.is_some() && !factory.accepts_translators() {
+            return Err(RathError::unsupported(
+                url.provider.clone(),
+                "selected embedding factory does not accept translators",
+            ));
+        }
+        factory
             .create(&url, options)
             .await
             .map_err(|e| construction_error(e, &url))
@@ -379,9 +783,9 @@ impl ProviderRegistry {
         raw: &str,
         options: VoiceDesignOptions,
     ) -> Result<VoiceDesignClient, RathError> {
-        let url = self.model_url(raw, false)?;
+        let url = self.model_with_preset(raw, false, crate::catalog::Capability::VoiceDesign)?;
         super::prepare::native(options.provider_config.as_ref())?;
-        self.factory(&self.voice_design, &url, "voice design")?
+        self.profile_factory(&self.voice_design, &url, "voice design")?
             .create(&url, options)
             .await
             .map_err(|e| construction_error(e, &url))
@@ -400,9 +804,9 @@ impl ProviderRegistry {
         raw: &str,
         options: VoiceCloneOptions,
     ) -> Result<VoiceCloneClient, RathError> {
-        let url = self.model_url(raw, false)?;
+        let url = self.model_with_preset(raw, false, crate::catalog::Capability::VoiceClone)?;
         super::prepare::native(options.provider_config.as_ref())?;
-        self.factory(&self.voice_clone, &url, "voice cloning")?
+        self.profile_factory(&self.voice_clone, &url, "voice cloning")?
             .create(&url, options)
             .await
             .map_err(|e| construction_error(e, &url))
@@ -433,6 +837,28 @@ impl ProviderRegistry {
         BodyPoseDetector,
         "body pose"
     );
+
+    fn profile_factory<'a, O: 'static, C>(
+        &self,
+        bindings: &'a Factories<O, C>,
+        url: &ModelUrl,
+        capability: &'static str,
+    ) -> Result<&'a dyn ErasedFactory<O, C>, RathError>
+    where
+        BuiltinProviderFactory: ProviderFactory<O, Client = C>,
+    {
+        let factory = self.factory(bindings, url, capability)?;
+        if url.protocol_binding().is_some() && !factory.accepts_translators() {
+            return Err(construction_error(
+                RathError::unsupported(
+                    url.provider.clone(),
+                    "selected factory does not accept catalogue profiles",
+                ),
+                url,
+            ));
+        }
+        Ok(factory)
+    }
 
     /// Selects the exact binding or an enabled built-in without retaining a second factory table.
     fn factory<'a, O: 'static, C>(
@@ -477,43 +903,14 @@ fn construction_error(error: RathError, url: &ModelUrl) -> RathError {
         .sanitized(&url.api_key.as_deref().into_iter().collect::<Vec<_>>())
 }
 
-/// Checks compatibility declarations without resolving credentials or accepting path escapes.
-fn compatibility_locator(raw: &str) -> Result<ModelUrl, RathError> {
-    if raw.contains(['?', '#']) {
-        return Err(compatibility_error(
-            "model compatibility requires bare locators",
-        ));
-    }
-    let url = ModelUrl::parse(raw).map_err(|_| compatibility_error("invalid model locator"))?;
-    if matches!(url.provider, Provider::FastEmbed | Provider::Onnx) {
-        return Err(RathError::unsupported(
-            url.provider,
-            "remote model compatibility",
-        ));
-    }
-    if !valid_model_path(&url) {
-        return Err(compatibility_error("invalid model path for compatibility"));
-    }
-    Ok(url)
-}
-
 /// Accepts only provider model identifiers without path escapes or dot segments.
 pub(super) fn valid_model_path(url: &ModelUrl) -> bool {
-    url::valid_path(&url.provider, compatibility_key(url))
+    url::valid_path(
+        &url.provider,
+        crate::catalog::canonical_model(&url.provider, url.model()),
+    )
 }
 
-/// Gemini accepts an optional resource prefix for the same model identity.
-fn compatibility_key(url: &ModelUrl) -> &str {
-    if url.provider == crate::Provider::Gemini {
-        url.model.strip_prefix("models/").unwrap_or(&url.model)
-    } else {
-        &url.model
-    }
-}
-
-fn compatibility_error(message: &str) -> RathError {
-    RathError::new(ErrorKind::Validation, message)
-}
 #[cfg(test)]
 #[path = "tests/routing.rs"]
 mod tests;

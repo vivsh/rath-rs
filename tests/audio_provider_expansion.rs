@@ -10,7 +10,6 @@ use rath::audio::{
     stt::{SttOptions, SttRequest, SttSettings, SttTranslator},
     voice::{Voice, VoiceSample},
 };
-use rath::registry::ProviderRegistry;
 use rath::{
     ErrorKind, GenerationMetadata, JobOperation, JobReceipt, JobStatus, Provider, Submission,
 };
@@ -248,7 +247,7 @@ async fn wavespeed_structured_stt_is_opt_in_and_recoverable() {
     ]);
     let model = route("wavespeed", &base, "studio/transcriber");
     assert!(SttOptions::default().create(&model).await.is_err());
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_stt_translator(
             "wavespeed:///studio/transcriber",
             SttTranslator::transcribe("audio").with_language("language"),
@@ -449,7 +448,7 @@ async fn fal_music_translation_retains_all_sonilo_tracks() {
         wire::json(json!({"status":"COMPLETED"})),
         wire::json(json!({"audio":first,"audios":[first,second]})),
     ]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = crate::catalog_fixture::registry()
         .with_music_translator(
             "fal:///sonilo/v1.1/text-to-music",
             rath::audio::music::MusicTranslator::generate("prompt").with_count("num_samples"),
@@ -514,3 +513,6 @@ async fn wavespeed_upload_rejects_bad_tickets_and_storage_failure() {
         1
     );
 }
+
+#[path = "support/catalog.rs"]
+mod catalog_fixture;

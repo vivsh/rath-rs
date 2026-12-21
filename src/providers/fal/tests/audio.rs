@@ -37,7 +37,7 @@ async fn qwen_design_and_speech_complete_paths() {
             reply(json!({"audio":{"url":"BASE/audio"}})),
             (200, "audio/mpeg", "speech".into()),
         ]);
-        let mut url = ModelUrl::parse(&format!("fal:///{endpoint}")).unwrap();
+        let mut url = crate::catalog::fixture_url(&format!("fal:///{endpoint}")).unwrap();
         url.base_url = Some(base);
         url.api_key = Some("test-secret".into());
         let data = qwen_audio(&url, &config).await;
@@ -131,7 +131,7 @@ async fn qwen_clone_complete_path() {
         reply(json!({"speaker_embedding":{"url":"BASE/embedding"}})),
         (200, "application/octet-stream", "embedding".into()),
     ]);
-    let mut url = ModelUrl::parse("fal:///fal-ai/qwen-3-tts/clone-voice/1.7b").unwrap();
+    let mut url = crate::catalog::fixture_url("fal:///fal-ai/qwen-3-tts/clone-voice/1.7b").unwrap();
     url.base_url = Some(base);
     url.api_key = Some("test-secret".into());
     let client =
@@ -178,7 +178,7 @@ async fn kling_voice_registration_replays_its_scoped_identity() {
         reply(json!({"status":"COMPLETED"})),
         reply(json!({"voice_id":"registered-voice"})),
     ]);
-    let mut url = ModelUrl::parse("fal:///fal-ai/kling-video/create-voice").unwrap();
+    let mut url = crate::catalog::fixture_url("fal:///fal-ai/kling-video/create-voice").unwrap();
     url.base_url = Some(base);
     url.api_key = Some("test-secret".into());
     let client =
@@ -216,7 +216,7 @@ async fn qwen_clone_validates_inputs_and_capability() {
         "fal-ai/qwen-3-tts/clone-voice/1.7b",
         "fal-ai/kokoro/american-english",
     ] {
-        let mut url = ModelUrl::parse(&format!("fal:///{endpoint}")).unwrap();
+        let mut url = crate::catalog::fixture_url(&format!("fal:///{endpoint}")).unwrap();
         url.base_url = Some("http://127.0.0.1:1".into());
         url.api_key = Some("test-secret".into());
         let result =
@@ -251,7 +251,7 @@ async fn qwen_clone_rejects_missing_embedding() {
         reply(json!({"status":"COMPLETED"})),
         reply(json!({"speaker_embedding":{}})),
     ]);
-    let mut url = ModelUrl::parse("fal:///fal-ai/qwen-3-tts/clone-voice/1.7b").unwrap();
+    let mut url = crate::catalog::fixture_url("fal:///fal-ai/qwen-3-tts/clone-voice/1.7b").unwrap();
     url.base_url = Some(base);
     url.api_key = Some("test-secret".into());
     let client =
@@ -273,7 +273,7 @@ async fn eleven_v3_complete_path() {
         reply(json!({"audio":{"url":"BASE/audio"}})),
         (200, "audio/mpeg", "test-audio".into()),
     ]);
-    let mut url = ModelUrl::parse("fal:///fal-ai/elevenlabs/tts/eleven-v3").unwrap();
+    let mut url = crate::catalog::fixture_url("fal:///fal-ai/elevenlabs/tts/eleven-v3").unwrap();
     url.base_url = Some(base);
     url.api_key = Some("test-secret".into());
     let client = crate::providers::create_tts_client(&url, TtsOptions::default()).unwrap();
@@ -314,7 +314,7 @@ async fn kokoro_complete_path() {
         reply(json!({"audio":{"url":"BASE/audio"}})),
         (200, "audio/wav", "RIFF-test-audio".into()),
     ]);
-    let mut url = ModelUrl::parse("fal:///fal-ai/kokoro/american-english").unwrap();
+    let mut url = crate::catalog::fixture_url("fal:///fal-ai/kokoro/american-english").unwrap();
     url.base_url = Some(base);
     url.api_key = Some("test-secret".into());
     let client = crate::providers::create_tts_client(&url, TtsOptions::default()).unwrap();
@@ -396,7 +396,7 @@ async fn extended_speech_endpoints_use_their_own_wire_contracts() {
             reply(result),
             (200, "audio/wav", "speech".into()),
         ]);
-        let mut url = ModelUrl::parse(&format!("fal:///{model}")).unwrap();
+        let mut url = crate::catalog::fixture_url(&format!("fal:///{model}")).unwrap();
         url.base_url = Some(base);
         url.api_key = Some("test-secret".into());
         let voice =
@@ -441,7 +441,7 @@ async fn minimax_clone_returns_an_id_from_a_saved_receipt() {
         reply(json!({"status":"COMPLETED"})),
         reply(json!({"custom_voice_id":"my-voice","audio":{"url":"BASE/preview"}})),
     ]);
-    let mut url = ModelUrl::parse("fal:///fal-ai/minimax/voice-clone").unwrap();
+    let mut url = crate::catalog::fixture_url("fal:///fal-ai/minimax/voice-clone").unwrap();
     url.base_url = Some(base);
     url.api_key = Some("test-secret".into());
     let client =

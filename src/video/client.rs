@@ -38,7 +38,7 @@ impl VideoOptions {
     /// # Ok(()) }
     /// ```
     pub async fn create(self, model_url: &str) -> Result<VideoClient, RathError> {
-        crate::registry::ProviderRegistry::with_builtins()
+        crate::registry::ProviderRegistry::standalone_for(model_url)?
             .video(model_url, self)
             .await
     }

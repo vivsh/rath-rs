@@ -12,8 +12,19 @@ use crate::{
 use serde_json::json;
 
 /// Immutable field names for a single speech operation. Configure only supported controls.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct SpeechTranslator {
+    #[serde(default)]
+    result: crate::registry::FileResult,
+    #[serde(default)]
+    required_voice: bool,
+    #[serde(default)]
+    voice_scope: Option<String>,
+    #[serde(default)]
+    speed_range: Option<(f64, f64)>,
+    #[serde(default)]
+    allowed_formats: Vec<String>,
     input: FieldPath,
     conversion: bool,
     voice: Option<FieldPath>,
@@ -26,9 +37,37 @@ pub struct SpeechTranslator {
 }
 
 impl SpeechTranslator {
+    /// Declares an explicit output shape for the compatible provider result.
+    pub fn with_result(mut self, result: crate::registry::FileResult) -> Self {
+        self.result = result;
+        self
+    }
+    /// Requires an explicitly supplied typed or native voice ID.
+    pub fn with_required_voice(mut self, required: bool) -> Self {
+        self.required_voice = required;
+        self
+    }
+    /// Declares an inclusive supported speaking-rate range.
+    pub fn with_speed_range(mut self, min: f64, max: f64) -> Self {
+        self.speed_range = Some((min, max));
+        self
+    }
+    /// Restricts explicitly requested audio encodings to the declared wire names.
+    pub fn with_allowed_formats(
+        mut self,
+        formats: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.allowed_formats = formats.into_iter().map(Into::into).collect();
+        self
+    }
     /// Maps the exact spoken text to a provider field.
     pub fn synthesize(text: impl Into<FieldPath>) -> Self {
         Self {
+            result: crate::registry::FileResult::ProviderDefault,
+            required_voice: false,
+            voice_scope: None,
+            speed_range: None,
+            allowed_formats: vec![],
             input: text.into(),
             conversion: false,
             voice: None,
@@ -50,6 +89,11 @@ impl SpeechTranslator {
     /// Enables a target-scoped voice ID field.
     pub fn with_voice(mut self, name: impl Into<FieldPath>) -> Self {
         self.voice = Some(name.into());
+        self
+    }
+    /// Declares a shared voice identity namespace supported by this model.
+    pub fn with_voice_scope(mut self, scope: impl Into<String>) -> Self {
+        self.voice_scope = Some(scope.into());
         self
     }
     /// Enables one scoped target voice reference recording.
@@ -94,6 +138,12 @@ impl SpeechTranslator {
 }
 
 impl Translator<SpeechRequest> for SpeechTranslator {
+    fn voice_scope(&self) -> Option<&str> {
+        self.voice_scope.as_deref()
+    }
+    fn file_result(&self) -> Option<&crate::registry::FileResult> {
+        Some(&self.result)
+    }
     fn translate(
         &self,
         _: &str,
@@ -101,6 +151,42 @@ impl Translator<SpeechRequest> for SpeechTranslator {
         fields: &mut InputFields,
     ) -> Result<(), RathError> {
         request.validate_settings()?;
+        if self.required_voice
+            && request.voice().is_none()
+            && !self
+                .voice
+                .as_ref()
+                .and_then(|path| fields.native_path(path))
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|voice| !voice.trim().is_empty())
+        {
+            return Err(RathError::new(
+                ErrorKind::Validation,
+                "speech requires a voice ID",
+            ));
+        }
+        if let Some((min, max)) = self.speed_range
+            && (!min.is_finite()
+                || !max.is_finite()
+                || min <= 0.0
+                || min > max
+                || request
+                    .settings()
+                    .speed()
+                    .is_some_and(|speed| !(min..=max).contains(&speed)))
+        {
+            return Err(RathError::new(
+                ErrorKind::Validation,
+                "speech speed is outside the declared range",
+            ));
+        }
+        if !self.allowed_formats.is_empty()
+            && request
+                .format()
+                .is_some_and(|format| !self.allowed_formats.iter().any(|allowed| allowed == format))
+        {
+            return Err(unsupported("requested speech encoding"));
+        }
         let input = match request.input() {
             SpeechInput::TextToSpeech { text } if !self.conversion && !text.trim().is_empty() => {
                 text.clone()

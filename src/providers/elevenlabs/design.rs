@@ -9,9 +9,8 @@ pub(super) async fn generate(
     request: &VoiceDesignRequest,
     headers: &::http::HeaderMap,
 ) -> Result<VoiceDesignResponse, RathError> {
-    let mut payload = client.config(request.provider_config.as_ref())?;
-    payload.insert("voice_description".into(), json!(request.description));
-    payload.insert("text".into(), json!(request.text));
+    let mapping = client.design_mapping()?;
+    let mut payload = mapping.fields(client.provider_config.as_ref(), request)?;
     payload.insert("model_id".into(), json!(client.url.model()));
     payload.insert("auto_generate_text".into(), json!(false));
     payload.insert("stream_previews".into(), json!(false));
@@ -20,7 +19,7 @@ pub(super) async fn generate(
         Provider::ElevenLabs,
         "voice design",
         &[client.api_key()],
-        decode_previews,
+        |raw| decode_previews(raw, mapping),
     )
     .await
 }
@@ -33,7 +32,16 @@ pub(super) async fn register(
     config: Option<&Value>,
     headers: &::http::HeaderMap,
 ) -> Result<Voice, RathError> {
-    if preview.scope != PREVIEW_SCOPE || name.trim().is_empty() {
+    let mapping = client.design_mapping()?;
+    let VoiceDesignResult::Previews {
+        registered_scope,
+        registered_id,
+        ..
+    } = &mapping.result
+    else {
+        return Err(unsupported("registration previews"));
+    };
+    if preview.scope != mapping.scope || name.trim().is_empty() {
         return Err(invalid("incompatible preview or empty registration name"));
     }
     let token = preview
@@ -43,13 +51,16 @@ pub(super) async fn register(
     validate_id(token)?;
     let mut payload = client.config(config)?;
     let description = payload
-        .get("voice_description")
+        .get(&mapping.description_field)
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("registration requires provider_config.voice_description"))?;
-    if !(20..=1000).contains(&description.chars().count()) || description.trim().is_empty() {
-        return Err(invalid(
-            "registration description must contain 20-1000 characters",
-        ));
+    if description.trim().is_empty()
+        || mapping
+            .description_length
+            .as_ref()
+            .is_some_and(|limit| !limit.contains(&description.chars().count()))
+    {
+        return Err(invalid("registration description outside declared bounds"));
     }
     payload.insert("voice_name".into(), json!(name));
     payload.insert("generated_voice_id".into(), json!(token));
@@ -58,13 +69,17 @@ pub(super) async fn register(
         Provider::ElevenLabs,
         "voice registration; remote resource may be created",
         &[client.api_key()],
-        decode_registered,
+        |raw| decode_registered(raw, registered_scope, registered_id),
     )
     .await
 }
 
 /// Does not expose verification-gated remote resources as ready voices.
-fn decode_registered(raw: Value) -> Result<Voice, RathError> {
+fn decode_registered(
+    raw: Value,
+    scope: &str,
+    field: &crate::registry::FieldPath,
+) -> Result<Voice, RathError> {
     if raw["voice_verification"]["requires_verification"].as_bool() == Some(true)
         && raw["voice_verification"]["is_verified"].as_bool() != Some(true)
     {
@@ -74,22 +89,48 @@ fn decode_registered(raw: Value) -> Result<Voice, RathError> {
         )
         .with_response(&raw));
     }
-    decode_voice(&raw)
+    decode_voice(&raw, field, scope)
 }
 
 /// Decodes all candidates before publishing any, retaining response evidence for malformed audio.
-fn decode_previews(raw: Value) -> Result<VoiceDesignResponse, RathError> {
-    let transcript = raw["text"]
-        .as_str()
+fn decode_previews(
+    raw: Value,
+    mapping: &VoiceDesignMapping,
+) -> Result<VoiceDesignResponse, RathError> {
+    let VoiceDesignResult::Previews {
+        array,
+        transcript,
+        token,
+        mime,
+        audio,
+        ..
+    } = &mapping.result
+    else {
+        return Err(unsupported("design preview result"));
+    };
+    let transcript = transcript
+        .read(&raw)
+        .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| RathError::invalid("missing design transcript", &raw))?;
-    let candidates = raw["previews"]
-        .as_array()
+    let candidates = array
+        .read(&raw)
+        .and_then(Value::as_array)
         .filter(|v| !v.is_empty())
         .ok_or_else(|| RathError::invalid("missing voice previews", &raw))?;
     let previews = candidates
         .iter()
-        .map(|candidate| decode_preview(candidate, transcript, &raw))
+        .map(|candidate| {
+            decode_preview(
+                candidate,
+                transcript,
+                &raw,
+                token,
+                mime,
+                audio,
+                &mapping.scope,
+            )
+        })
         .collect::<Result<_, _>>()?;
     Ok(VoiceDesignResponse::new(previews)
         .with_provider(crate::Provider::ElevenLabs)
@@ -101,16 +142,23 @@ fn decode_preview(
     candidate: &Value,
     transcript: &str,
     raw: &Value,
+    token: &crate::registry::FieldPath,
+    mime: &crate::registry::FieldPath,
+    audio: &crate::registry::FieldPath,
+    scope: &str,
 ) -> Result<VoicePreview, RathError> {
-    let token = candidate["generated_voice_id"]
-        .as_str()
+    let token = token
+        .read(candidate)
+        .and_then(Value::as_str)
         .ok_or_else(|| RathError::invalid("missing generated_voice_id", raw))?;
     validate_id(token).map_err(|_| RathError::invalid("invalid generated_voice_id", raw))?;
-    let mime = candidate["media_type"]
-        .as_str()
+    let mime = mime
+        .read(candidate)
+        .and_then(Value::as_str)
         .ok_or_else(|| RathError::invalid("missing preview media_type", raw))?;
-    let encoded = candidate["audio_base_64"]
-        .as_str()
+    let encoded = audio
+        .read(candidate)
+        .and_then(Value::as_str)
         .ok_or_else(|| RathError::invalid("missing preview audio_base_64", raw))?;
     let data = STANDARD.decode(encoded).map_err(|error| {
         RathError::invalid("invalid preview base64", raw)
@@ -125,7 +173,7 @@ fn decode_preview(
         .map_err(|_| RathError::invalid("invalid preview audio", raw))?;
     Ok(VoicePreview {
         sample,
-        scope: PREVIEW_SCOPE.into(),
+        scope: scope.into(),
         registration_token: Some(token.into()),
     })
 }

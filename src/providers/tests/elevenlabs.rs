@@ -3,7 +3,7 @@ use crate::audio::voice::VoiceSample;
 use crate::providers::tests::http::serve;
 
 fn url(base: String, model: &str) -> ModelUrl {
-    let mut url = ModelUrl::parse(&format!("elevenlabs:///{model}")).unwrap();
+    let mut url = crate::catalog::fixture_url(&format!("elevenlabs:///{model}")).unwrap();
     url.api_key = Some("test-secret".into());
     url.base_url = Some(base);
     url

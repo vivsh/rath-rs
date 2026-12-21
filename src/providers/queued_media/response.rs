@@ -99,18 +99,6 @@ pub(super) fn check_job<'a>(
 }
 
 /// Separates terminal generation failures from transport and malformed status responses.
-pub(super) fn status(
-    provider: &Provider,
-    operation: &'static str,
-    job: &Value,
-    retry_after: Option<String>,
-    secrets: &[&str],
-) -> Result<JobStatus<Vec<String>>, RathError> {
-    status_decoded(provider, operation, job, retry_after, secrets, |job| {
-        media_outputs(provider, job, secrets)
-    })
-}
-
 pub(super) fn status_decoded<T>(
     provider: &Provider,
     operation: &'static str,
@@ -194,4 +182,30 @@ pub(super) fn outputs(value: &Value, secrets: &[&str]) -> Result<Vec<String>, Ra
             Ok(url.into())
         })
         .collect()
+}
+
+/// Resolves a declared hosted result layout or the provider's standard output shape.
+pub(super) fn projected_urls(
+    provider: &Provider,
+    job: &Value,
+    key: &str,
+    projection: Option<&crate::registry::FileResult>,
+    prefix: &str,
+    mime: &str,
+) -> Result<Vec<String>, RathError> {
+    if let Some(projection) = projection
+        && let Some(files) = projection.project(job, prefix, mime, key)?
+    {
+        return files
+            .into_iter()
+            .map(|file| match file {
+                crate::core::media::File::Url(url) => Ok(url.to_owned()),
+                crate::core::media::File::Inline { .. } => Err(RathError::new(
+                    ErrorKind::InvalidResponse,
+                    "queued media transport expects hosted file results",
+                )),
+            })
+            .collect();
+    }
+    media_outputs(provider, job, &[key])
 }

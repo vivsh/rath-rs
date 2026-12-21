@@ -31,6 +31,7 @@ struct OllamaClient {
     model: String,
     options: LlmOptions,
     url: ModelUrl,
+    embedding_translator: Option<std::sync::Arc<crate::embeddings::EmbeddingTranslator>>,
 }
 
 impl OllamaClient {
@@ -69,6 +70,7 @@ pub fn new_client(url: &ModelUrl, options: LlmOptions) -> Result<LlmClient, Rath
         model: url.model.clone(),
         options,
         url: url.clone(),
+        embedding_translator: None,
     }))
 }
 
@@ -85,6 +87,7 @@ pub fn new_embedding_client(
         model: url.model.clone(),
         options: LlmOptions::default().with_provider_config_opt(options.provider_config),
         url: url.clone(),
+        embedding_translator: options.translator,
     }))
 }
 
@@ -191,7 +194,11 @@ impl EmbeddingBackend for OllamaClient {
         headers: &::http::HeaderMap,
     ) -> Result<EmbedResponse, RathError> {
         use crate::embeddings::contract as embedding;
-        let input = embedding::ollama_input(&self.model, request)?;
+        let input = self
+            .embedding_translator
+            .as_deref()
+            .unwrap_or(&crate::embeddings::EmbeddingTranslator::default())
+            .input(Provider::Ollama, request, false)?;
         let mut payload = embedding::config(
             self.options.provider_config.as_ref(),
             request.provider_config.as_ref(),

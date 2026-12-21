@@ -8,8 +8,10 @@ fn tts_payload(
     config: &Option<Value>,
     request: &TtsRequest,
 ) -> Result<Map<String, Value>, RathError> {
+    let url = crate::catalog::fixture_url(&format!("fal:///{model}"))?;
+    let mapper = tts_mapper(&url)?;
     crate::registry::translation::fields(
-        &tts,
+        mapper.as_ref(),
         model,
         request,
         config.as_ref(),
@@ -23,8 +25,10 @@ fn stt_payload(
     config: &Option<Value>,
     request: &SttRequest,
 ) -> Result<Map<String, Value>, RathError> {
+    let url = crate::catalog::fixture_url(&format!("fal:///{model}"))?;
+    let mapper = stt_mapper(&url)?;
     crate::registry::translation::fields(
-        &stt,
+        mapper.as_ref(),
         model,
         request,
         config.as_ref(),

@@ -6,7 +6,7 @@ const SECRET: &str = "whsec_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
 const BODY: &[u8] = br#"{"type":"video.generated","version":"v1","data":{"id":"models/veo-3.1-fast-generate-preview/operations/job_123","output_file_uri":"https://generativelanguage.googleapis.com/v1beta/files/video:download?alt=media"}}"#;
 
 fn url() -> ModelUrl {
-    let mut url = ModelUrl::parse("gemini:///veo-3.1-fast-generate-preview").unwrap();
+    let mut url = crate::catalog::fixture_url("gemini:///veo-3.1-fast-generate-preview").unwrap();
     url.api_key = Some("synthetic-api-key".into());
     url
 }
@@ -275,7 +275,8 @@ async fn registered_gemini_callback_resumes_video() {
         return;
     }
 
-    let registry = ProviderRegistry::with_builtins()
+    let registry = ProviderRegistry::standalone()
+        .unwrap()
         .with_webhook_binding(
             "veo",
             WebhookBinding::GeminiVideo {

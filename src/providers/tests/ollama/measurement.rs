@@ -3,11 +3,12 @@ use super::super::*;
 /// Constructs an isolated test client without contacting a provider.
 fn client(options: LlmOptions) -> OllamaClient {
     OllamaClient {
+        embedding_translator: None,
         http: HttpClient::new(),
         api_key: Some("test".into()),
         base_url: "http://127.0.0.1:1".into(),
         model: "selected-model".into(),
-        url: ModelUrl::parse("ollama:///selected-model").unwrap(),
+        url: crate::catalog::fixture_url("ollama:///selected-model").unwrap(),
 
         options,
     }

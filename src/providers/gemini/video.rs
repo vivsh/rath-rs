@@ -22,7 +22,7 @@ pub(crate) fn new_video_client(
     url: &ModelUrl,
     options: VideoOptions,
 ) -> Result<VideoClient, RathError> {
-    request::model(url.contract_model())?;
+    request::model(url)?;
     request::config(options.provider_config.as_ref(), None)?;
     webhook::configured_env(&options)?;
     Ok(VideoClient::from_backend(GeminiVideoBackend {

@@ -36,7 +36,7 @@ impl ProviderFactory<BodyPoseOptions> for super::Onnx {
         url: &ModelUrl,
         options: BodyPoseOptions,
     ) -> Result<BodyPoseDetector, RathError> {
-        if url.model() != "yolox-pose-m" {
+        if !crate::local_models::matches(url, crate::local_models::YOLOX_POSE) {
             return Err(RathError::new(
                 ErrorKind::UnsupportedCapability,
                 "unsupported ONNX body pose detection model, expected yolox-pose-m",
