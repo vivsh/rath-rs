@@ -77,3 +77,17 @@ async fn downloads_ffmpeg_pair() {
         assert!(String::from_utf8_lossy(&output.stdout).starts_with(&format!("{name} version")));
     }
 }
+
+/// Verifies the repository release, local reuse, and checksum rejection.
+#[tokio::test]
+#[ignore = "requires HTTPS access to the pinned model"]
+async fn downloads_yolox_nano() {
+    check_model(Package::YoloxNano, "yolox-nano.onnx").await;
+}
+
+/// Verifies the historical ONNX release through GitHub's asset redirect.
+#[tokio::test]
+#[ignore = "requires HTTPS access to the pinned model"]
+async fn downloads_nanodet_plus_m_320() {
+    check_model(Package::NanoDetPlusM320, "nanodet-plus-m-320.onnx").await;
+}

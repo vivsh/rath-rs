@@ -1,5 +1,5 @@
 //! Local head orientation estimates from a selected face crop.
-use super::pose_model;
+use super::model::{self, ImageTensor};
 use crate::processing::{ExecuteLocal, LocalStage, Rect, still, still_codec};
 use crate::{
     ErrorKind, ModelUrl, RathError,
@@ -35,9 +35,10 @@ impl ProviderFactory<HeadPoseOptions> for super::Onnx {
             ));
         }
         let path = super::factory::required_file(options.model_file, "head pose estimation")?;
-        let plan = pose_model::load(
+        let plan = model::load(
             LOAD,
             path,
+            "pose",
             SIDE,
             "serving_default_args_0",
             &[("serving_default_output_0_output", &[1, 6])],
@@ -58,7 +59,7 @@ impl ExecuteLocal<EstimateHeadPose<'_>> for OnnxHeadPose {
         tokio::task::spawn_blocking(move || estimate(&plan, pixels, &bounds))
             .await
             .map_err(|error| {
-                pose_model::inference_error(ESTIMATE, format!("Head pose worker failed: {error}"))
+                model::inference_error(ESTIMATE, format!("Head pose worker failed: {error}"))
             })?
     }
 }
@@ -72,21 +73,24 @@ fn estimate(
     const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
     const STD: [f32; 3] = [0.229, 0.224, 0.225];
     let face = imageops::crop_imm(&pixels, bounds.x, bounds.y, bounds.width, bounds.height);
-    let output = pose_model::infer(
+    let output = model::infer(
         ESTIMATE,
         plan,
         face.to_image(),
-        (SIDE as u32, SIDE as u32),
-        SIDE,
-        0.0,
+        ImageTensor {
+            resized: (SIDE as u32, SIDE as u32),
+            side: SIDE,
+            background: 0.0,
+            filter: imageops::FilterType::CatmullRom,
+        },
         |rgb| std::array::from_fn(|plane| (rgb[plane] / 255.0 - MEAN[plane]) / STD[plane]),
     )?;
-    let values = pose_model::output(ESTIMATE, &output)?;
+    let values = model::output(ESTIMATE, &output)?;
     let values = <[f32; 6]>::try_from(values).map_err(|_| {
-        pose_model::inference_error(ESTIMATE, "6DRepNet must return six rotation values")
+        model::inference_error(ESTIMATE, "6DRepNet must return six rotation values")
     })?;
     decode_pose(values).ok_or_else(|| {
-        pose_model::inference_error(
+        model::inference_error(
             ESTIMATE,
             "6DRepNet returned a non-finite or degenerate rotation",
         )

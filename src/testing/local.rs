@@ -54,6 +54,9 @@ pub enum LocalCall<'a> {
     /// Detect body poses.
     #[cfg(feature = "local-pose")]
     DetectBodyPoses(&'a crate::vision::DetectBodyPoses<'a>),
+    /// Detect objects in an encoded image or decoded frame.
+    #[cfg(feature = "local-object-detection")]
+    DetectObjects(&'a crate::vision::DetectObjects<'a>),
 }
 
 impl<T: Send + 'static> Reply<(), T> {
@@ -326,7 +329,11 @@ read_operation!(
     AudibleSpan
 );
 
-#[cfg(any(feature = "local-face-detection", feature = "local-pose"))]
+#[cfg(any(
+    feature = "local-face-detection",
+    feature = "local-pose",
+    feature = "local-object-detection"
+))]
 mod vision {
     use super::*;
     use crate::testing::remote::Bound;
@@ -416,6 +423,20 @@ mod vision {
         DetectBodyPoses,
         Vec<BodyPose>
     );
+    #[cfg(feature = "local-object-detection")]
+    vision_operation!(
+        object_detection,
+        ObjectDetectionOpen,
+        ObjectDetectionExecute,
+        ObjectDetectionScript,
+        ObjectDetectionOptions,
+        DetectObjects,
+        Vec<ObjectDetection>
+    );
 }
-#[cfg(any(feature = "local-face-detection", feature = "local-pose"))]
+#[cfg(any(
+    feature = "local-face-detection",
+    feature = "local-pose",
+    feature = "local-object-detection"
+))]
 pub use vision::*;

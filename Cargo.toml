@@ -1,6 +1,6 @@
 [package]
 name = "rath-rs"
-version = "0.4.3"
+version = "0.4.4"
 edition = "2024"
 description = "Provider-agnostic Rust clients and wire types for agentic AI APIs"
 license = "MIT OR Apache-2.0"
@@ -19,6 +19,7 @@ local-media = ["dep:cosmic-text", "dep:image", "dep:png", "dep:zune-jpeg", "dep:
 downloads = ["dep:tempfile", "dep:scopeguard", "dep:rustix", "dep:tar", "dep:lzma-rust2", "tokio/fs", "tokio/io-util", "tokio/rt"]
 local-face-detection = ["local-media", "dep:tract-onnx"]
 local-pose = ["local-media", "dep:tract-onnx"]
+local-object-detection = ["local-media", "dep:tract-onnx"]
 local-speech = ["downloads", "dep:sherpa-onnx", "dep:uccharan", "dep:whisper-rs", "dep:symphonia", "tokio/rt"]
 fastembed = ["dep:fastembed", "dep:hf-hub", "dep:tempfile", "tokio/rt", "tokio/sync"]
 

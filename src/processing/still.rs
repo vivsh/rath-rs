@@ -41,12 +41,20 @@ pub(crate) fn contained(aspect: f64, w: u32, h: u32) -> (u32, u32) {
 
 /// Resample in premultiplied alpha so invisible RGB cannot bleed into visible edges.
 pub(crate) fn resize(src: RgbaImage, w: u32, h: u32) -> ImageResult<RgbaImage> {
+    resize_with_filter(src, w, h, imageops::FilterType::CatmullRom)
+}
+
+pub(crate) fn resize_with_filter(
+    src: RgbaImage,
+    w: u32,
+    h: u32,
+    filter: imageops::FilterType,
+) -> ImageResult<RgbaImage> {
     if src.dimensions() == (w, h) {
         return Ok(src);
     }
     codec::buffer_limit(w, h, 4)?;
     codec::buffer_limit(src.width(), h, 16)?;
-    let filter = imageops::FilterType::CatmullRom;
     if src.pixels().all(|p| p[3] == 255) {
         return Ok(imageops::resize(&src, w, h, filter));
     }

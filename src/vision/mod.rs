@@ -5,6 +5,12 @@ mod client;
 mod face;
 #[cfg(feature = "local-pose")]
 mod head_pose;
+#[cfg(feature = "local-object-detection")]
+mod object_assignment;
+#[cfg(feature = "local-object-detection")]
+mod object_detection;
+#[cfg(feature = "local-object-detection")]
+mod object_tracking;
 
 #[cfg(feature = "local-pose")]
 pub(crate) use body_pose::JOINTS;
@@ -16,3 +22,11 @@ pub use body_pose::{
 pub use face::{DetectFaces, DetectedFace, FaceDetectionOptions, FaceDetector};
 #[cfg(feature = "local-pose")]
 pub use head_pose::{EstimateHeadPose, HeadPose, HeadPoseEstimator, HeadPoseOptions};
+#[cfg(feature = "local-object-detection")]
+pub(crate) use object_detection::MAX_DETECTIONS;
+#[cfg(feature = "local-object-detection")]
+pub use object_detection::{
+    DetectObjects, ObjectDetection, ObjectDetectionOptions, ObjectDetector, ObjectImage,
+};
+#[cfg(feature = "local-object-detection")]
+pub use object_tracking::{ObjectTracker, TrackedObject};

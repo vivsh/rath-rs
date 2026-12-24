@@ -126,7 +126,11 @@ impl Rect {
 }
 
 /// Intersection over union of two nonempty boxes in edge coordinates.
-#[cfg(any(feature = "local-face-detection", feature = "local-pose"))]
+#[cfg(any(
+    feature = "local-face-detection",
+    feature = "local-pose",
+    feature = "local-object-detection"
+))]
 pub(crate) fn iou([l, t, r, b]: [f32; 4], [ll, tt, rr, bb]: [f32; 4]) -> f32 {
     let overlap = (r.min(rr) - l.max(ll)).max(0.) * (b.min(bb) - t.max(tt)).max(0.);
     overlap / ((r - l) * (b - t) + (rr - ll) * (bb - tt) - overlap)

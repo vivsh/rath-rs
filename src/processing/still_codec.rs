@@ -94,7 +94,7 @@ pub(super) fn malformed(
 }
 
 /// Keep both the decoded raster and any single resampling buffer within the native allocation limit.
-pub(super) fn buffer_limit(w: u32, h: u32, bytes_per_pixel: u64) -> ImageResult<()> {
+pub(crate) fn buffer_limit(w: u32, h: u32, bytes_per_pixel: u64) -> ImageResult<()> {
     image::Limits::default().reserve((u64::from(w) * u64::from(h)).saturating_mul(bytes_per_pixel))
 }
 

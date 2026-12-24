@@ -47,7 +47,11 @@ pub enum LocalIssue {
     /// Required probe evidence is missing or malformed.
     MalformedProbe,
     /// The local inference runtime failed or produced invalid model output.
-    #[cfg(any(feature = "local-face-detection", feature = "local-pose"))]
+    #[cfg(any(
+        feature = "local-face-detection",
+        feature = "local-pose",
+        feature = "local-object-detection"
+    ))]
     ModelInference,
     /// Media violates the requested format.
     InvalidMedia,

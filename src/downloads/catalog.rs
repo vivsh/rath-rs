@@ -12,6 +12,10 @@ pub enum Package {
     SixDRepNet,
     /// YOLOX-Pose-m body pose weights as `yolox-pose.onnx`.
     YoloxPose,
+    /// YOLOX-Nano COCO detection weights as `yolox-nano.onnx`.
+    YoloxNano,
+    /// NanoDet-Plus-m 320 COCO detection weights as `nanodet-plus-m-320.onnx`.
+    NanoDetPlusM320,
     /// Supertonic 3 CPU ONNX speech model and preset voices.
     Supertonic3,
     /// Kokoro 82M CPU ONNX speech model and preset voices.
@@ -97,6 +101,28 @@ const YOLOX_POSE: Release = Release {
         file: File {
             name: "yolox-pose.onnx",
             sha256: "d8ab7adccbd7f94e2316017d7fec640b60983758afd2fbd30f670adf675b2b06",
+        },
+    }]),
+};
+
+const YOLOX_NANO: Release = Release {
+    directory: "yolox-nano-c789161",
+    source: Source::Direct(&[Download {
+        url: "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx",
+        file: File {
+            name: "yolox-nano.onnx",
+            sha256: "c789161ed43c8269fcd4e67c67eeeb4e80c622da2eb296a20bc6007bd18a0b7d",
+        },
+    }]),
+};
+
+const NANODET_PLUS_M_320: Release = Release {
+    directory: "nanodet-plus-m-320-4f12723",
+    source: Source::Direct(&[Download {
+        url: "https://github.com/RangiLyu/nanodet/releases/download/v1.0.0-alpha-1/nanodet-plus-m_320.onnx",
+        file: File {
+            name: "nanodet-plus-m-320.onnx",
+            sha256: "4f12723cce3d48e47ca92cb925ba74d97a965c069208edca660bbb9f7ce2c610",
         },
     }]),
 };
@@ -251,6 +277,8 @@ impl Package {
             Self::AnimeFace => "AnimeFace",
             Self::SixDRepNet => "6DRepNet",
             Self::YoloxPose => "YOLOX-Pose",
+            Self::YoloxNano => "YOLOX-Nano",
+            Self::NanoDetPlusM320 => "NanoDet-Plus-m 320",
             Self::Ffmpeg => "FFmpeg",
             Self::Supertonic3 => "Supertonic 3",
             Self::Kokoro => "Kokoro 82M",
@@ -265,6 +293,8 @@ impl Package {
             Self::AnimeFace => Some(&ANIME_FACE),
             Self::SixDRepNet => Some(&SIXDREPNET),
             Self::YoloxPose => Some(&YOLOX_POSE),
+            Self::YoloxNano => Some(&YOLOX_NANO),
+            Self::NanoDetPlusM320 => Some(&NANODET_PLUS_M_320),
             Self::Supertonic3 => Some(&SUPERTONIC3),
             Self::Kokoro => Some(&KOKORO),
             Self::WhisperTurbo => Some(&WHISPER_TURBO),
@@ -293,7 +323,7 @@ impl Package {
                     | "cdn-lfs-us-1.hf.co"
                     | "us.aws.cdn.hf.co"
             ),
-            Self::Ffmpeg => matches!(
+            Self::Ffmpeg | Self::YoloxNano | Self::NanoDetPlusM320 => matches!(
                 host,
                 "github.com"
                     | "release-assets.githubusercontent.com"

@@ -66,8 +66,12 @@ mod staging;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod video;
-/// Typed face detection and pose estimation from borrowed still images.
-#[cfg(any(feature = "local-face-detection", feature = "local-pose"))]
+/// Local face and object detection, pose estimation, and object tracking.
+#[cfg(any(
+    feature = "local-face-detection",
+    feature = "local-pose",
+    feature = "local-object-detection"
+))]
 pub mod vision;
 
 pub use core::{

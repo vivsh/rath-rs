@@ -15,6 +15,8 @@ use crate::video::{VideoClient, VideoOptions, VideoRequest};
 use crate::vision::{BodyPoseDetector, BodyPoseOptions, HeadPoseEstimator, HeadPoseOptions};
 #[cfg(feature = "local-face-detection")]
 use crate::vision::{FaceDetectionOptions, FaceDetector};
+#[cfg(feature = "local-object-detection")]
+use crate::vision::{ObjectDetectionOptions, ObjectDetector};
 use crate::{ErrorKind, ModelUrl, Provider, RathError};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -123,7 +125,11 @@ macro_rules! media_methods {
 }
 
 /// Vision clients share registry selection and never implicitly provision models.
-#[cfg(any(feature = "local-face-detection", feature = "local-pose"))]
+#[cfg(any(
+    feature = "local-face-detection",
+    feature = "local-pose",
+    feature = "local-object-detection"
+))]
 macro_rules! vision_methods {
     ($kind:ident, $bind:ident, $options:ident, $client:ident, $name:literal) => {
         factory_method!($kind, $bind, $options, $client, $name);
@@ -151,6 +157,8 @@ pub struct ProviderRegistry {
     head_pose: Factories<HeadPoseOptions, HeadPoseEstimator>,
     #[cfg(feature = "local-face-detection")]
     face_detection: Factories<FaceDetectionOptions, FaceDetector>,
+    #[cfg(feature = "local-object-detection")]
+    object_detection: Factories<ObjectDetectionOptions, ObjectDetector>,
     llm: Factories<LlmOptions, LlmClient>,
     embeddings: Factories<EmbeddingOptions, EmbeddingClient>,
     voice_design: Factories<VoiceDesignOptions, VoiceDesignClient>,
@@ -838,6 +846,15 @@ impl ProviderRegistry {
         "body pose"
     );
 
+    #[cfg(feature = "local-object-detection")]
+    vision_methods!(
+        object_detection,
+        with_object_detection_factory,
+        ObjectDetectionOptions,
+        ObjectDetector,
+        "object detection"
+    );
+
     fn profile_factory<'a, O: 'static, C>(
         &self,
         bindings: &'a Factories<O, C>,
@@ -889,7 +906,11 @@ impl ProviderRegistry {
 }
 
 /// Keep model-load operations and their local evidence visible without unpacking a wrapper.
-#[cfg(any(feature = "local-face-detection", feature = "local-pose"))]
+#[cfg(any(
+    feature = "local-face-detection",
+    feature = "local-pose",
+    feature = "local-object-detection"
+))]
 fn vision_error(error: RathError, url: &ModelUrl) -> RathError {
     if url.provider == Provider::Onnx && error.local_media().is_some() {
         return error;

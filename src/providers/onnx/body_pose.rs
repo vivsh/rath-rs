@@ -1,5 +1,5 @@
 //! Local 2D body pose detection for all people in an encoded still image.
-use super::pose_model;
+use super::model::{self, ImageTensor};
 use crate::processing::{
     ExecuteLocal, LocalStage, Rect,
     image::{invalid, iou},
@@ -43,9 +43,10 @@ impl ProviderFactory<BodyPoseOptions> for super::Onnx {
             ));
         }
         let path = super::factory::required_file(options.model_file, "body pose detection")?;
-        let plan = pose_model::load(
+        let plan = model::load(
             LOAD,
             path,
+            "pose",
             SIDE,
             "images",
             &[("output0", &[1, CHANNELS, ANCHORS])],
@@ -70,7 +71,7 @@ impl ExecuteLocal<DetectBodyPoses<'_>> for OnnxBodyPose {
         tokio::task::spawn_blocking(move || detect(&plan, pixels, min_score))
             .await
             .map_err(|error| {
-                pose_model::inference_error(DETECT, format!("Body pose worker failed: {error}"))
+                model::inference_error(DETECT, format!("Body pose worker failed: {error}"))
             })?
     }
 }
@@ -87,11 +88,20 @@ fn detect(
         SIDE as u32,
         SIDE as u32,
     );
-    let output = pose_model::infer(DETECT, plan, pixels, resized, SIDE, 114.0, |[r, g, b]| {
-        [b, g, r]
-    })?;
+    let output = model::infer(
+        DETECT,
+        plan,
+        pixels,
+        ImageTensor {
+            resized,
+            side: SIDE,
+            background: 114.0,
+            filter: image::imageops::FilterType::CatmullRom,
+        },
+        |[r, g, b]| [b, g, r],
+    )?;
     decode_poses(
-        pose_model::output(DETECT, &output)?,
+        model::output(DETECT, &output)?,
         original,
         resized,
         min_score,
@@ -106,14 +116,14 @@ fn decode_poses(
     min_score: f32,
 ) -> Result<Vec<BodyPose>, RathError> {
     if output.len() != CHANNELS * ANCHORS || output.iter().any(|value| !value.is_finite()) {
-        return Err(pose_model::inference_error(
+        return Err(model::inference_error(
             DETECT,
             "YOLOX-Pose returned an invalid or non-finite tensor",
         ));
     }
     let scores = &output[4 * ANCHORS..5 * ANCHORS];
     if scores.iter().any(|score| !(0.0..=1.0).contains(score)) {
-        return Err(pose_model::inference_error(
+        return Err(model::inference_error(
             DETECT,
             "YOLOX-Pose returned an invalid person confidence",
         ));
@@ -162,7 +172,7 @@ fn decode_poses(
             .iter()
             .any(|joint| !(0.0..=1.0).contains(&joint.score))
         {
-            return Err(pose_model::inference_error(
+            return Err(model::inference_error(
                 DETECT,
                 "YOLOX-Pose returned an invalid joint confidence",
             ));

@@ -42,3 +42,5 @@ builtin_vision!(FaceDetectionOptions, FaceDetector, "face detection");
 builtin_vision!(HeadPoseOptions, HeadPoseEstimator, "head pose estimation");
 #[cfg(feature = "local-pose")]
 builtin_vision!(BodyPoseOptions, BodyPoseDetector, "body pose detection");
+#[cfg(feature = "local-object-detection")]
+builtin_vision!(ObjectDetectionOptions, ObjectDetector, "object detection");

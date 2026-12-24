@@ -77,6 +77,10 @@ operations!(
     BodyPoseOpen => "body_pose.open",
     #[cfg(feature = "local-pose")]
     BodyPoseExecute => "body_pose.execute",
+    #[cfg(feature = "local-object-detection")]
+    ObjectDetectionOpen => "object_detection.open",
+    #[cfg(feature = "local-object-detection")]
+    ObjectDetectionExecute => "object_detection.execute",
     #[cfg(feature = "local-media")]
     LocalExtractLastFrame => "local.extract_last_frame",
     #[cfg(feature = "local-media")]

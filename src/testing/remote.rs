@@ -289,6 +289,11 @@ impl MockScenario {
                     .with_head_pose_factory(provider.clone(), Factory(self.clone()))?
                     .with_body_pose_factory(provider.clone(), Factory(self.clone()))?;
             }
+            #[cfg(feature = "local-object-detection")]
+            {
+                registry = registry
+                    .with_object_detection_factory(provider.clone(), Factory(self.clone()))?;
+            }
             if provider == Provider::WaveSpeed
                 || self.keys().any(|key| {
                     key.operation == Operation::MediaUpload
@@ -508,6 +513,13 @@ factory!(
     crate::vision::BodyPoseOptions,
     crate::vision::BodyPoseDetector,
     BodyPoseOpen
+);
+
+#[cfg(feature = "local-object-detection")]
+factory!(
+    crate::vision::ObjectDetectionOptions,
+    crate::vision::ObjectDetector,
+    ObjectDetectionOpen
 );
 
 struct Llm {

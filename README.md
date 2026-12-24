@@ -14,7 +14,7 @@ Add Rath to your project. The Rust crate is imported as `rath`. When upgrading f
 
 ```toml
 [dependencies]
-rath = { package = "rath-rs", version = "0.4.3" }
+rath = { package = "rath-rs", version = "0.4.4" }
 ```
 
 Start with the options for the capability you need. Calling `create` binds the model and prepares a reusable client. For remote providers, the first generation happens when you invoke the client.
@@ -754,7 +754,7 @@ The application can use `ModelCatalog::from_json` to load the same definitions f
 
 A later catalogue replaces an exact binding for the same capability and canonical URL, or the same family pattern and guard. Explicit registered translators have priority over exact bindings, which have priority over family rules. Ambiguous matches and unsupported selected mappings return diagnostics before dispatch. The default-enabled `builtin-catalog` feature contains the historical model catalogue. Disable it for application-owned model bindings; transports and reusable mapping definitions remain available. Standalone `Options::create` uses applicable built-in declarations when the feature is enabled.
 
-Native transports with specialized wire contracts use a `ProtocolBinding`. Its `ProtocolPreset` selects a provider and capability. The binding's parameters declare model-specific controls such as allowed image dimensions, video roles and duration, speech speed and encoding, transcription vocabulary, and voice identity and result layouts. The same profile can serve multiple models with different settings. General-purpose translators remain the simplest option for endpoints that accept field mappings. Local model locators are available from `rath::local_models` and selected independently of the catalogue; the seven pinned model packages are provisioned by `rath::downloads`. Catalogue validation rejects incompatible capabilities and unsupported native role declarations before opening a client. Image mappings declare minimum and maximum standalone reference counts independently. A masked edit carries its source separately. For flat video endpoints, `VideoReferenceFields` and `MotionTransferFields` describe the input fields and required controls. `FrameInterpolation` describes optional playback-cadence controls, while inline-image profiles declare accepted MIME types and encoded size limits. `ThinkingMapping::GeminiBudgets` and `ThinkingMapping::GeminiLevels` allow each LLM catalogue binding to map portable reasoning depths to the model’s supported values.
+Native transports with specialized wire contracts use a `ProtocolBinding`. Its `ProtocolPreset` selects a provider and capability. The binding's parameters declare model-specific controls such as allowed image dimensions, video roles and duration, speech speed and encoding, transcription vocabulary, and voice identity and result layouts. The same profile can serve multiple models with different settings. General-purpose translators remain the simplest option for endpoints that accept field mappings. Local model locators are available from `rath::local_models` and selected independently of the catalogue; pinned model packages are provisioned by `rath::downloads`. Catalogue validation rejects incompatible capabilities and unsupported native role declarations before opening a client. Image mappings declare minimum and maximum standalone reference counts independently. A masked edit carries its source separately. For flat video endpoints, `VideoReferenceFields` and `MotionTransferFields` describe the input fields and required controls. `FrameInterpolation` describes optional playback-cadence controls, while inline-image profiles declare accepted MIME types and encoded size limits. `ThinkingMapping::GeminiBudgets` and `ThinkingMapping::GeminiLevels` allow each LLM catalogue binding to map portable reasoning depths to the model’s supported values.
 
 For example, an application can declare a queued voice clone with its own identity scope, recording field and result layout:
 
@@ -925,8 +925,9 @@ Implement `rath::registry::ProviderFactory<O>` for the capability's options type
 | `with_face_detection_factory` | `FaceDetectionOptions` | `FaceDetector` |
 | `with_head_pose_factory` | `HeadPoseOptions` | `HeadPoseEstimator` |
 | `with_body_pose_factory` | `BodyPoseOptions` | `BodyPoseDetector` |
+| `with_object_detection_factory` | `ObjectDetectionOptions` | `ObjectDetector` |
 
-The last three pairs require the corresponding [vision features](#local-vision). A custom factory can inspect the optional path with `options.model_file()` and return a client built with `from_backend`.
+The last four pairs require the corresponding [vision features](#local-vision). A custom factory can inspect the optional path with `options.model_file()` and return a client built with `from_backend`.
 
 A decorator can change options before forwarding to `BuiltinProviderFactory.create`. This calls Rath's constructor directly, so the decorator never re-enters its own registration. URL controls still take precedence. For example, this registry supplies a seed for fal video when the caller omits native defaults.
 
@@ -1154,6 +1155,8 @@ Rath exposes the model locator constants independently of `builtin-catalog`. Sel
 | `AnimeFace` | `ANIME_FACE` | `local-face-detection` |
 | `SixDRepNet` | `SIXDREPNET` | `local-pose` |
 | `YoloxPose` | `YOLOX_POSE` | `local-pose` |
+| `YoloxNano` | `YOLOX_NANO` | `local-object-detection` |
+| `NanoDetPlusM320` | `NANODET_PLUS_M_320` | `local-object-detection` |
 | `Supertonic3` | `SUPERTONIC_3` | `local-speech` |
 | `Kokoro` | `KOKORO` | `local-speech` |
 | `WhisperTurbo` | `WHISPER_TURBO` | `local-speech` |
@@ -1279,9 +1282,9 @@ Use [package downloads](#package-downloads) to provision FFmpeg explicitly, then
 
 ## Local vision
 
-Enable `local-face-detection`, `local-pose`, or both. For a known file, use the direct constructors below. For configurable model selection, pass the file to `with_model_file` and select a model URL. Both paths use the same ONNX loader. It validates the graph and tensor shapes. Use [package downloads](#package-downloads) to verify the exact weights by checksum. The ONNX backend never downloads weights or invokes FFmpeg. An unknown export, missing file or incompatible graph fails at construction. ONNX URLs reject query parameters. Registry construction alone loads no models.
+Enable `local-face-detection`, `local-pose`, or `local-object-detection` for the vision capabilities you use. For a known file, use the direct constructors below. For configurable model selection, pass the file to `with_model_file` and select a model URL. Both paths use the same ONNX loader. It validates the graph and tensor shapes. Use [package downloads](#package-downloads) to verify the exact weights by checksum. The ONNX backend never downloads weights or invokes FFmpeg. An unknown export, missing file or incompatible graph fails at construction. ONNX URLs reject query parameters. Registry construction alone loads no models.
 
-Use `Options::create` for built-ins or the corresponding registry method (`face_detection`, `head_pose`, `body_pose`) to include application factories. Reuse each client across requests. To mock one, implement `rath::processing::ExecuteLocal` for the borrowed request and pass the implementation to the client's `from_backend`. See the [face](tests/local_face_detection.rs) and [pose](tests/local_pose.rs) examples.
+Use `Options::create` for built-ins or the corresponding registry method (`face_detection`, `head_pose`, `body_pose`, `object_detection`) to include application factories. Reuse each client across requests. To mock one, implement `rath::processing::ExecuteLocal` for the borrowed request and pass the implementation to the client's `from_backend`. See the [face](tests/local_face_detection.rs), [pose](tests/local_pose.rs), and [object detection](tests/local_objects.rs) examples.
 
 ### Migrating local callers to 0.4
 
@@ -1357,4 +1360,58 @@ To run the real-model tests, place the two installed ONNX files or symlinks to t
 
 ```sh
 RATH_POSE_TEST_DIR=/path/to/fixtures cargo test --features local-pose --test local_pose -- --include-ignored
+```
+
+### Local object detection and tracking
+
+Enable `local-object-detection` for CPU inference in Tract and `downloads` to provision the models. Both exports recognize the 80 COCO classes and use exact labels such as `"person"` and `"backpack"`.
+
+| Package | Installed file | Locator |
+| --- | --- | --- |
+| `YoloxNano` | `yolox-nano.onnx` | `local_models::YOLOX_NANO` |
+| `NanoDetPlusM320` | `nanodet-plus-m-320.onnx` | `local_models::NANODET_PLUS_M_320` |
+
+```rust
+use rath::{
+    downloads::{self, Package},
+    local_models,
+    vision::{DetectObjects, ObjectDetector, ObjectTracker},
+};
+
+let dir = downloads::install(Package::NanoDetPlusM320, &data_dir).await?;
+let detector = ObjectDetector::load(
+    local_models::NANODET_PLUS_M_320,
+    dir.join("nanodet-plus-m-320.onnx"),
+).await?;
+
+let photo_objects = detector.execute(
+    DetectObjects::new(&photo).with_classes(&["person", "backpack"]),
+).await?;
+
+let mut tracker = ObjectTracker::for_model(local_models::NANODET_PLUS_M_320)?;
+for (timestamp, width, height, rgb) in frames {
+    let detections = detector.execute(
+        DetectObjects::from_rgb8(width, height, &rgb)
+            .with_classes(&["backpack"])
+            .with_min_score(tracker.detection_min_score()),
+    ).await?;
+    let tracks = tracker.update(timestamp, &detections)?;
+    // Use each track's ID and detection bounds for the current frame.
+}
+```
+
+Use `DetectObjects::new` with an encoded PNG, JPEG or WebP path or buffer. For decoded video frames use `from_rgb8` or `from_rgba8` with tightly packed rows. A backend can inspect either source through `ObjectImage`. Omit `with_classes` to search all 80 classes. An empty filter or an unsupported label fails validation. Results are sorted by confidence and capped at 300 after per-class overlap suppression. Each `Rect` is clipped to the encoded raster. An empty result means no qualifying objects.
+
+The application owns video decoding and supplies strictly increasing `Duration` timestamps for each stream. Submit an empty detection list for missed frames. For the built-in models, `ObjectTracker::for_model` selects a start score of 0.02 for YOLOX-Nano or 0.20 for NanoDet. Pair it with `detection_min_score()` on the detector request so weaker detections can continue existing tracks. Still-image detection defaults to 0.10, and `ObjectTracker::new()` uses a generic start score of 0.20. Use `ObjectTracker::with_min_score` for a custom score.
+
+Track IDs are scoped to one tracker. The tracker associates detections of each class one-to-one and can retry against the last observation after a missed frame. It returns observed boxes for the current frame. The default maximum time since the last observation is 600 ms. Use `with_max_gap` to cover a slower sampling interval. Long occlusions and ambiguous crossings may change IDs.
+
+With the `testing` feature, `MockScenario::builder().object_detection(locator)` scripts detection without loading weights.
+
+To run the real-model checks, set `RATH_OBJECT_TEST_DIR` to a directory with both weights using the installed filenames above. Set `RATH_OBJECT_CLIP_DIR` to the root of the backpack benchmark fixtures. Its `fixtures/frames.json` file lists sampled frames with `clip` (`crossing` or `occlusion`), `time` in seconds, a root-relative PNG `path`, and `objects` with an instance `label`, `box` in xyxy pixels, and visible fraction `visibility`. The integration test uses the red and blue instance labels only to score associations.
+
+```sh
+cargo test --features local-object-detection --test local_objects -- --include-ignored
+cargo test --features downloads --test downloads downloads_yolox_nano -- --ignored
+cargo test --features downloads --test downloads downloads_nanodet_plus_m_320 -- --ignored
 ```

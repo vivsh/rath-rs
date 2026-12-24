@@ -786,3 +786,46 @@ async fn registry_vision_fixture_does_not_load_weights() {
     assert_eq!(faces.len(), 1);
     mock.verify().unwrap();
 }
+
+#[cfg(feature = "local-object-detection")]
+#[tokio::test]
+async fn registry_scripts_object_detection_with_decoded_pixels() {
+    use rath::{
+        local_models::YOLOX_NANO,
+        processing::Rect,
+        testing::LocalCall,
+        vision::{DetectObjects, ObjectDetection, ObjectDetectionOptions, ObjectImage},
+    };
+
+    let mock = MockScenario::builder()
+        .object_detection(YOLOX_NANO)
+        .open(Reply::ok(()))
+        .object_detection(YOLOX_NANO)
+        .execute(
+            Reply::ok(vec![ObjectDetection {
+                label: "backpack".into(),
+                bounds: Rect::new(0, 0, 1, 1),
+                score: 0.88,
+            }])
+            .matching_local("decoded pixels and filter", |call| {
+                matches!(call, LocalCall::DetectObjects(request)
+                if matches!(request.input(), ObjectImage::Pixels {
+                    width: 1, height: 1, alpha: false, bytes: [20, 30, 40]
+                }) && request.classes() == Some(&["backpack"][..]))
+            }),
+        )
+        .build()
+        .unwrap();
+    let detector = mock
+        .registry()
+        .unwrap()
+        .object_detection(YOLOX_NANO, ObjectDetectionOptions::default())
+        .await
+        .unwrap();
+    let detected = detector
+        .execute(DetectObjects::from_rgb8(1, 1, &[20, 30, 40]).with_classes(&["backpack"]))
+        .await
+        .unwrap();
+    assert_eq!(detected[0].label, "backpack");
+    mock.verify().unwrap();
+}
